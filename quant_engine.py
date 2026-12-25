@@ -8,12 +8,17 @@ TW_TZ = timezone(timedelta(hours=8))
 def get_now_tw_str():
     return datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
 
+def _get_json_utf8(url):
+    r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8, verify=False)
+    r.encoding = "utf-8"
+    return r.json()
+
 def fetch_twse_top25_raw(mode="volume"):
-    url = "https://twse.com.tw"
     now = get_now_tw_str()
     try:
-        df = pd.DataFrame(requests.get(url, timeout=8, verify=False).json())
-        df = df[df["Code"].str.len() == 4].copy()
+        data = _get_json_utf8("https://twse.com.tw")
+        df = pd.DataFrame(data)
+        df = df[df["Code"].str.strip().str.len() == 4].copy()
         for c in ["TradeVolume", "ClosingPrice", "Change"]:
             df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
         df = df[(df["ClosingPrice"] > 10) & (df["TradeVolume"] > 500000)].copy()
@@ -38,27 +43,27 @@ def fetch_swing_institutional_chips():
     try:
         for i in range(6):
             d_str = (datetime.now(TW_TZ) - timedelta(days=i)).strftime("%Y%m%d")
-            url = f"https://twse.com.tw{d_str}&selectType=ALLBUT0999&response=json"
-            j = requests.get(url, timeout=8, verify=False).json()
+            j = _get_json_utf8(f"https://twse.com.tw{d_str}&selectType=ALLBUT0999&response=json")
             if j.get("stat") == "OK" and "data" in j:
                 df = pd.DataFrame(j["data"], columns=j["fields"])
                 df = df[df["證券代號"].str.strip().str.len() == 4].copy()
                 to_l = lambda s: (pd.to_numeric(s.astype(str).str.replace(",", ""), errors="coerce").fillna(0) / 1000.0).round(0).astype(int)
-                df["外資買賣超(張)"] = to_l(df["外陸資買賣超股數(不含外資自營商)"])
-                df["投信買賣超(張)"] = to_l(df["投信買賣超股數"])
-                df["波段主力合計(張)"] = df["外資買賣超(張)"] + df["投信買賣超(張)"]
-                df["代號"], df["名稱"] = df["證券代號"].str.strip(), df["證券名稱"].str.strip()
-                cols = ["代號", "名稱", "投信買賣超(張)", "外資買賣超(張)", "波段主力合計(張)"]
-                buy = df[(df["投信買賣超(張)"] > 100) | (df["波段主力合計(張)"] > 1500)].sort_values(["投信買賣超(張)", "波段主力合計(張)"], ascending=False).head(15)[cols].reset_index(drop=True)
-                sell = df[(df["投信買賣超(張)"] < -100) | (df["波段主力合計(張)"] < -1500)].sort_values(["投信買賣超(張)", "波段主力合計(張)"], ascending=True).head(15)[cols].reset_index(drop=True)
+                df["外資(張)"] = to_l(df.iloc[:, 4])
+                df["投信(張)"] = to_l(df.iloc[:, 10])
+                df["主力合計(張)"] = df["外資(張)"] + df["投信(張)"]
+                df["代號"] = df["證券代號"].str.strip()
+                df["名稱"] = df["證券名稱"].str.strip()
+                cols = ["代號", "名稱", "投信(張)", "外資(張)", "主力合計(張)"]
+                buy = df[(df["投信(張)"] > 100) | (df["主力合計(張)"] > 1500)].sort_values(["投信(張)", "主力合計(張)"], ascending=False).head(15)[cols].reset_index(drop=True)
+                sell = df[(df["投信(張)"] < -100) | (df["主力合計(張)"] < -1500)].sort_values(["投信(張)", "主力合計(張)"], ascending=True).head(15)[cols].reset_index(drop=True)
                 return buy, sell, f"證交所籌碼基準日：{j.get('date', d_str)}"
         return pd.DataFrame(), pd.DataFrame(), "近期無法人統計資料"
     except Exception:
         return pd.DataFrame(), pd.DataFrame(), "證交所資料庫連線逾時"
 
 def analyze_news_sentiment(text):
-    bw = {"降息": 22, "cut": 20, "ai": 18, "輝達": 20, "nvidia": 20, "台積電": 18, "tsmc": 18, "創高": 18, "新高": 18, "rally": 16, "surge": 18, "beat": 18, "優於預期": 22, "大買": 16, "買超": 15, "成長": 14, "利多": 20, "反彈": 12, "獲利": 15, "調升": 18, "upgrade": 16}
-    sw = {"升息": -22, "hike": -20, "通膨": -16, "inflation": -16, "關稅": -20, "tariff": -20, "制裁": -18, "禁令": -18, "ban": -18, "重挫": -20, "暴跌": -22, "plunge": -22, "crash": -24, "miss": -18, "不如預期": -20, "下修": -18, "賣超": -15, "衰退": -20, "recession": -22, "戰爭": -22, "利空": -20, "裁員": -14}
+    bw = {"降息": 22, "cut": 20, "ai": 18, "輝達": 20, "nvidia": 20, "台積電": 18, "tsmc": 18, "創高": 18, "新高": 18, "rally": 16, "surge": 18, "beat": 18, "優於預期": 22, "大買": 16, "買超": 15, "成長": 14, "利多": 20, "反彈": 12, "獲利": 15, "調升": 18, "upgrade": 16, "大漲": 18, "走高": 14, "看旺": 16, "受惠": 15}
+    sw = {"升息": -22, "hike": -20, "通膨": -16, "inflation": -16, "關稅": -20, "tariff": -20, "制裁": -18, "禁令": -18, "ban": -18, "重挫": -20, "暴跌": -22, "plunge": -22, "crash": -24, "miss": -18, "不如預期": -20, "下修": -18, "賣超": -15, "衰退": -20, "recession": -22, "戰爭": -22, "利空": -20, "裁員": -14, "大跌": -18, "走低": -14, "提款": -16}
     lt = text.lower()
     sc = max(-95, min(95, sum(w for k, w in bw.items() if k in lt) + sum(w for k, w in sw.items() if k in lt)))
     if sc >= 35: return sc, f"🟢 強力利多 (+{sc}%)", "偏多激勵，有利電子權值與成長股"
@@ -69,19 +74,22 @@ def analyze_news_sentiment(text):
 
 def fetch_financial_news():
     feeds = [
-        ("🇹🇼 台灣財經", "https://yahoo.com"),
-        ("🌐 國際財經", "https://yahoo.com"),
-        ("🇺🇸 美股焦點", "https://yahoo.com^GSPC&region=US&lang=en-US")
+        ("🇹🇼 台股即時", "https://google.com"),
+        ("🌐 國際財經", "https://google.com"),
+        ("🇺🇸 US Market", "https://yahoo.com^GSPC,NVDA,AAPL&region=US&lang=en-US")
     ]
-    rows = []
+    rows, seen = [], set()
     for cat, url in feeds:
         try:
-            root = ET.fromstring(requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6, verify=False).content)
-            for it in root.findall(".//item")[:6]:
+            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=7, verify=False)
+            r.encoding = "utf-8"
+            root = ET.fromstring(r.text)
+            for it in root.findall(".//item")[:7]:
                 t = (it.findtext("title") or "").strip()
-                if t:
+                if t and t not in seen:
+                    seen.add(t)
                     sc, bg, nt = analyze_news_sentiment(t)
-                    rows.append({"分類": cat, "好壞影響(%)": bg, "影響分數": sc, "新聞標題": t, "市場解讀建議": nt, "發布時間": (it.findtext("pubDate") or "")[:22]})
+                    rows.append({"分類": cat, "好壞影響(%)": bg, "影響分數": sc, "新聞標題": t, "市場解讀": nt, "時間": (it.findtext("pubDate") or "")[:16]})
         except Exception:
             continue
     return pd.DataFrame(rows)
@@ -205,19 +213,19 @@ def run_backtest_single(sym, d_str, side, strat, lots, us_usd, disc, m_fee, min_
     stag = "🟡做多" if is_l else "⚪賣空"
     tdt = datetime.strptime(d_str, "%Y-%m-%d")
     df_all, mkt, tk = fetch_history_raw(sym, "5m", (tdt - timedelta(days=7)).strftime("%Y-%m-%d"), (tdt + timedelta(days=3)).strftime("%Y-%m-%d"))
-    mlbl = "🇹🇼台股" if mkt == "TW" else "🇺🇸美股"
-    if df_all.empty: return {"代號": tk, "市場": mlbl, "方向": stag, "資金": "-", "張數": "-", "級數": "-", "交易次數": 0, "淨損益金額": 0, "淨報酬率(%)": 0.0, "狀態與出場原因": "❌ 查無資料", "進出場明細": "-"}
+    mlbl = "🇹🇼台" if mkt == "TW" else "🇺🇸美"
+    if df_all.empty: return {"代號": tk, "市場": mlbl, "方向": stag, "資金": "-", "級數": "-", "交易次數": 0, "淨損益金額": 0, "報酬(%)": 0.0, "出場原因": "❌無資料", "進出明細": "-"}
     df_all = compute_indicators(df_all, mkt, "5m")
     if mkt == "TW":
         prv, day = df_all[df_all["date"] < d_str], df_all[df_all["date"].str.startswith(d_str)].reset_index(drop=True)
     else:
         st_t, ed_t = tdt + timedelta(hours=20), tdt + timedelta(days=1, hours=6)
         prv, day = df_all[df_all["dt"] < st_t], df_all[(df_all["dt"] >= st_t) & (df_all["dt"] <= ed_t)].reset_index(drop=True)
-    if len(day) < 6: return {"代號": tk, "市場": mlbl, "方向": stag, "資金": "-", "張數": "-", "級數": "-", "交易次數": 0, "淨損益金額": 0, "淨報酬率(%)": 0.0, "狀態與出場原因": "💤 休市無資料", "進出場明細": "-"}
+    if len(day) < 6: return {"代號": tk, "市場": mlbl, "方向": stag, "資金": "-", "級數": "-", "交易次數": 0, "淨損益金額": 0, "報酬(%)": 0.0, "出場原因": "💤休市", "進出明細": "-"}
     if d_filt and len(prv) >= 20:
         dc, dma = float(prv["close"].iloc[-1]), float(prv["close"].tail(250).mean())
         if (is_l and dc < dma*0.992) or (not is_l and dc > dma*1.008):
-            return {"代號": tk, "市場": mlbl, "方向": stag, "資金": "-", "張數": "-", "級數": "-", "交易次數": 0, "淨損益金額": 0, "淨報酬率(%)": 0.0, "狀態與出場原因": "🛡️ 日線逆勢濾網擋下", "進出場明細": "-"}
+            return {"代號": tk, "市場": mlbl, "方向": stag, "資金": "-", "級數": "-", "交易次數": 0, "淨損益金額": 0, "報酬(%)": 0.0, "出場原因": "🛡️日線逆勢擋下", "進出明細": "-"}
     dop = float(day.iloc[0]["open"])
     lt = max(1, int(lots)) if mkt == "TW" else max(1, int(us_usd // dop))
     sh = lt * 1000 if mkt == "TW" else lt
@@ -236,16 +244,16 @@ def run_backtest_single(sym, d_str, side, strat, lots, us_usd, disc, m_fee, min_
         if not inp and in_w and len(trds) < max_t:
             if is_l and r["ST_DIR"] == 1 and r["EMA20"] >= r["EMA50"] and p > vwap and p > op and int(r["LONG_SCORE"]) >= min_sc and r["ADX"] >= min_adx:
                 if (lp <= max(vwap, r["EMA20"])*1.003 and p > max(vwap, r["EMA20"])) if is_pb else (p > oh and v >= vm3*1.3):
-                    inp, ep, et, einf, extp, bea, sp = True, p, ts, f"{int(r['BUY_LVL'])}級({int(r['LONG_SCORE'])}分)", p, False, round(max(min(vwap, r["EMA20"])*0.994, p - atr*1.5, p*0.986), 2)
+                    inp, ep, et, einf, extp, bea, sp = True, p, ts, f"{int(r['BUY_LVL'])}級({int(r['LONG_SCORE'])})", p, False, round(max(min(vwap, r["EMA20"])*0.994, p - atr*1.5, p*0.986), 2)
             elif not is_l and r["ST_DIR"] == -1 and r["EMA20"] <= r["EMA50"] and p < vwap and p < op and int(r["SHORT_SCORE"]) >= min_sc and r["ADX"] >= min_adx:
                 if (hp >= min(vwap, r["EMA20"])*0.997 and p < min(vwap, r["EMA20"])) if is_pb else (p < ol and v >= vm3*1.3):
-                    inp, ep, et, einf, extp, bea, sp = True, p, ts, f"{int(r['SELL_LVL'])}級({int(r['SHORT_SCORE'])}分)", p, False, round(min(max(vwap, r["EMA20"])*1.006, p + atr*1.5, p*1.014), 2)
+                    inp, ep, et, einf, extp, bea, sp = True, p, ts, f"{int(r['SELL_LVL'])}級({int(r['SHORT_SCORE'])})", p, False, round(min(max(vwap, r["EMA20"])*1.006, p + atr*1.5, p*1.014), 2)
         elif inp:
             exp, exr = None, ""
             if is_l:
                 tgt = round(ep * (1 + tp_pct/100.0), 2)
-                if lp <= sp: exp, exr = sp, ("🛡️鎖利/保本" if bea else "🛑嚴控停損")
-                elif hp >= tgt: exp, exr = tgt, f"🎯停利(+{tp_pct}%)"
+                if lp <= sp: exp, exr = sp, ("🛡️鎖利保本" if bea else "🛑停損")
+                elif hp >= tgt: exp, exr = tgt, f"🎯停利+{tp_pct}%"
                 elif eod: exp, exr = p, "⏰尾盤平倉"
                 else:
                     extp = max(extp, hp); g = (extp - ep)/ep*100
@@ -253,8 +261,8 @@ def run_backtest_single(sym, d_str, side, strat, lots, us_usd, disc, m_fee, min_
                     if atr_tr and g >= 1.5: sp = max(sp, round(extp - atr, 2))
             else:
                 tgt = round(ep * (1 - tp_pct/100.0), 2)
-                if hp >= sp: exp, exr = sp, ("🛡️空單鎖利/保本" if bea else "🛑空單停損")
-                elif lp <= tgt: exp, exr = tgt, f"🎯空單停利(+{tp_pct}%)"
+                if hp >= sp: exp, exr = sp, ("🛡️空單保本" if bea else "🛑空單停損")
+                elif lp <= tgt: exp, exr = tgt, f"🎯空停利+{tp_pct}%"
                 elif eod: exp, exr = p, "⏰尾盤回補"
                 else:
                     extp = min(extp, lp); g = (ep - extp)/ep*100
@@ -269,4 +277,4 @@ def run_backtest_single(sym, d_str, side, strat, lots, us_usd, disc, m_fee, min_
                     pnl = ((exp - ep) if is_l else (ep - exp))*sh*32.5; cost = ep*sh*32.5
                 trds.append({"in": f"{et}@{round(ep,2)}", "out": f"{ts}@{round(exp,2)}", "r": exr, "pnl": int(round(pnl)), "pct": round(pnl/cost*100, 2)})
                 inp = False
-    return {"代號": tk, "市場": mlbl, "方向": stag, "資金": f"{int(round(dop*1000)):,}元" if mkt=="TW" else f"{int(round(dop*32.5)):,}元", "張數": f"{lt}張" if mkt=="TW" else f"{lt}股", "級數": einf if trds else "-", "交易次數": len(trds), "淨損益金額": int(round(sum(t["pnl"] for t in trds))), "淨報酬率(%)": round(sum(t["pct"] for t in trds), 2), "狀態與出場原因": trds[-1]["r"] if trds else f"⚪ 未觸發(需ST同向+評分≥{min_sc})", "進出場明細": " ｜ ".join([f"{t['in']}->{t['out']}" for t in trds]) if trds else "-"}
+    return {"代號": tk, "市場": mlbl, "方向": stag, "資金": f"{int(round(dop*1000)):,}" if mkt=="TW" else f"{int(round(dop*32.5)):,}", "級數": einf if trds else "-", "交易次數": len(trds), "淨損益金額": int(round(sum(t["pnl"] for t in trds))), "報酬(%)": round(sum(t["pct"] for t in trds), 2), "出場原因": trds[-1]["r"] if trds else f"⚪未觸發(評分<{min_sc})", "進出明細": " ｜ ".join([f"{t['in']}->{t['out']}" for t in trds]) if trds else "-"}
