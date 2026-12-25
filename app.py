@@ -2,19 +2,20 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import requests
+import yfinance as yf
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from datetime import datetime, timedelta, timezone
 import time
 
-st.set_page_config(page_title="台股當沖即時突破雷達與量化看盤系統", layout="wide")
+st.set_page_config(page_title="全球台美股量化看盤與全市場突破雷達", layout="wide")
 
 st.markdown("""
 <style>
     .stApp { background-color: #0b0e14; color: #e0e3eb; }
     div[data-testid="stMetricValue"] { font-size: 1.3rem; color: #26a69a; }
     .alert-box {
-        background-color: rgba(239, 83, 80, 0.18);
+        background-color: rgba(239, 83, 80, 0.16);
         border-left: 4px solid #ff5252;
         padding: 12px 16px;
         border-radius: 6px;
@@ -30,11 +31,11 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 TW_TZ = timezone(timedelta(hours=8))
-FINMIND_URL = "https://finmindtrade.com"
 TWSE_MIS_URL = "https://twse.com.tw"
+TWSE_DAY_ALL_URL = "https://twse.com.tw"
 
 # ==========================================
-# 1. 手機即時推播函數 (Discord / Telegram)
+# 1. 手機推播通知函數
 # ==========================================
 def send_push_notification(msg: str, discord_url: str = "", tg_token: str = "", tg_chat_id: str = ""):
     sent = False
@@ -54,99 +55,134 @@ def send_push_notification(msg: str, discord_url: str = "", tg_token: str = "", 
     return sent
 
 # ==========================================
-# 2. 證交所/櫃買中心 盤中即時報價抓取
+# 2. 跨市場通用歷史與盤中數據抓取 (台股 + 美股)
 # ==========================================
-def fetch_realtime_quotes(symbols: list) -> pd.DataFrame:
+@st.cache_data(ttl=900)
+def fetch_universal_history(symbol: str, period: str = "1y", interval: str = "1d") -> tuple[pd.DataFrame, str, str]:
+    """自動辨識台股(純數字或含.TW/.TWO)與美股(英文代號)，回傳 (df, 市場別, 標準代號)"""
+    sym = symbol.strip().upper()
+    is_tw = sym.isdigit() or sym.endswith(".TW") or sym.endswith(".TWO") or (len(sym) >= 5 and sym[:4].isdigit())
+
+    if is_tw:
+        clean_sym = sym.replace(".TW", "").replace(".TWO", "")
+        for suffix in [".TW", ".TWO"]:
+            ticker = f"{clean_sym}{suffix}"
+            df = yf.download(ticker, period=period, interval=interval, progress=False, auto_adjust=False)
+            if not df.empty and len(df) > 5:
+                df = _normalize_yf_df(df)
+                return df, "TW", ticker
+        return pd.DataFrame(), "TW", sym
+    else:
+        df = yf.download(sym, period=period, interval=interval, progress=False, auto_adjust=False)
+        if not df.empty and len(df) > 5:
+            df = _normalize_yf_df(df)
+            return df, "US", sym
+        return pd.DataFrame(), "US", sym
+
+def _normalize_yf_df(df: pd.DataFrame) -> pd.DataFrame:
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    df = df.reset_index()
+    date_col = "Datetime" if "Datetime" in df.columns else "Date"
+    df["date"] = pd.to_datetime(df[date_col]).dt.strftime("%Y-%m-%d %H:%M" if date_col == "Datetime" else "%Y-%m-%d")
+    df["open"] = df["Open"].astype(float)
+    df["high"] = df["High"].astype(float)
+    df["low"] = df["Low"].astype(float)
+    df["close"] = df["Close"].astype(float)
+    df["volume"] = df["Volume"].astype(float)
+    return df[["date", "open", "high", "low", "close", "volume"]].dropna().reset_index(drop=True)
+
+@st.cache_data(ttl=300)
+def fetch_tw_hot_symbols(top_n: int = 25) -> list:
+    """從證交所開放資料自動抓取全市場成交量/熱度前 N 檔台股代號（不限特定個股）"""
+    try:
+        res = requests.get(TWSE_DAY_ALL_URL, timeout=8)
+        data = res.json()
+        df_all = pd.DataFrame(data)
+        # 過濾一般四碼股票與熱門 ETF，排除權證
+        df_all = df_all[df_all["Code"].str.len().isin([4, 5, 6])]
+        df_all["TradeVolume"] = pd.to_numeric(df_all["TradeVolume"], errors="coerce").fillna(0)
+        top_df = df_all.sort_values("TradeVolume", ascending=False).head(top_n)
+        return top_df["Code"].tolist()
+    except Exception:
+        return ["2330", "2317", "2454", "2382", "3231", "2603", "2881", "2303", "0050", "00919"]
+
+def fetch_tw_realtime_batch(symbols: list) -> pd.DataFrame:
     if not symbols:
         return pd.DataFrame()
-    # 同時查詢上市(tse)與上櫃(otc)代碼
-    ex_ch_list = []
-    for s in symbols:
-        s = s.strip()
-        if s:
-            ex_ch_list.append(f"tse_{s}.tw")
-            ex_ch_list.append(f"otc_{s}.tw")
-    ex_ch = "|".join(ex_ch_list)
-    params = {"ex_ch": ex_ch, "json": "1", "delay": "0", "_": int(time.time() * 1000)}
-    headers = {"User-Agent": "Mozilla/5.0"}
+    ex_ch = "|".join([f"tse_{s.strip()}.tw|otc_{s.strip()}.tw" for s in symbols if s.strip()])
     try:
-        res = requests.get(TWSE_MIS_URL, params=params, headers=headers, timeout=8)
-        data = res.json()
+        res = requests.get(TWSE_MIS_URL, params={"ex_ch": ex_ch, "json": "1", "delay": "0"}, headers={"User-Agent": "Mozilla/5.0"}, timeout=8).json()
         rows = []
-        for item in data.get("msgArray", []):
-            code = item.get("c", "")
-            name = item.get("n", "")
-            # z 為最近成交價，若盤中撮合暫無 z 則取最佳買價或昨收
-            z_str = item.get("z", "-")
-            y_str = item.get("y", "0")
-            o_str = item.get("o", "-")
-            h_str = item.get("h", "-")
-            l_str = item.get("l", "-")
-            v_str = item.get("v", "0")
-
-            if y_str in ("-", "", None):
+        for item in res.get("msgArray", []):
+            code, name = item.get("c", ""), item.get("n", "")
+            z, y, o, h, l, v = item.get("z", "-"), item.get("y", "0"), item.get("o", "-"), item.get("h", "-"), item.get("l", "-"), item.get("v", "0")
+            if y in ("-", "", None):
                 continue
-            prev_close = float(y_str)
-            price = float(z_str) if z_str not in ("-", "", None) else prev_close
-            open_p = float(o_str) if o_str not in ("-", "", None) else price
-            high_p = float(h_str) if h_str not in ("-", "", None) else price
-            low_p = float(l_str) if l_str not in ("-", "", None) else price
-            vol_lots = int(float(v_str)) if v_str not in ("-", "", None) else 0
-
-            # 盤中即時 VWAP 估算（典型價近似法：(開+高+低+2*現價)/5，實際逐筆可用成交金額/股數）
-            intraday_vwap = round((open_p + high_p + low_p + price * 2) / 5.0, 2)
-            chg_pct = ((price - prev_close) / prev_close) * 100 if prev_close > 0 else 0
-
+            prev_c = float(y)
+            price = float(z) if z not in ("-", "", None) else prev_c
+            open_p = float(o) if o not in ("-", "", None) else price
+            high_p = float(h) if h not in ("-", "", None) else price
+            low_p = float(l) if l not in ("-", "", None) else price
+            vol_lots = int(float(v)) if v not in ("-", "", None) else 0
+            vwap = round((open_p + high_p + low_p + price * 2) / 5.0, 2)
+            chg_pct = ((price - prev_c) / prev_c) * 100 if prev_c > 0 else 0
             rows.append({
-                "代號": code,
-                "名稱": name,
-                "現價": price,
-                "昨收": prev_close,
-                "漲跌幅(%)": round(chg_pct, 2),
-                "開盤": open_p,
-                "最高": high_p,
-                "最低": low_p,
-                "累計張數": vol_lots,
-                "即時VWAP": intraday_vwap,
-                "更新時間": item.get("t", "")
+                "市場": "🇹🇼 台股", "代號": code, "名稱": name, "現價": price, "昨收": prev_c,
+                "漲跌幅(%)": round(chg_pct, 2), "開盤": open_p, "最高": high_p, "最低": low_p,
+                "成交量(張/股)": vol_lots, "即時VWAP": vwap, "時間": item.get("t", "")
             })
         if rows:
-            df_rt = pd.DataFrame(rows).drop_duplicates(subset=["代號"])
-            return df_rt
+            return pd.DataFrame(rows).drop_duplicates(subset=["代號"])
     except Exception:
         pass
     return pd.DataFrame()
 
-# ==========================================
-# 3. 盤後歷史 K 線與技術指標（波段看盤用）
-# ==========================================
-@st.cache_data(ttl=1800)
-def fetch_finmind(dataset: str, data_id: str, start_date: str, token: str = "") -> pd.DataFrame:
-    params = {"dataset": dataset, "data_id": data_id, "start_date": start_date}
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
-    try:
-        res = requests.get(FINMIND_URL, params=params, headers=headers, timeout=15)
-        data = res.json()
-        if data.get("status") == 200 and data.get("data"):
-            return pd.DataFrame(data["data"])
-    except Exception:
-        pass
-    return pd.DataFrame()
+def fetch_us_realtime_batch(symbols: list) -> pd.DataFrame:
+    rows = []
+    for sym in symbols:
+        sym = sym.strip().upper()
+        if not sym:
+            continue
+        try:
+            df = yf.download(sym, period="2d", interval="5m", progress=False, auto_adjust=False)
+            if df.empty:
+                continue
+            df = _normalize_yf_df(df)
+            today_date = df["date"].iloc[-1][:10]
+            today_df = df[df["date"].str.startswith(today_date)]
+            prev_df = df[~df["date"].str.startswith(today_date)]
+            prev_c = float(prev_df["close"].iloc[-1]) if not prev_df.empty else float(today_df["open"].iloc[0])
 
-def compute_daily_indicators(df: pd.DataFrame, vol_mult: float = 1.3) -> pd.DataFrame:
-    df = df.sort_values("date").reset_index(drop=True)
-    df["high"] = df["max"].astype(float)
-    df["low"] = df["min"].astype(float)
-    df["open"] = df["open"].astype(float)
-    df["close"] = df["close"].astype(float)
-    df["vol_lots"] = df["Trading_Volume"].astype(float) / 1000.0
+            price = float(today_df["close"].iloc[-1])
+            open_p = float(today_df["open"].iloc[0])
+            high_p = float(today_df["high"].max())
+            low_p = float(today_df["low"].min())
+            vol = int(today_df["volume"].sum())
+            tp = (today_df["high"] + today_df["low"] + today_df["close"]) / 3.0
+            vwap = round(float((tp * today_df["volume"]).sum() / max(today_df["volume"].sum(), 1)), 2)
+            chg_pct = ((price - prev_c) / prev_c) * 100 if prev_c > 0 else 0
 
+            rows.append({
+                "市場": "🇺🇸 美股", "代號": sym, "名稱": sym, "現價": round(price, 2), "昨收": round(prev_c, 2),
+                "漲跌幅(%)": round(chg_pct, 2), "開盤": round(open_p, 2), "最高": round(high_p, 2), "最低": round(low_p, 2),
+                "成交量(張/股)": vol, "即時VWAP": vwap, "時間": today_df["date"].iloc[-1][-5:]
+            })
+        except Exception:
+            pass
+    return pd.DataFrame(rows)
+
+# ==========================================
+# 3. 技術指標與壓力支撐點位計算
+# ==========================================
+def compute_indicators(df: pd.DataFrame, market: str, vol_mult: float = 1.3) -> pd.DataFrame:
+    df = df.copy()
+    df["vol_display"] = df["volume"] / 1000.0 if market == "TW" else df["volume"]
     df["MA5"] = df["close"].rolling(5).mean()
     df["MA10"] = df["close"].rolling(10).mean()
     df["MA20"] = df["close"].rolling(20).mean()
     df["MA60"] = df["close"].rolling(60).mean()
-    df["VOL_MA5"] = df["vol_lots"].rolling(5).mean()
-    df["HIGH20"] = df["high"].rolling(20).max().shift(1)
+    df["VOL_MA5"] = df["vol_display"].rolling(5).mean()
 
     prev_close = df["close"].shift(1)
     tr = pd.concat([
@@ -156,13 +192,13 @@ def compute_daily_indicators(df: pd.DataFrame, vol_mult: float = 1.3) -> pd.Data
     ], axis=1).max(axis=1)
     df["ATR14"] = tr.rolling(14).mean()
 
-    typical_price = (df["high"] + df["low"] + df["close"]) / 3.0
-    df["VWAP20"] = (typical_price * df["vol_lots"]).rolling(20).sum() / df["vol_lots"].rolling(20).sum().replace(0, np.nan)
-
+    tp = (df["high"] + df["low"] + df["close"]) / 3.0
+    df["VWAP20"] = (tp * df["vol_display"]).rolling(20).sum() / df["vol_display"].rolling(20).sum().replace(0, np.nan)
     df["vwap_cross_up"] = (df["close"] > df["VWAP20"]) & (df["close"].shift(1) <= df["VWAP20"].shift(1))
+
     range10_high = df["high"].rolling(10).max().shift(1)
     range10_low = df["low"].rolling(10).min().shift(1)
-    df["orb_breakout"] = (((range10_high - range10_low) / range10_low) < 0.12) & (df["close"] > range10_high) & (df["vol_lots"] > df["VOL_MA5"] * vol_mult)
+    df["orb_breakout"] = (((range10_high - range10_low) / range10_low) < 0.12) & (df["close"] > range10_high) & (df["vol_display"] > df["VOL_MA5"] * vol_mult)
 
     delta = df["close"].diff()
     gain = delta.clip(lower=0).rolling(14).mean()
@@ -196,211 +232,116 @@ def detect_zones(plot_df: pd.DataFrame, rr_ratio: float = 2.0):
 # ==========================================
 # 4. 多層次側邊欄導航選單
 # ==========================================
-st.sidebar.title("🧭 量化交易與當沖導航中心")
+st.sidebar.title("🌐 全球台美股量化看盤中心")
 
-# 第一層：主模式切換
 app_mode = st.sidebar.radio(
-    "【第一層】選擇操作模式",
+    "【第一層】選擇功能模組",
     [
-        "⚡ 當沖即時突破監控 ＋ 推播雷達",
-        "📈 單股深度 K 線與壓力預測",
-        "🔍 自選股盤後多策略掃描"
+        "📈 全球單股 K 線與壓力預測（台股/美股）",
+        "⚡ 全市場當沖即時突破雷達（台股/美股）"
     ],
     index=0
 )
 
 st.sidebar.markdown("---")
 
-# 第二層（折疊選單 1）：當沖即時監控與推播設定
-with st.sidebar.expander("⚡ 【第二層】當沖突破條件與手機推播", expanded=True):
-    watchlist_str = st.text_area("監控股票代號（逗號分隔）", value="2330, 2317, 2454, 2382, 3231, 2603, 3017, 2303, 2881", height=75)
-    orb_minutes = st.selectbox("ORB 開盤區間鎖定時間", [15, 30], index=0, help="09:00 開盤後前 N 分鐘高低點作為當沖箱型區間")
-    breakout_pct_thresh = st.slider("當日漲幅突破門檻 (%)", min_value=1.0, max_value=7.0, value=2.5, step=0.5)
-    min_vol_lots = st.number_input("最小成交張數濾網 (張)", min_value=100, max_value=50000, value=1500, step=500)
-    auto_refresh = st.checkbox("開啟盤中自動輪詢監控（每 15 秒）", value=False)
+with st.sidebar.expander("⚡ 【第二層】全市場掃描範圍與突破條件", expanded=True):
+    scan_scope = st.selectbox(
+        "當沖雷達掃描範圍",
+        [
+            "🇹🇼 台股全市場成交量前 25 強（自動動態抓取）",
+            "🇺🇸 美股熱門動能與槓桿 ETF 池",
+            "📝 自訂跨市場混合清單（台股+美股）"
+        ]
+    )
+    custom_list_str = st.text_input("自訂混合代號（逗號分隔）", value="2330, 3231, 0050, NVDA, TSLA, AAPL, QQQ, SOXL")
+    breakout_pct_thresh = st.slider("突破漲幅門檻 (%)", min_value=1.0, max_value=8.0, value=2.5, step=0.5)
+    auto_refresh = st.checkbox("開啟盤中自動輪詢（每 15 秒）", value=False)
 
-    st.markdown("**📲 手機即時通知設定（選填）**")
-    discord_webhook = st.text_input("Discord Webhook 網址", type="password", placeholder="https://discord.com...")
+    st.markdown("**📲 手機即時推播設定（選填）**")
+    discord_webhook = st.text_input("Discord Webhook 網址", type="password")
     tg_bot_token = st.text_input("Telegram Bot Token", type="password")
     tg_chat_id = st.text_input("Telegram Chat ID")
-    if st.button("🔔 發送測試推播通知"):
-        ok = send_push_notification("✅ 【台股當沖雷達】測試通知成功！突破訊號將即時發送至此。", discord_webhook, tg_bot_token, tg_chat_id)
-        st.success("測試通知已發送！") if ok else st.warning("請先填寫 Discord Webhook 或 Telegram 設定。")
 
-# 第二層（折疊選單 2）：波段看盤圖層與策略參數
-with st.sidebar.expander("📐 【第二層】波段 K 線圖層與參數", expanded=False):
-    days_back = st.slider("K 線顯示天數", min_value=60, max_value=365, value=150, step=15)
+with st.sidebar.expander("📐 【第二層】圖表週期、色系與指標開關", expanded=False):
+    timeframe = st.selectbox("K 線時間週期", ["1d (日K線)", "60m (60分K當沖)", "15m (15分K當沖)", "5m (5分K當沖)"], index=0)
+    color_style = st.radio("K 線漲跌配色慣例", ["台股慣例（紅漲綠跌）", "美股慣例（綠漲紅跌）"], index=0)
     show_zones = st.checkbox("顯示壓力區與支撐區", value=True)
     show_predictions = st.checkbox("顯示進/出場預測點位線", value=True)
     show_vwap = st.checkbox("顯示 VWAP 成本線與買點", value=True)
     show_orb = st.checkbox("顯示 ORB 區間突破標記", value=True)
-    vol_mult = st.slider("波段突破量能倍數", min_value=1.0, max_value=3.0, value=1.3, step=0.1)
+    vol_mult = st.slider("突破成交量放大倍數", min_value=1.0, max_value=3.0, value=1.3, step=0.1)
     rr_ratio = st.slider("停利風險報酬比 (1:N)", min_value=1.5, max_value=4.0, value=2.0, step=0.5)
-    api_token = st.text_input("FinMind Token（盤後資料選填）", type="password")
 
-# 初始化 Session State 記錄開盤區間高低點與已發送通知
 if "orb_ranges" not in st.session_state:
     st.session_state.orb_ranges = {}
 if "sent_alerts" not in st.session_state:
     st.session_state.sent_alerts = set()
 
 # ==========================================
-# 模式 1：當沖即時突破監控 ＋ 推播雷達
+# 模式 1：全球單股 K 線與壓力預測（台股/美股通用）
 # ==========================================
-if app_mode == "⚡ 當沖即時突破監控 ＋ 推播雷達":
-    now_tw = datetime.now(TW_TZ)
-    st.title("⚡ 台股當沖即時突破監控雷達（ORB ＋ VWAP ＋ 爆量突破）")
-    st.caption(f"台灣時間：{now_tw.strftime('%Y-%m-%d %H:%M:%S')} ｜ 交易時段：09:00 ~ 13:30（非盤中時段將顯示最新一盤收盤數據供測試）")
-
-    symbols = [s.strip() for s in watchlist_str.split(",") if s.strip()]
-    rt_df = fetch_realtime_quotes(symbols)
-
-    if rt_df.empty:
-        st.warning("目前無法取得即時報價（可能為證交所系統維護或網路延遲），請稍後點擊重新整理。")
-    else:
-        # 計算 ORB 開盤區間與即時突破條件
-        orb_cutoff = now_tw.replace(hour=9, minute=orb_minutes, second=0, microsecond=0)
-        is_orb_forming = (now_tw.hour == 9 and now_tw.minute < orb_minutes)
-
-        triggered_rows = []
-        status_list = []
-
-        for _, row in rt_df.iterrows():
-            code = row["代號"]
-            price = row["現價"]
-            high_p = row["最高"]
-            low_p = row["最低"]
-            open_p = row["開盤"]
-            vwap = row["即時VWAP"]
-            vol = row["累計張數"]
-            chg = row["漲跌幅(%)"]
-
-            # 紀錄開盤前 N 分鐘高低點作為 ORB 區間
-            if code not in st.session_state.orb_ranges or is_orb_forming:
-                st.session_state.orb_ranges[code] = {"orb_high": high_p, "orb_low": low_p}
-
-            orb_h = st.session_state.orb_ranges[code]["orb_high"]
-            orb_l = st.session_state.orb_ranges[code]["orb_low"]
-
-            # 當沖多方突破三大條件判定
-            cond_orb = (price > orb_h) and (price > open_p) and (not is_orb_forming)
-            cond_vwap = (price > vwap) and (chg >= breakout_pct_thresh)
-            cond_vol = (vol >= min_vol_lots)
-
-            signals = []
-            if cond_orb and cond_vol:
-                signals.append("🔥 ORB開盤區間突破")
-            if cond_vwap and cond_vol:
-                signals.append("🟠 帶量站上即時VWAP")
-            if price >= high_p * 0.998 and chg >= breakout_pct_thresh and cond_vol:
-                signals.append("🚀 創當日新高動能")
-
-            sig_text = " / ".join(signals) if signals else "⏳ 區間震盪觀察"
-            status_list.append(sig_text)
-
-            # 當沖即時停利停損建議（以即時 VWAP 為防守線）
-            day_stop = round(min(vwap * 0.992, orb_l), 2)
-            day_target = round(price + (price - day_stop) * 1.5, 2)
-
-            if signals:
-                triggered_rows.append({
-                    "代號": code, "名稱": row["名稱"], "現價": price, "漲跌幅(%)": chg,
-                    "觸發突破訊號": sig_text, "即時VWAP": vwap, "ORB高點": orb_h,
-                    "當沖停利目標": day_target, "當沖防守停損": day_stop, "累計張數": vol
-                })
-                # 發送手機推播（每檔同日同訊號僅推播一次，避免洗版）
-                alert_key = f"{now_tw.strftime('%Y-%m-%d')}_{code}_{sig_text}"
-                if alert_key not in st.session_state.sent_alerts:
-                    push_msg = (
-                        f"🚨 【台股當沖突破警示】{code} {row['名稱']}\n"
-                        f"• 訊號：{sig_text}\n"
-                        f"• 現價：{price} 元 ({chg:+.2f}%)\n"
-                        f"• 即時 VWAP：{vwap} ｜ ORB 突破點：{orb_h}\n"
-                        f"• 建議停利：{day_target} ｜ 防守停損：{day_stop}\n"
-                        f"• 累計成交：{vol:,} 張 ({row['更新時間']})"
-                    )
-                    if send_push_notification(push_msg, discord_webhook, tg_bot_token, tg_chat_id):
-                        st.session_state.sent_alerts.add(alert_key)
-
-        rt_df["突破訊號狀態"] = status_list
-
-        # 頂部即時警示橫幅
-        if triggered_rows:
-            st.subheader(f"🚨 即時觸發突破標的（共 {len(triggered_rows)} 檔）")
-            for tr in triggered_rows:
-                st.markdown(f"""
-                <div class="alert-box">
-                    <b>【{tr['代號']} {tr['名稱']}】</b> 現價 <b>{tr['現價']}</b> ({tr['漲跌幅(%)']:+.2f}%) — <b>{tr['觸發突破訊號']}</b><br>
-                    <small>即時 VWAP 成本：{tr['即時VWAP']} ｜ ORB 突破價：{tr['ORB高點']} ｜ 🎯 當沖停利：{tr['當沖停利目標']} ｜ 🛑 當沖停損：{tr['當沖防守停損']} ｜ 成交量：{tr['累計張數']:,} 張</small>
-                </div>
-                """, unsafe_allow_html=True)
-        else:
-            st.info("目前監控清單尚未有股票同時滿足「突破門檻 ＋ 最小成交量濾網」，系統持續監控中。")
-
-        # 全部自選股即時報價總表
-        st.subheader("📡 自選股盤中即時報價與 VWAP / ORB 監控表")
-        st.dataframe(rt_df, use_container_width=True, hide_index=True)
-
-    # 自動輪詢刷新機制
-    if auto_refresh:
-        time.sleep(15)
-        st.rerun()
-    else:
-        if st.button("🔄 立即手動更新最新報價"):
-            st.rerun()
-
-# ==========================================
-# 模式 2：單股深度 K 線與壓力預測
-# ==========================================
-elif app_mode == "📈 單股深度 K 線與壓力預測":
-    col_t, col_in = st.columns([3, 1])
+if app_mode == "📈 全球單股 K 線與壓力預測（台股/美股）":
+    col_t, col_in = st.columns([2.5, 1.5])
     with col_in:
-        stock_id = st.text_input("🔎 輸入台股代號（如 2330）", value="2330").strip()
+        user_symbol = st.text_input("🔎 輸入任意台股或美股代號（如 2330 / 0050 / NVDA / TSLA）", value="NVDA").strip()
     with col_t:
-        st.title(f"📈 {stock_id} 深度 K 線、壓力支撐區與預測點位")
+        st.title(f"📈 {user_symbol.upper()} 跨市場深度看盤與壓力預測")
 
-    start_date = (datetime.now() - timedelta(days=days_back + 150)).strftime("%Y-%m-%d")
-    price_df = fetch_finmind("TaiwanStockPrice", stock_id, start_date, api_token)
+    tf_map = {
+        "1d (日K線)": ("1y", "1d"),
+        "60m (60分K當沖)": ("1mo", "60m"),
+        "15m (15分K當沖)": ("5d", "15m"),
+        "5m (5分K當沖)": ("5d", "5m")
+    }
+    period_val, interval_val = tf_map[timeframe]
 
-    if price_df.empty:
-        st.error(f"找不到代號 `{stock_id}` 的歷史資料，請確認代號或稍後再試。")
+    with st.spinner(f"正在從全球交易所載入 {user_symbol.upper()} ({interval_val}) 行情..."):
+        df_raw, market, std_ticker = fetch_universal_history(user_symbol, period=period_val, interval=interval_val)
+
+    if df_raw.empty:
+        st.error(f"查無代號 `{user_symbol}` 的數據，請確認台股輸入數字代號（如 `2330`）、美股輸入英文代碼（如 `NVDA`）。")
         st.stop()
 
-    df = compute_daily_indicators(price_df, vol_mult=vol_mult)
-    plot_df = df.tail(days_back).reset_index(drop=True)
+    df = compute_indicators(df_raw, market=market, vol_mult=vol_mult)
+    plot_df = df.tail(140).reset_index(drop=True)
     levels = detect_zones(plot_df, rr_ratio=rr_ratio)
 
     latest = plot_df.iloc[-1]
     prev = plot_df.iloc[-2]
     chg = latest["close"] - prev["close"]
     pct = (chg / prev["close"]) * 100
+    currency = "TWD" if market == "TW" else "USD"
 
     c1, c2, c3, c4, c5, c6 = st.columns(6)
-    c1.metric("最新收盤價", f"{latest['close']:.2f}", f"{chg:+.2f} ({pct:+.2f}%)")
-    c2.metric("20日 VWAP 成本", f"{latest['VWAP20']:.2f}")
+    c1.metric(f"最新價 ({std_ticker})", f"{latest['close']:.2f} {currency}", f"{chg:+.2f} ({pct:+.2f}%)")
+    c2.metric("VWAP 成本線", f"{latest['VWAP20']:.2f}")
     c3.metric("上檔壓力區", f"{levels['res_bottom']} ~ {levels['res_top']}")
     c4.metric("🎯 預測突破進場", f"{levels['pred_entry']}")
     c5.metric("💰 預測目標停利", f"{levels['pred_target']}")
     c6.metric("🛡️ 預測防守停損", f"{levels['pred_stop']}")
 
+    up_color = "#ef5350" if color_style == "台股慣例（紅漲綠跌）" else "#26a69a"
+    down_color = "#26a69a" if color_style == "台股慣例（紅漲綠跌）" else "#ef5350"
+
     fig = make_subplots(
         rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.03,
         row_heights=[0.65, 0.18, 0.17],
-        subplot_titles=("日 K 線 ＋ 壓力支撐區 ＋ VWAP/ORB 標記 ＋ 預測點位線", "成交量 (張)", "RSI (14)")
+        subplot_titles=(f"{std_ticker} ({interval_val}) K線 ＋ 壓力支撐區 ＋ VWAP/ORB 標記 ＋ 預測線", "成交量", "RSI (14)")
     )
 
     fig.add_trace(go.Candlestick(
         x=plot_df["date"], open=plot_df["open"], high=plot_df["high"],
         low=plot_df["low"], close=plot_df["close"],
-        increasing_line_color="#ef5350", decreasing_line_color="#26a69a", name="日K線"
+        increasing_line_color=up_color, decreasing_line_color=down_color, name="K線"
     ), row=1, col=1)
 
-    fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["MA5"], line=dict(color="#ffd54f", width=1), name="5MA"), row=1, col=1)
-    fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["MA20"], line=dict(color="#4fc3f7", width=1.2), name="20MA"), row=1, col=1)
-    fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["MA60"], line=dict(color="#ba68c8", width=1.4), name="60MA"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["MA5"], line=dict(color="#ffd54f", width=1), name="MA5"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["MA20"], line=dict(color="#4fc3f7", width=1.2), name="MA20"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["MA60"], line=dict(color="#ba68c8", width=1.4), name="MA60"), row=1, col=1)
 
     if show_vwap:
-        fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["VWAP20"], line=dict(color="#ff9800", width=2), name="VWAP(20日成本)"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["VWAP20"], line=dict(color="#ff9800", width=2), name="VWAP成本線"), row=1, col=1)
         vwap_pts = plot_df[plot_df["vwap_cross_up"]]
         fig.add_trace(go.Scatter(
             x=vwap_pts["date"], y=vwap_pts["low"] * 0.99, mode="markers+text",
@@ -425,8 +366,8 @@ elif app_mode == "📈 單股深度 K 線與壓力預測":
         fig.add_hline(y=levels["pred_entry"], line_dash="dot", line_color="#29b6f6", annotation_text=f"進場 {levels['pred_entry']}", row=1, col=1)
         fig.add_hline(y=levels["pred_stop"], line_dash="dash", line_color="#ff5252", annotation_text=f"停損 {levels['pred_stop']}", row=1, col=1)
 
-    vol_colors = ["#ef5350" if c >= o else "#26a69a" for c, o in zip(plot_df["close"], plot_df["open"])]
-    fig.add_trace(go.Bar(x=plot_df["date"], y=plot_df["vol_lots"], marker_color=vol_colors, name="成交張數"), row=2, col=1)
+    vol_colors = [up_color if c >= o else down_color for c, o in zip(plot_df["close"], plot_df["open"])]
+    fig.add_trace(go.Bar(x=plot_df["date"], y=plot_df["vol_display"], marker_color=vol_colors, name="成交量"), row=2, col=1)
     fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["RSI"], line=dict(color="#ffa726", width=1.3), name="RSI(14)"), row=3, col=1)
 
     fig.update_layout(height=800, template="plotly_dark", xaxis_rangeslider_visible=False, hovermode="x unified", margin=dict(l=15, r=15, t=40, b=15))
@@ -434,33 +375,85 @@ elif app_mode == "📈 單股深度 K 線與壓力預測":
     st.plotly_chart(fig, use_container_width=True)
 
 # ==========================================
-# 模式 3：自選股盤後多策略掃描
+# 模式 2：全市場當沖即時突破雷達（台股/美股）
 # ==========================================
 else:
-    st.title("🔍 自選股盤後多策略掃描器")
-    symbols = [s.strip() for s in watchlist_str.split(",") if s.strip()]
-    if st.button("🚀 開始掃描全清單盤後訊號", type="primary"):
-        scan_start = (datetime.now() - timedelta(days=180)).strftime("%Y-%m-%d")
-        results = []
-        bar = st.progress(0)
-        for idx, sym in enumerate(symbols):
-            p_df = fetch_finmind("TaiwanStockPrice", sym, scan_start, api_token)
-            if not p_df.empty and len(p_df) >= 60:
-                d = compute_daily_indicators(p_df, vol_mult=vol_mult)
-                lv = detect_zones(d.tail(90), rr_ratio=rr_ratio)
-                last = d.iloc[-1]
-                prev = d.iloc[-2]
-                chg = ((last["close"] - prev["close"]) / prev["close"]) * 100
-                tags = []
-                if d.tail(3)["vwap_cross_up"].any(): tags.append("🟠 VWAP突破")
-                if d.tail(3)["orb_breakout"].any(): tags.append("🔵 ORB突破")
-                results.append({
-                    "股票代號": sym, "最新日期": last["date"], "收盤價": round(last["close"], 2),
-                    "漲跌幅(%)": round(chg, 2), "近3日訊號": " / ".join(tags) if tags else "⚪ 觀察中",
-                    "壓力區": f"{lv['res_bottom']}~{lv['res_top']}", "預測進場": lv["pred_entry"], "防守停損": lv["pred_stop"]
+    now_tw = datetime.now(TW_TZ)
+    st.title("⚡ 全市場台美股當沖即時突破雷達（ORB ＋ VWAP）")
+    st.caption(f"台灣時間：{now_tw.strftime('%Y-%m-%d %H:%M:%S')} ｜ 台股交易 09:00~13:30 ｜ 美股交易 21:30~04:00")
+
+    if scan_scope == "🇹🇼 台股全市場成交量前 25 強（自動動態抓取）":
+        hot_tw = fetch_tw_hot_symbols(25)
+        st.info(f"已從證交所全市場動態抓取今日最熱門前 25 檔標的進行即時監控：`{', '.join(hot_tw)}`")
+        rt_df = fetch_tw_realtime_batch(hot_tw)
+    elif scan_scope == "🇺🇸 美股熱門動能與槓桿 ETF 池":
+        us_pool = ["NVDA", "TSLA", "AAPL", "MSFT", "META", "AMZN", "AMD", "PLTR", "COIN", "QQQ", "SPY", "SOXL", "TQQQ"]
+        rt_df = fetch_us_realtime_batch(us_pool)
+    else:
+        raw_syms = [s.strip() for s in custom_list_str.split(",") if s.strip()]
+        tw_syms = [s for s in raw_syms if s.isdigit() or s.endswith(".TW") or s.endswith(".TWO")]
+        us_syms = [s for s in raw_syms if s not in tw_syms]
+        df_tw = fetch_tw_realtime_batch(tw_syms)
+        df_us = fetch_us_realtime_batch(us_syms)
+        rt_df = pd.concat([df_tw, df_us], ignore_index=True)
+
+    if rt_df.empty:
+        st.warning("目前無法取得即時報價，請稍後再試。")
+    else:
+        triggered = []
+        status_col = []
+        for _, row in rt_df.iterrows():
+            code = row["代號"]
+            price = row["現價"]
+            high_p = row["最高"]
+            low_p = row["最低"]
+            open_p = row["開盤"]
+            vwap = row["即時VWAP"]
+            chg = row["漲跌幅(%)"]
+
+            if code not in st.session_state.orb_ranges:
+                st.session_state.orb_ranges[code] = {"high": high_p, "low": low_p}
+            orb_h = st.session_state.orb_ranges[code]["high"]
+            orb_l = st.session_state.orb_ranges[code]["low"]
+
+            sigs = []
+            if price > orb_h and price > open_p:
+                sigs.append("🔥ORB開盤區間突破")
+            if price > vwap and chg >= breakout_pct_thresh:
+                sigs.append("🟠帶量站上即時VWAP")
+
+            sig_str = " / ".join(sigs) if sigs else "⏳ 觀察中"
+            status_col.append(sig_str)
+
+            if sigs:
+                day_stop = round(min(vwap * 0.992, orb_l), 2)
+                day_target = round(price + (price - day_stop) * 1.5, 2)
+                triggered.append({
+                    "市場": row["市場"], "代號": code, "名稱": row["名稱"],
+                    "現價": price, "漲跌幅(%)": chg, "突破訊號": sig_str,
+                    "即時VWAP": vwap, "當沖停利": day_target, "當沖停損": day_stop
                 })
-            bar.progress((idx + 1) / len(symbols))
-            time.sleep(0.15)
-        bar.empty()
-        if results:
-            st.dataframe(pd.DataFrame(results), use_container_width=True, hide_index=True)
+                alert_key = f"{now_tw.strftime('%Y-%m-%d')}_{code}_{sig_str}"
+                if alert_key not in st.session_state.sent_alerts:
+                    msg = f"🚨 **【全市場突破】{row['市場']} {code} {row['名稱']}**\n現價：`{price}` ({chg:+.2f}%)｜{sig_str}\n即時VWAP：`{vwap}`｜停利：`{day_target}`｜停損：`{day_stop}`"
+                    if send_push_notification(msg, discord_webhook, tg_bot_token, tg_chat_id):
+                        st.session_state.sent_alerts.add(alert_key)
+
+        rt_df["突破狀態"] = status_col
+        if triggered:
+            st.subheader(f"🚨 全市場即時觸發突破警示（{len(triggered)} 檔）")
+            for t in triggered:
+                st.markdown(f"""
+                <div class="alert-box">
+                    <b>{t['市場']}【{t['代號']} {t['名稱']}】</b> 現價 <b>{t['現價']}</b> ({t['漲跌幅(%)']:+.2f}%) — <b>{t['突破訊號']}</b><br>
+                    <small>即時 VWAP：{t['即時VWAP']} ｜ 🎯 當沖停利：{t['當沖停利']} ｜ 🛑 當沖停損：{t['當沖停損']}</small>
+                </div>
+                """, unsafe_allow_html=True)
+
+        st.dataframe(rt_df, use_container_width=True, hide_index=True)
+
+    if auto_refresh:
+        time.sleep(15)
+        st.rerun()
+    elif st.button("🔄 立即手動更新全市場最新報價"):
+        st.rerun()
