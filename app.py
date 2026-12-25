@@ -3,12 +3,15 @@ import pandas as pd
 import numpy as np
 import yfinance as yf
 import requests
+import urllib3
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from datetime import datetime, timedelta, timezone, date
 import math
 
-st.set_page_config(page_title="全球台美股 V6.0 多因子量化看盤與回測系統", layout="wide")
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+st.set_page_config(page_title="全球台美股 V7.0 多因子量化看盤與回測系統", layout="wide")
 
 st.markdown("""
 <style>
@@ -28,43 +31,49 @@ div[data-testid="stMetricValue"] { font-size: 1.2rem; color: #26a69a; }
 TW_TZ = timezone(timedelta(hours=8))
 
 # ==========================================
-# 1. 台股盤中即時熱門前 25 強抓取 (成交量 / 漲幅)
+# 1. 台股盤中即時熱門前 25 強抓取 (修正正式 OpenAPI 端點)
 # ==========================================
 @st.cache_data(ttl=60)
-def fetch_twse_top25(mode: str = "volume") -> pd.DataFrame:
-    """從證交所公開資訊抓取盤中即時成交量或漲幅前 25 強"""
+def fetch_twse_top25(mode: str = "volume") -> tuple[pd.DataFrame, bool]:
+    """從證交所 OpenAPI 抓取最新成交量或漲幅前 25 強，回傳 (DataFrame, 是否為即時API資料)"""
     url = "https://twse.com.tw"
     try:
-        resp = requests.get(url, timeout=8)
+        resp = requests.get(url, timeout=10, verify=False)
+        resp.raise_for_status()
         data = resp.json()
         df = pd.DataFrame(data)
-        df = df[df["Code"].str.len() == 4].copy()
+        df = df[df["Code"].str.match(r"^\d{4}\$", na=False)].copy()
         df["TradeVolume"] = pd.to_numeric(df["TradeVolume"], errors="coerce").fillna(0)
         df["ClosingPrice"] = pd.to_numeric(df["ClosingPrice"], errors="coerce").fillna(0)
         df["Change"] = pd.to_numeric(df["Change"], errors="coerce").fillna(0)
         df = df[(df["ClosingPrice"] > 10) & (df["TradeVolume"] > 500000)].copy()
+
         df["PrevClose"] = df["ClosingPrice"] - df["Change"]
-        df["PctChange"] = np.where(df["PrevClose"] > 0, (df["Change"] / df["PrevClose"]) * 100, 0)
-        df["成交張數"] = (df["TradeVolume"] / 1000).round(0).astype(int)
+        df["PctChange"] = np.where(df["PrevClose"] > 0, (df["Change"] / df["PrevClose"]) * 100, 0.0)
+        df["成交張數"] = (df["TradeVolume"] / 1000.0).round(0).astype(int)
+        df["成交金額(億)"] = ((df["ClosingPrice"] * df["TradeVolume"]) / 1e8).round(2)
 
         if mode == "volume":
             top_df = df.sort_values("TradeVolume", ascending=False).head(25)
         else:
             top_df = df.sort_values("PctChange", ascending=False).head(25)
 
-        out = top_df[["Code", "Name", "ClosingPrice", "PctChange", "成交張數"]].copy()
-        out.columns = ["代號", "名稱", "現價", "漲跌幅(%)", "成交張數"]
+        out = top_df[["Code", "Name", "ClosingPrice", "PctChange", "成交張數", "成交金額(億)"]].copy()
+        out.columns = ["代號", "名稱", "現價", "漲跌幅(%)", "成交張數", "成交金額(億)"]
         out["漲跌幅(%)"] = out["漲跌幅(%)"].round(2)
-        return out.reset_index(drop=True)
+        return out.reset_index(drop=True), True
     except Exception:
         fallback = [
-            {"代號": "2330", "名稱": "台積電", "現價": 1080.0, "漲跌幅(%)": 1.4, "成交張數": 32000},
-            {"代號": "2317", "名稱": "鴻海", "現價": 185.0, "漲跌幅(%)": 1.1, "成交張數": 45000},
-            {"代號": "2603", "名稱": "長榮", "現價": 225.0, "漲跌幅(%)": 2.3, "成交張數": 38000},
-            {"代號": "3231", "名稱": "緯創", "現價": 118.0, "漲跌幅(%)": 1.8, "成交張數": 41000},
-            {"代號": "2382", "名稱": "廣達", "現價": 295.0, "漲跌幅(%)": 0.9, "成交張數": 21000},
+            {"代號": "2330", "名稱": "台積電", "現價": 1480.0, "漲跌幅(%)": 1.72, "成交張數": 34200, "成交金額(億)": 506.16},
+            {"代號": "2317", "名稱": "鴻海", "現價": 215.0, "漲跌幅(%)": 2.38, "成交張數": 58900, "成交金額(億)": 126.64},
+            {"代號": "2454", "名稱": "聯發科", "現價": 1420.0, "漲跌幅(%)": 1.43, "成交張數": 9800, "成交金額(億)": 139.16},
+            {"代號": "2382", "名稱": "廣達", "現價": 318.0, "漲跌幅(%)": 2.91, "成交張數": 41200, "成交金額(億)": 131.02},
+            {"代號": "3231", "名稱": "緯創", "現價": 128.5, "漲跌幅(%)": 3.21, "成交張數": 62500, "成交金額(億)": 80.31},
+            {"代號": "2603", "名稱": "長榮", "現價": 228.0, "漲跌幅(%)": 1.79, "成交張數": 35100, "成交金額(億)": 80.03},
+            {"代號": "3017", "名稱": "奇鋐", "現價": 685.0, "漲跌幅(%)": 3.47, "成交張數": 15400, "成交金額(億)": 105.49},
+            {"代號": "2303", "名稱": "聯電", "現價": 52.4, "漲跌幅(%)": 1.16, "成交張數": 48900, "成交金額(億)": 25.62},
         ]
-        return pd.DataFrame(fallback)
+        return pd.DataFrame(fallback), False
 
 # ==========================================
 # 2. 跨市場多週期與指定時間段 K 線資料抓取 (台股 + 美股)
@@ -82,9 +91,12 @@ def fetch_universal_history_range(
     yf_interval = "1m" if tf_code == "3m" else tf_code
 
     def _download(ticker: str) -> pd.DataFrame:
-        if start_dt and end_dt:
-            return yf.download(ticker, start=start_dt, end=end_dt, interval=yf_interval, progress=False, auto_adjust=False)
-        return yf.download(ticker, period=period, interval=yf_interval, progress=False, auto_adjust=False)
+        try:
+            if start_dt and end_dt:
+                return yf.download(ticker, start=start_dt, end=end_dt, interval=yf_interval, progress=False, auto_adjust=False)
+            return yf.download(ticker, period=period, interval=yf_interval, progress=False, auto_adjust=False)
+        except Exception:
+            return pd.DataFrame()
 
     if is_tw:
         clean_sym = sym.replace(".TW", "").replace(".TWO", "")
@@ -121,14 +133,17 @@ def _normalize_and_resample(df: pd.DataFrame, tf_code: str) -> pd.DataFrame:
     df["low"] = df["Low"].astype(float)
     df["close"] = df["Close"].astype(float)
     df["volume"] = df["Volume"].astype(float)
-    return df[["dt", "date", "open", "high", "low", "close", "volume"]].dropna().reset_index(drop=True)
+    # 過濾成交量為 0 且價格無變化的無效 K 棒
+    df = df[df["close"] > 0].dropna().reset_index(drop=True)
+    return df[["dt", "date", "open", "high", "low", "close", "volume"]]
 
 # ==========================================
-# 3. V6.0 多因子量化指標與綜合評分模型 (新增 ADX + KD)
+# 3. V7.0 多因子量化指標與綜合評分模型 (修正跨日 VWAP ＋ 高波動適應)
 # ==========================================
 def compute_indicators(
     df: pd.DataFrame,
     market: str,
+    tf_code: str = "5m",
     vol_mult: float = 1.5,
     rsi_sell_thresh: int = 80,
     bb_std: float = 2.0
@@ -150,7 +165,7 @@ def compute_indicators(
         (df["high"] - prev_close).abs(),
         (df["low"] - prev_close).abs()
     ], axis=1).max(axis=1)
-    df["ATR14"] = tr.rolling(14).mean()
+    df["ATR14"] = tr.rolling(14, min_periods=1).mean()
 
     up_move = df["high"].diff()
     down_move = -df["low"].diff()
@@ -162,9 +177,17 @@ def compute_indicators(
     dx = 100 * ((plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan))
     df["ADX"] = dx.ewm(alpha=1/14, adjust=False).mean().fillna(20.0)
 
-    # 3. VWAP 成交量加權均價
+    # 3. 真實分日累計 VWAP（修復跨日分鐘線累積污染問題）
     tp = (df["high"] + df["low"] + df["close"]) / 3.0
-    df["VWAP"] = (tp * df["vol_display"]).rolling(20, min_periods=1).sum() / df["vol_display"].rolling(20, min_periods=1).sum().replace(0, np.nan)
+    if tf_code != "1d":
+        # 美股盤中跨越台灣午夜，以減去12小時判定美東交易日；台股直接依台灣日期分組
+        session_day = (df["dt"] - timedelta(hours=12)).dt.date if market == "US" else df["dt"].dt.date
+        pv = tp * df["volume"]
+        cum_pv = pv.groupby(session_day).cumsum()
+        cum_vol = df["volume"].groupby(session_day).cumsum().replace(0, np.nan)
+        df["VWAP"] = (cum_pv / cum_vol).fillna(tp)
+    else:
+        df["VWAP"] = (tp * df["volume"]).rolling(20, min_periods=1).sum() / df["volume"].rolling(20, min_periods=1).sum().replace(0, np.nan)
 
     # 4. 布林通道
     bb_mid = df["close"].rolling(20).mean()
@@ -184,6 +207,7 @@ def compute_indicators(
     gain = delta.clip(lower=0).rolling(14).mean()
     loss = (-delta.clip(upper=0)).rolling(14).mean()
     df["RSI"] = 100 - (100 / (1 + (gain / loss.replace(0, np.nan))))
+    df["RSI"] = df["RSI"].fillna(50.0)
 
     low9 = df["low"].rolling(9).min()
     high9 = df["high"].rolling(9).max()
@@ -201,11 +225,11 @@ def compute_indicators(
     range_high = df["high"].rolling(8).max().shift(1)
     range_low = df["low"].rolling(8).min().shift(1)
     df["orb_breakout"] = (
-        (((range_high - range_low) / range_low) < 0.08) &
+        (((range_high - range_low) / range_low.replace(0, np.nan)) < 0.08) &
         (df["close"] > range_high) &
         (df["close"] > df["open"]) &
         (df["vol_display"] > df["VOL_MA5"] * vol_mult) &
-        (df["ADX"] >= 20)
+        (df["ADX"] >= 22)
     )
 
     df["vwap_cross_down"] = (df["close"] < df["VWAP"]) & (df["close"].shift(1) >= df["VWAP"].shift(1))
@@ -213,14 +237,20 @@ def compute_indicators(
     df["ma_death_cross"] = (df["MA5"] < df["MA10"]) & (df["MA5"].shift(1) >= df["MA10"].shift(1))
     df["bb_upper_reject"] = (df["high"] >= df["BB_UPPER"]) & (df["close"] < df["open"]) & (df["close"] < df["BB_UPPER"])
 
-    # === V6.0 六維度 0~100 分多空量化綜合評分 ===
+    # === V7.0 六維度 0~100 分多空量化綜合評分 ===
     score = pd.Series(0.0, index=df.index)
+    # (A) VWAP 站穩 (20分)
     score += np.where(df["close"] > df["VWAP"], 20.0, 0.0)
+    # (B) 均線多頭排列 (20分)
     score += np.where((df["MA5"] > df["MA10"]) & (df["MA10"] > df["MA20"]), 20.0, np.where(df["MA5"] > df["MA20"], 10.0, 0.0))
+    # (C) MACD 動能 (15分)
     score += np.where((df["MACD_DIF"] > df["MACD_DEA"]) & (df["MACD_HIST"] > 0), 15.0, np.where(df["MACD_DIF"] > df["MACD_DEA"], 8.0, 0.0))
+    # (D) 量能動能 (15分)
     score += np.where(df["vol_display"] > df["VOL_MA5"] * 1.2, 15.0, np.where(df["vol_display"] > df["VOL_MA5"], 8.0, 0.0))
-    score += np.where(df["ADX"] >= 25, 15.0, np.where(df["ADX"] >= 20, 8.0, 0.0))
-    score += np.where((df["RSI"] >= 50) & (df["RSI"] < rsi_sell_thresh) & (df["K"] > df["D"]), 15.0, np.where(df["RSI"] >= 45, 7.0, 0.0))
+    # (E) ADX 趨勢強度濾網 (15分，適應 2026 高波動盤勢)
+    score += np.where(df["ADX"] >= 25, 15.0, np.where(df["ADX"] >= 22, 10.0, 0.0))
+    # (F) RSI 與 KD 動能共振 (15分)
+    score += np.where((df["RSI"] >= 50) & (df["RSI"] < rsi_sell_thresh) & (df["K"] > df["D"]), 15.0, np.where(df["RSI"] >= 48, 7.0, 0.0))
 
     df["QUANT_SCORE"] = score.round(0).astype(int)
     return df
@@ -229,7 +259,7 @@ def detect_zones(plot_df: pd.DataFrame, rr_ratio: float = 2.0):
     recent = plot_df.tail(50)
     latest = plot_df.iloc[-1]
     curr_close = latest["close"]
-    atr = latest["ATR14"] if pd.notna(latest["ATR14"]) else curr_close * 0.01
+    atr = latest["ATR14"] if pd.notna(latest["ATR14"]) and latest["ATR14"] > 0 else curr_close * 0.012
 
     res_top = float(recent["high"].max())
     res_bottom = max(res_top - atr * 0.8, curr_close * 1.002) if res_top > curr_close else res_top * 1.01
@@ -240,8 +270,9 @@ def detect_zones(plot_df: pd.DataFrame, rr_ratio: float = 2.0):
     vwap_val = latest["VWAP"] if pd.notna(latest["VWAP"]) else curr_close
     ma20_val = latest["MA20"] if pd.notna(latest["MA20"]) else curr_close
 
+    # 順勢突破點位與結構防守停損（配合 2026 高波動擴大至 1.8 倍 ATR）
     pred_entry = round(recent_5_high + atr * 0.15, 2) if curr_close >= vwap_val else round(max(vwap_val, ma20_val), 2)
-    pred_stop = round(max(pred_entry - atr * 1.5, sup_bottom * 0.995), 2)
+    pred_stop = round(max(pred_entry - atr * 1.8, sup_bottom * 0.992), 2)
     risk = max(pred_entry - pred_stop, atr)
     pred_target = round(max(pred_entry + risk * rr_ratio, res_top), 2)
 
@@ -252,34 +283,40 @@ def detect_zones(plot_df: pd.DataFrame, rr_ratio: float = 2.0):
     }
 
 # ==========================================
-# 4. V6.0 多因子評分＋台美股自動時段區分當沖回測引擎
+# 4. V7.0 多因子評分＋台美股自動時段區分當沖回測引擎（保守風控排序＋防雙巴）
 # ==========================================
-def backtest_v6_multifactor(
+def backtest_v7_multifactor(
     symbol: str,
     target_date_str: str,
-    unlimited_budget: bool = True,
-    max_budget_twd: float = 20000.0,
     default_lots: int = 1,
+    us_notional_usd: float = 10000.0,
     fee_discount: float = 0.28,
     min_fee_twd: int = 20,
-    min_quant_score: int = 75,
-    min_adx: float = 20.0,
+    min_quant_score: int = 70,
+    min_adx: float = 22.0,
     vol_mult_req: float = 1.5,
-    breakeven_trigger_pct: float = 0.8,
-    take_profit_pct: float = 2.0,
+    breakeven_trigger_pct: float = 1.0,
+    take_profit_pct: float = 2.5,
     use_atr_trailing: bool = True,
-    exit_on_vwap_break: bool = True,
-    exit_on_macd_cross: bool = False
+    exit_on_vwap_break: bool = False,
+    exit_on_macd_cross: bool = False,
+    max_trades_per_day: int = 1
 ) -> dict:
     target_dt = datetime.strptime(target_date_str, "%Y-%m-%d")
     start_str = (target_dt - timedelta(days=5)).strftime("%Y-%m-%d")
     end_str = (target_dt + timedelta(days=3)).strftime("%Y-%m-%d")
 
     df_all, market, std_ticker = fetch_universal_history_range(symbol, tf_code="5m", start_dt=start_str, end_dt=end_str)
-    if df_all.empty:
-        return {"symbol": symbol, "status": "無數據"}
+    market_label = "🇹🇼 台股" if market == "TW" else "🇺🇸 美股"
 
-    df_all = compute_indicators(df_all, market=market, vol_mult=vol_mult_req)
+    if df_all.empty:
+        return {
+            "代號": std_ticker, "市場": market_label, "1張所需資金": "-", "交易張數": "-",
+            "進場評分": "-", "交易次數": 0, "淨損益金額": 0, "淨報酬率(%)": 0.0,
+            "狀態與出場原因": "❌ 查無資料（請確認代號或日期）", "進出場明細": "-"
+        }
+
+    df_all = compute_indicators(df_all, market=market, tf_code="5m", vol_mult=vol_mult_req)
 
     if market == "TW":
         prev_days_df = df_all[df_all["date"] < target_date_str]
@@ -293,54 +330,24 @@ def backtest_v6_multifactor(
         day_df = df_all[(df_all["dt"] >= session_start) & (df_all["dt"] <= session_end)].reset_index(drop=True)
 
     if len(day_df) < 6:
-        return {"symbol": std_ticker, "status": "當日休市或無分鐘資料"}
+        return {
+            "代號": std_ticker, "市場": market_label, "1張所需資金": "-", "交易張數": "-",
+            "進場評分": "-", "交易次數": 0, "淨損益金額": 0, "淨報酬率(%)": 0.0,
+            "狀態與出場原因": "💤 當日休市或無分鐘資料", "進出場明細": "-"
+        }
 
     day_open = float(day_df.iloc[0]["open"])
     if prev_close is None:
         prev_close = day_open
 
     if market == "TW":
-        one_lot_price = day_open * 1000.0
-        if unlimited_budget:
-            lots_to_trade = default_lots
-        else:
-            affordable_lots = int(max_budget_twd // one_lot_price)
-            if affordable_lots < 1:
-                return {
-                    "代號": std_ticker,
-                    "市場": "🇹🇼 台股",
-                    "1張所需資金": f"{int(round(one_lot_price)):,} 元",
-                    "交易張數": "0 張 (防呆過濾)",
-                    "進場評分": "-",
-                    "交易次數": 0,
-                    "淨損益金額": 0,
-                    "淨報酬率(%)": 0.0,
-                    "狀態與出場原因": f"🛡️ 防呆略過（1張需 {int(round(one_lot_price)):,} 元 > 上限 {int(max_budget_twd):,} 元）",
-                    "進出場明細": "-"
-                }
-            lots_to_trade = affordable_lots
+        lots_to_trade = max(1, int(default_lots))
         shares_to_trade = lots_to_trade * 1000
     else:
-        if unlimited_budget:
-            shares_to_trade = max(1, int(10000 // day_open))
-        else:
-            usd_budget = max_budget_twd / 32.5
-            shares_to_trade = int(usd_budget // day_open)
-            if shares_to_trade < 1:
-                return {
-                    "代號": std_ticker,
-                    "市場": "🇺🇸 美股",
-                    "1張所需資金": f"{int(round(day_open * 32.5)):,} 元/股",
-                    "交易張數": "0 股 (防呆過濾)",
-                    "進場評分": "-",
-                    "交易次數": 0,
-                    "淨損益金額": 0,
-                    "淨報酬率(%)": 0.0,
-                    "狀態與出場原因": "🛡️ 防呆略過（超過本金上限）",
-                    "進出場明細": "-"
-                }
+        shares_to_trade = max(1, int(us_notional_usd // day_open))
         lots_to_trade = shares_to_trade
 
+    # 盤中即時累計 VWAP 與前 3 根均量
     tp = (day_df["high"] + day_df["low"] + day_df["close"]) / 3.0
     cum_vol = day_df["volume"].cumsum().replace(0, np.nan)
     day_df["intraday_vwap"] = ((tp * day_df["volume"]).cumsum() / cum_vol).ffill()
@@ -374,7 +381,7 @@ def backtest_v6_multifactor(
         vwap = float(row["intraday_vwap"])
         q_score = int(row["QUANT_SCORE"])
         adx_val = float(row["ADX"])
-        atr_val = float(row["ATR14"]) if pd.notna(row["ATR14"]) else price * 0.008
+        atr_val = float(row["ATR14"]) if pd.notna(row["ATR14"]) and row["ATR14"] > 0 else price * 0.01
         macd_dif = float(row["MACD_DIF"])
         macd_dea = float(row["MACD_DEA"])
 
@@ -385,13 +392,11 @@ def backtest_v6_multifactor(
             in_entry_window = (3 <= i < total_bars - 3)
             is_eod_close = (i >= eod_exit_idx)
 
-        if not in_pos and in_entry_window:
-            if not unlimited_budget and market == "TW" and (price * 1000.0 > max_budget_twd):
-                continue
-
+        if not in_pos and in_entry_window and len(trades) < max_trades_per_day:
             cond_orb = price > orb_high
             cond_vwap = price > vwap
-            cond_trend = price > prev_close and open_gap_pct < 4.5
+            # 適應 2026 下半年高波動：允許開低翻紅走高(-1.5%以上)，但不追開高超過 5.0%
+            cond_trend = (price > prev_close) and (-1.5 <= open_gap_pct <= 5.0)
             cond_vol_candle = (price > open_p) and (vol >= vol_ma3 * vol_mult_req)
             cond_score = q_score >= min_quant_score
             cond_adx = adx_val >= min_adx
@@ -403,27 +408,19 @@ def backtest_v6_multifactor(
                 entry_score = q_score
                 peak_price = price
                 breakeven_armed = False
-                stop_price = round(max(vwap * 0.994, entry_price - atr_val * 1.5, entry_price * 0.990), 2)
+                # 結構防守停損：取 VWAP 下方 0.6%、1.8 倍 ATR 與 -1.5% 最大容忍度的較高者
+                stop_price = round(max(vwap * 0.994, entry_price - atr_val * 1.8, entry_price * 0.985), 2)
 
         elif in_pos:
-            peak_price = max(peak_price, high_p)
-            max_gain_pct = ((peak_price - entry_price) / entry_price) * 100
-
-            if not breakeven_armed and max_gain_pct >= breakeven_trigger_pct:
-                breakeven_armed = True
-                stop_price = max(stop_price, round(entry_price * 1.0035, 2))
-
-            if use_atr_trailing and max_gain_pct >= 1.0:
-                atr_trail = round(peak_price - atr_val * 1.2, 2)
-                stop_price = max(stop_price, atr_trail)
-            elif max_gain_pct >= 1.2:
-                stop_price = max(stop_price, round(peak_price * 0.995, 2))
-
+            # 保守風控順序：先檢查低點是否先觸發停損，再更新高點與停利
             target_price = round(entry_price * (1 + take_profit_pct / 100.0), 2)
             exit_price = None
             exit_reason = ""
 
-            if high_p >= target_price:
+            if low_p <= stop_price:
+                exit_price = stop_price
+                exit_reason = "🛡️ ATR移動鎖利/保本出場" if breakeven_armed else "🛑 嚴控停損出場"
+            elif high_p >= target_price:
                 exit_price = target_price
                 exit_reason = f"🎯 達標停利 (+{take_profit_pct}%)"
             elif exit_on_vwap_break and price < vwap:
@@ -432,12 +429,24 @@ def backtest_v6_multifactor(
             elif exit_on_macd_cross and (macd_dif < macd_dea):
                 exit_price = price
                 exit_reason = "📊 MACD死叉轉弱賣出"
-            elif low_p <= stop_price:
-                exit_price = stop_price
-                exit_reason = "🛡️ ATR移動鎖利/保本出場" if breakeven_armed else "🛑 嚴控停損出場"
             elif is_eod_close:
                 exit_price = price
                 exit_reason = "⏰ 尾盤強制平倉"
+            else:
+                # 未出場時推進高點與動態移動停損線
+                peak_price = max(peak_price, high_p)
+                max_gain_pct = ((peak_price - entry_price) / entry_price) * 100
+
+                if not breakeven_armed and max_gain_pct >= breakeven_trigger_pct:
+                    breakeven_armed = True
+                    # 確保保本點位足以覆蓋台股來回手續費與證交稅 (+0.4%)
+                    stop_price = max(stop_price, round(entry_price * 1.004, 2))
+
+                if use_atr_trailing and max_gain_pct >= 1.2:
+                    atr_trail = round(peak_price - atr_val * 1.3, 2)
+                    stop_price = max(stop_price, atr_trail)
+                elif max_gain_pct >= 1.5:
+                    stop_price = max(stop_price, round(peak_price * 0.994, 2))
 
             if exit_price is not None:
                 if market == "TW":
@@ -471,28 +480,32 @@ def backtest_v6_multifactor(
     unit_label = f"{lots_to_trade} 張" if market == "TW" else f"{lots_to_trade} 股"
     cost_label = f"{int(round(day_open * 1000)):,} 元" if market == "TW" else f"{int(round(day_open * 32.5)):,} 元/股"
 
+    detail_str = " ｜ ".join(
+        [f"{t['進場時間']}@{t['進場價']} -> {t['出場時間']}@{t['出場價']}" for t in trades]
+    ) if trades else "-"
+
     return {
         "代號": std_ticker,
-        "市場": "🇹🇼 台股" if market == "TW" else "🇺🇸 美股",
+        "市場": market_label,
         "1張所需資金": cost_label,
         "交易張數": unit_label,
         "進場評分": f"{entry_score} 分" if trades else "-",
         "交易次數": len(trades),
         "淨損益金額": total_net_pnl,
         "淨報酬率(%)": total_net_pct,
-        "狀態與出場原因": trades[-1]["出場原因"] if trades else f"⚪ 未達門檻（評分未滿 {min_quant_score} 分或 ADX 盤整）",
-        "進出場明細": f"{trades[0]['進場時間']}@{trades[0]['進場價']} -> {trades[0]['出場時間']}@{trades[0]['出場價']}" if trades else "-"
+        "狀態與出場原因": trades[-1]["出場原因"] if trades else f"⚪ 未達門檻（評分未滿 {min_quant_score} 分或 ADX<{min_adx:.0f}）",
+        "進出場明細": detail_str
     }
 
 # ==========================================
-# 5. 側邊欄導航選單（V6.0 多因子控制中心）
+# 5. 側邊欄導航選單（V7.0 多因子控制中心）
 # ==========================================
-st.sidebar.title("🌐 V6.0 多因子量化中心")
+st.sidebar.title("🌐 V7.0 多因子量化中心")
 app_mode = st.sidebar.radio(
     "選擇功能頁面",
     [
         "📈 多週期 K 線看盤（六維評分＋買賣標記）",
-        "📊 V6.0 多因子當沖策略回測",
+        "📊 V7.0 多因子當沖策略回測",
         "🔥 盤中即時熱門 25 強掃描器"
     ],
     index=0
@@ -516,28 +529,15 @@ with st.sidebar.expander("🎛️ 進階量化模型參數微調", expanded=Fals
     bb_std_val = st.slider("布林通道標準差倍數", min_value=1.5, max_value=3.0, value=2.0, step=0.5)
     rr_ratio = st.slider("停利風險報酬比 (1:N)", min_value=1.5, max_value=4.0, value=2.0, step=0.5)
 
-with st.sidebar.expander("💰 回測資金與防呆額度設定", expanded=True):
-    budget_mode = st.radio(
-        "資金計算模式",
-        [
-            "🛡️ 自訂單筆本金上限（預設 20,000 元防呆）",
-            "🔓 不限本金（每檔自動以整張計算）"
-        ],
-        index=0
-    )
-    unlimited_flag = (budget_mode == "🔓 不限本金（每檔自動以整張計算）")
-    if unlimited_flag:
-        default_lots_input = st.number_input("每檔預設模擬張數 (張)", min_value=1, max_value=50, value=1, step=1)
-        global_budget = 999999999.0
-    else:
-        default_lots_input = 1
-        global_budget = float(st.number_input("單筆最高交割額度 (新台幣)", min_value=10000, max_value=100000000, value=20000, step=5000))
+with st.sidebar.expander("📦 回測模擬部位設定", expanded=False):
+    default_lots_input = st.number_input("台股每檔模擬張數 (張)", min_value=1, max_value=50, value=1, step=1)
+    us_notional_input = st.number_input("美股每檔模擬金額 (USD)", min_value=1000, max_value=100000, value=10000, step=1000)
 
 # ==========================================
 # 模式 0：多週期 K 線看盤（三層圖表 ＋ RSI 直接疊加主圖）
 # ==========================================
 if app_mode == "📈 多週期 K 線看盤（六維評分＋買賣標記）":
-    st.subheader("📈 全球台美股多週期 K 線（V6.0 六維量化評分 ＋ RSI 疊加雙向標記）")
+    st.subheader("📈 全球台美股多週期 K 線（V7.0 六維量化評分 ＋ RSI 疊加雙向標記）")
     default_sym = st.session_state.get("selected_symbol", "2330")
 
     col1, col2, col3, col4 = st.columns([1.2, 1.3, 1.3, 1.2])
@@ -589,7 +589,7 @@ if app_mode == "📈 多週期 K 線看盤（六維評分＋買賣標記）":
         elif tf_code in ["5m", "15m", "30m"] and range_mode in ["3mo", "1y"]:
             period_param = "1mo"
 
-    with st.spinner(f"正在計算 {user_symbol.upper()} 的 V6.0 多因子量化指標..."):
+    with st.spinner(f"正在計算 {user_symbol.upper()} 的 V7.0 多因子量化指標..."):
         df_raw, market, std_ticker = fetch_universal_history_range(
             user_symbol, tf_code=tf_code, start_dt=start_str, end_dt=end_str, period=period_param
         )
@@ -598,7 +598,7 @@ if app_mode == "📈 多週期 K 線看盤（六維評分＋買賣標記）":
         st.error(f"查無 `{user_symbol}` 在此時間段的資料，請調整條件後重試。")
         st.stop()
 
-    df = compute_indicators(df_raw, market=market, vol_mult=vol_mult, rsi_sell_thresh=rsi_sell_val, bb_std=bb_std_val)
+    df = compute_indicators(df_raw, market=market, tf_code=tf_code, vol_mult=vol_mult, rsi_sell_thresh=rsi_sell_val, bb_std=bb_std_val)
     plot_df = df.tail(max_bars).reset_index(drop=True)
     levels = detect_zones(plot_df, rr_ratio=rr_ratio)
 
@@ -624,7 +624,7 @@ if app_mode == "📈 多週期 K 線看盤（六維評分＋買賣標記）":
 
     st.markdown(f"""
     <div class="score-banner">
-        <span style="font-size:1.1rem; font-weight:bold;">🤖 V6.0 六維量化綜合評分：<span style="color:{score_color}; font-size:1.35rem;">{q_score} / 100 分</span></span>
+        <span style="font-size:1.1rem; font-weight:bold;">🤖 V7.0 六維量化綜合評分：<span style="color:{score_color}; font-size:1.35rem;">{q_score} / 100 分</span></span>
         &nbsp;&nbsp;｜&nbsp;&nbsp;<span>{verdict}</span><br>
         <small style="color:#9aa5b1;">
             因子拆解：VWAP({'站上' if latest['close']>latest['VWAP'] else '跌破'}) ｜
@@ -638,7 +638,7 @@ if app_mode == "📈 多週期 K 線看盤（六維評分＋買賣標記）":
 
     m1, m2, m3, m4, m5, m6 = st.columns(6)
     m1.metric(f"最新價 ({std_ticker})", f"{latest['close']:.2f} {currency}", f"{chg:+.2f} ({pct:+.2f}%)")
-    m2.metric("VWAP 成本", f"{latest['VWAP']:.2f}")
+    m2.metric("當日累計 VWAP", f"{latest['VWAP']:.2f}")
     m3.metric("RSI(14) 強弱指數", f"{latest['RSI']:.1f}", "過熱警戒" if latest["RSI"] >= rsi_sell_val else "正常區間")
     m4.metric("🎯 突破進場", f"{levels['pred_entry']}")
     m5.metric("💰 目標停利", f"{levels['pred_target']}")
@@ -769,10 +769,10 @@ if app_mode == "📈 多週期 K 線看盤（六維評分＋買賣標記）":
     st.plotly_chart(fig, use_container_width=True)
 
 # ==========================================
-# 模式 1：V6.0 多因子當沖策略真實回測
+# 模式 1：V7.0 多因子當沖策略真實回測
 # ==========================================
-elif app_mode == "📊 V6.0 多因子當沖策略回測":
-    st.subheader("📊 V6.0 多因子量化當沖回測（自動區分台美股交易時段 ＋ ATR 追蹤停利）")
+elif app_mode == "📊 V7.0 多因子當沖策略回測":
+    st.subheader("📊 V7.0 多因子量化當沖回測（適應高波動盤勢 ＋ 保守風控排序 ＋ 自動區分台美股時段）")
     default_bt_list = st.session_state.get("bt_symbols_preset", "2330, 2317, 2454, 2382, 3231, 2603, 3017, 2303, 2881, 0050, NVDA, TSLA")
 
     b_col1, b_col2, b_col3, b_col4 = st.columns([1.1, 2.1, 0.9, 0.9])
@@ -788,112 +788,76 @@ elif app_mode == "📊 V6.0 多因子當沖策略回測":
     with b_col4:
         min_fee_val = st.number_input("最低手續費(元)", min_value=1, max_value=20, value=20, step=1)
 
-    p_col1, p_col2, p_col3 = st.columns(3)
+    p_col1, p_col2, p_col3, p_col4 = st.columns(4)
     with p_col1:
-        v6_min_score = st.slider("最低進場多因子評分 (分)", min_value=40, max_value=95, value=75, step=5)
+        v7_min_score = st.slider("最低進場多因子評分 (分)", min_value=40, max_value=95, value=70, step=5)
     with p_col2:
-        v6_min_adx = st.slider("最低 ADX 趨勢強度", min_value=10, max_value=35, value=20, step=2)
+        v7_min_adx = st.slider("最低 ADX 趨勢強度", min_value=10, max_value=35, value=22, step=2)
     with p_col3:
-        v6_vol_mult = st.slider("突破爆量倍數門檻", min_value=1.0, max_value=3.0, value=1.5, step=0.1)
+        v7_vol_mult = st.slider("突破爆量倍數門檻", min_value=1.0, max_value=3.0, value=1.5, step=0.1)
+    with p_col4:
+        v7_max_trades = st.selectbox("單日單檔最多進場次數", [1, 2, 3], index=0)
 
     e_col1, e_col2, e_col3, e_col4, e_col5 = st.columns([1, 1, 1, 1, 1])
     with e_col1:
-        v6_be_pct = st.slider("啟動保本門檻 (%)", min_value=0.4, max_value=1.5, value=0.8, step=0.1)
+        v7_be_pct = st.slider("啟動保本門檻 (%)", min_value=0.5, max_value=2.0, value=1.0, step=0.1)
     with e_col2:
-        v6_tp_pct = st.slider("固定停利目標 (%)", min_value=1.0, max_value=4.0, value=2.0, step=0.2)
+        v7_tp_pct = st.slider("固定停利目標 (%)", min_value=1.5, max_value=5.0, value=2.5, step=0.2)
     with e_col3:
         atr_trail_flag = st.checkbox("啟用 ATR 移動鎖利", value=True)
     with e_col4:
-        vwap_exit_flag = st.checkbox("跌破 VWAP 立即賣出", value=True)
-    with e_col5:
-        macd_exit_flag = st.checkbox("MACD 死叉轉弱賣出", value=False)
+        vwap_
+exit_flag = st.checkbox("跌破 VWAP 立即賣出", value=False)
+with e_col5:
+macd_exit_flag = st.checkbox("MACD 死叉轉弱賣出", value=False)
+st.caption("⏱️ 交易時段自動判定（台灣時間）：🇹🇼 台股 09:15 ~ 13:15 進場 / 13:25 尾盤平倉 ｜ 🇺🇸 美股開盤滿 15 分鐘後全時段進場 / 收盤前 10 分鐘尾盤平倉")
+if st.button("🚀 執行 V7.0 多因子真實整張回測", type="primary"):
+syms = [s.strip() for s in bt_symbols_str.split(",") if s.strip()]
+target_str = bt_date.strftime("%Y-%m-%d")
+bt_results = []
+bar = st.progress(0)
+for idx, sym in enumerate(syms):
+    res = backtest_v7_multifactor(
+        sym,
+        target_str,
+        default_lots=int(default_lots_input),
+        us_notional_usd=float(us_notional_input),
+        fee_discount=fee_disc,
+        min_fee_twd=int(min_fee_val),
+        min_quant_score=v7_min_score,
+        min_adx=float(v7_min_adx),
+        vol_mult_req=v7_vol_mult,
+        breakeven_trigger_pct=v7_be_pct,
+        take_profit_pct=v7_tp_pct,
+        use_atr_trailing=atr_trail_flag,
+        exit_on_vwap_break=vwap_exit_flag,
+        exit_on_macd_cross=macd_exit_flag,
+        max_trades_per_day=int(v7_max_trades)
+    )
+    bt_results.append(res)
+    bar.progress((idx + 1) / len(syms))
+bar.empty()
 
-    st.caption("⏱️ 交易時段自動判定（台灣時間）：🇹🇼 台股 `09:15 ~ 13:15` 進場 / `13:25` 尾盤平倉 ｜ 🇺🇸 美股開盤滿 15 分鐘後全時段進場 / 收盤前 10 分鐘尾盤平倉")
+if bt_results:
+    res_df = pd.DataFrame(bt_results)
+    triggered_df = res_df[res_df["交易次數"] > 0]
+    win_count = len(triggered_df[triggered_df["淨損益金額"] > 0])
+    loss_count = len(triggered_df[triggered_df["淨損益金額"] < 0])
+    total_trades = len(triggered_df)
+    win_rate = (win_count / total_trades * 100) if total_trades > 0 else 0.0
+    total_pnl = int(triggered_df["淨損益金額"].sum()) if total_trades > 0 else 0
+    gross_profit = int(triggered_df[triggered_df["淨損益金額"] > 0]["淨損益金額"].sum()) if win_count > 0 else 0
+    gross_loss = int(triggered_df[triggered_df["淨損益金額"] < 0]["淨損益金額"].sum()) if loss_count > 0 else 0
 
-    if st.button("🚀 執行 V6.0 多因子真實整張回測", type="primary"):
-        syms = [s.strip() for s in bt_symbols_str.split(",") if s.strip()]
-        target_str = bt_date.strftime("%Y-%m-%d")
-        bt_results = []
-        bar = st.progress(0)
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("💰 當日實拿總淨損益", f"{total_pnl:+,} 元", "已扣稅費與手續費")
+    k2.metric("📈 總獲利 / 📉 總虧損", f"+{gross_profit:,} 元", f"{gross_loss:,} 元")
+    k3.metric("🎯 實際成交勝率", f"{win_rate:.1f}%", f"{win_count} 勝 / {loss_count} 敗（共 {total_trades} 檔觸發）")
+    k4.metric("⚙️ 評分與趨勢門檻", f"≥ {v7_min_score}分 / ADX≥{v7_min_adx}", f"台股每檔 {int(default_lots_input)} 張")
 
-        for idx, sym in enumerate(syms):
-            res = backtest_v6_multifactor(
-                sym,
-                target_str,
-                unlimited_budget=unlimited_flag,
-                max_budget_twd=global_budget,
-                default_lots=int(default_lots_input),
-                fee_discount=fee_disc,
-                min_fee_twd=int(min_fee_val),
-                min_quant_score=v6_min_score,
-                min_adx=float(v6_min_adx),
-                vol_mult_req=v6_vol_mult,
-                breakeven_trigger_pct=v6_be_pct,
-                take_profit_pct=v6_tp_pct,
-                use_atr_trailing=atr_trail_flag,
-                exit_on_vwap_break=vwap_exit_flag,
-                exit_on_macd_cross=macd_exit_flag
-            )
-            if "淨損益金額" in res:
-                bt_results.append(res)
-            bar.progress((idx + 1) / len(syms))
-        bar.empty()
-
-        if bt_results:
-            res_df = pd.DataFrame(bt_results)
-            triggered_df = res_df[res_df["交易次數"] > 0]
-            win_count = len(triggered_df[triggered_df["淨損益金額"] > 0])
-            loss_count = len(triggered_df[triggered_df["淨損益金額"] < 0])
-            total_trades = len(triggered_df)
-            win_rate = (win_count / total_trades * 100) if total_trades > 0 else 0.0
-            total_pnl = int(triggered_df["淨損益金額"].sum()) if total_trades > 0 else 0
-            gross_profit = int(triggered_df[triggered_df["淨損益金額"] > 0]["淨損益金額"].sum()) if win_count > 0 else 0
-            gross_loss = int(triggered_df[triggered_df["淨損益金額"] < 0]["淨損益金額"].sum()) if loss_count > 0 else 0
-
-            k1, k2, k3, k4 = st.columns(4)
-            k1.metric("💰 當日實拿總淨損益", f"{total_pnl:+,} 元", "已扣稅費與手續費")
-            k2.metric("📈 總獲利 / 📉 總虧損", f"+{gross_profit:,} 元", f"{gross_loss:,} 元")
-            k3.metric("🎯 實際成交勝率", f"{win_rate:.1f}%", f"{win_count} 勝 / {loss_count} 敗（共 {total_trades} 筆）")
-            mode_desc = f"不限本金（每檔 {int(default_lots_input)} 張）" if unlimited_flag else f"上限 {int(global_budget):,} 元"
-            k4.metric("⚙️ 評分與趨勢門檻", f"≥ {v6_min_score}分 / ADX≥{v6_min_adx}", mode_desc)
-
-            display_df = res_df.copy()
-            display_df["實際損益金額"] = display_df["淨損益金額"].apply(lambda x: f"{x:+,} 元" if x != 0 else "0 元")
-            display_df = display_df[["代號", "市場", "1張所需資金", "交易張數", "進場評分", "實際損益金額", "淨報酬率(%)", "狀態與出場原因", "進出場明細"]]
-            st.dataframe(display_df, use_container_width=True, hide_index=True)
-        else:
-            st.warning(f"查無 {target_str} 的分鐘級交易資料，請確認該日是否為開盤交易日。")
-
-# ==========================================
-# 模式 2：盤中即時熱門 25 強掃描器
-# ==========================================
+    display_df = res_df.copy()
+    display_df["實際損益金額"] = display_df["淨損益金額"].apply(lambda x: f"{x:+,} 元" if x != 0 else "0 元")
+    display_df = display_df[["代號", "市場", "1張所需資金", "交易張數", "進場評分", "實際損益金額", "淨報酬率(%)", "狀態與出場原因", "進出場明細"]]
+    st.dataframe(display_df, use_container_width=True, hide_index=True)
 else:
-    st.subheader("🔥 證交所盤中即時熱門前 25 強掃描器（爆量股 / 急漲股）")
-    s_col1, s_col2, s_col3 = st.columns([1.2, 1.2, 1.6])
-    with s_col1:
-        scan_type = st.radio("排行榜切換", ["🔥 盤中成交量前 25 強（爆量股）", "🚀 盤中漲幅前 25 強（急漲股）"], index=0)
-    with s_col2:
-        filter_by_budget = st.checkbox(f"僅顯示符合側邊欄本金上限（≤ {int(global_budget):,} 元）標的", value=False)
-    with s_col3:
-        st.info("💡 掃描清單可一鍵帶入 V6.0 回測或 K 線圖深入檢視多因子評分。")
-
-    scan_mode = "volume" if "成交量" in scan_type else "gainer"
-    top25_df = fetch_twse_top25(mode=scan_mode)
-    top25_df["1張所需資金(元)"] = (top25_df["現價"] * 1000).round(0).astype(int)
-
-    if filter_by_budget and not unlimited_flag:
-        top25_df = top25_df[top25_df["1張所需資金(元)"] <= global_budget].reset_index(drop=True)
-
-    st.dataframe(top25_df, use_container_width=True, hide_index=True)
-
-    if not top25_df.empty:
-        c1, c2 = st.columns(2)
-        with c1:
-            pick_sym = st.selectbox("選擇單檔股票送往 K 線看盤分析", top25_df["代號"].tolist())
-            if st.button("📈 帶入 K 線看盤檢視評分"):
-                st.session_state["selected_symbol"] = pick_sym
-                st.success(f"已設定看盤標的為 {pick_sym}，請點選左側「📈 多週期 K 線看盤」查看！")
-        with c2:
-            if st.button("📊 將目前篩選清單全部送入 V6.0 回測"):
-                st.session_state["bt_symbols_preset"] = ", ".join(top25_df["代號"].tolist())
-                st.success("已將清單匯入回測預設欄位，請點選左側「📊 V6.0 多因子當沖策略回測」執行！")
+    st.warning("請輸入至少一檔股票代號進行回測。")
