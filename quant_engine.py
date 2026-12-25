@@ -12,18 +12,15 @@ TW_TZ = timezone(timedelta(hours=8))
 def get_now_tw_str() -> str:
     return datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
 
-# ==========================================
-# 1. 證交所即時熱門排行 ＋ 波段主力買賣超籌碼 (投信/外資)
-# ==========================================
 def fetch_twse_top25_raw(mode: str = "volume") -> tuple[pd.DataFrame, bool, str]:
-    """抓取證交所最新全市場成交統計，回傳 (DataFrame, 是否即時成功, 更新時間)"""
-    url = "https://twse.com.tw"
+    base = "https://twse.com.tw"
+    url = base + "/exchangeReport/STOCK_DAY_ALL"
     now_str = get_now_tw_str()
     try:
         resp = requests.get(url, timeout=10, verify=False)
         resp.raise_for_status()
         df = pd.DataFrame(resp.json())
-        df = df[df["Code"].str.match(r"^\d{4}$", na=False)].copy()
+        df = df[df["Code"].str.len() == 4].copy()
         df["TradeVolume"] = pd.to_numeric(df["TradeVolume"], errors="coerce").fillna(0)
         df["ClosingPrice"] = pd.to_numeric(df["ClosingPrice"], errors="coerce").fillna(0)
         df["Change"] = pd.to_numeric(df["Change"], errors="coerce").fillna(0)
@@ -53,8 +50,8 @@ def fetch_twse_top25_raw(mode: str = "volume") -> tuple[pd.DataFrame, bool, str]
         return pd.DataFrame(fallback), False, now_str
 
 def fetch_swing_institutional_chips() -> tuple[pd.DataFrame, pd.DataFrame, str]:
-    """抓取證交所三大法人買賣超(T86)，篩選常做波段的投信與外資主力買進/賣空名單"""
-    url = "https://twse.com.tw"
+    base = "https://twse.com.tw"
+    url = base + "/fund/T86?response=json&selectType=ALLBUT0999"
     try:
         resp = requests.get(url, timeout=10, verify=False)
         j = resp.json()
@@ -64,7 +61,7 @@ def fetch_swing_institutional_chips() -> tuple[pd.DataFrame, pd.DataFrame, str]:
         data_date = j.get("date", "")
         cols = j.get("fields", [])
         df = pd.DataFrame(j["data"], columns=cols)
-        df = df[df["證券代號"].str.match(r"^\d{4}$", na=False)].copy()
+        df = df[df["證券代號"].str.strip().str.len() == 4].copy()
 
         def _to_lots(s):
             return (pd.to_numeric(s.astype(str).str.replace(",", ""), errors="coerce").fillna(0) / 1000.0).round(0).astype(int)
@@ -75,12 +72,10 @@ def fetch_swing_institutional_chips() -> tuple[pd.DataFrame, pd.DataFrame, str]:
         df["代號"] = df["證券代號"].str.strip()
         df["名稱"] = df["證券名稱"].str.strip()
 
-        # 波段買家重心：投信與外資同步買超或合計大買
         buy_df = df[(df["投信買賣超(張)"] > 100) | (df["波段主力合計(張)"] > 1500)].sort_values(
             by=["投信買賣超(張)", "波段主力合計(張)"], ascending=False
         ).head(15)[["代號", "名稱", "投信買賣超(張)", "外資買賣超(張)", "波段主力合計(張)"]].reset_index(drop=True)
 
-        # 波段賣空重心：投信與外資大舉調節賣超
         sell_df = df[(df["投信買賣超(張)"] < -100) | (df["波段主力合計(張)"] < -1500)].sort_values(
             by=["投信買賣超(張)", "波段主力合計(張)"], ascending=True
         ).head(15)[["代號", "名稱", "投信買賣超(張)", "外資買賣超(張)", "波段主力合計(張)"]].reset_index(drop=True)
@@ -89,9 +84,6 @@ def fetch_swing_institutional_chips() -> tuple[pd.DataFrame, pd.DataFrame, str]:
     except Exception:
         return pd.DataFrame(), pd.DataFrame(), "證交所法人資料庫連線逾時"
 
-# ==========================================
-# 2. 跨市場最新 K 線資料抓取 (修復異常值並確保最新)
-# ==========================================
 def fetch_history_raw(
     symbol: str,
     tf_code: str = "5m",
@@ -155,9 +147,6 @@ def _normalize_and_resample(df: pd.DataFrame, tf_code: str) -> pd.DataFrame:
     df = df[(df["close"] > 0) & (df["high"] >= df["low"])].dropna().reset_index(drop=True)
     return df[["dt", "date", "open", "high", "low", "close", "volume"]]
 
-# ==========================================
-# 3. V9.0 量化指標與「黃買 / 灰賣(空)」清爽星星訊號模型
-# ==========================================
 def compute_indicators(
     df: pd.DataFrame,
     market: str,
@@ -171,13 +160,11 @@ def compute_indicators(
     df = df.copy()
     df["vol_display"] = df["volume"] / 1000.0 if market == "TW" else df["volume"]
 
-    # 均線與均量
     df["MA5"] = df["close"].rolling(5).mean()
     df["MA10"] = df["close"].rolling(10).mean()
     df["MA20"] = df["close"].rolling(20).mean()
     df["VOL_MA5"] = df["vol_display"].rolling(5).mean()
 
-    # ATR 與 ADX
     prev_close = df["close"].shift(1)
     tr = pd.concat([
         df["high"] - df["low"],
@@ -196,7 +183,6 @@ def compute_indicators(
     dx = 100 * ((plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan))
     df["ADX"] = dx.ewm(alpha=1/14, adjust=False).mean().fillna(20.0)
 
-    # 分日累計 VWAP
     tp = (df["high"] + df["low"] + df["close"]) / 3.0
     if tf_code != "1d":
         session_day = (df["dt"] - timedelta(hours=12)).dt.date if market == "US" else df["dt"].dt.date
@@ -205,20 +191,17 @@ def compute_indicators(
     else:
         df["VWAP"] = (tp * df["volume"]).rolling(20, min_periods=1).sum() / df["volume"].rolling(20, min_periods=1).sum().replace(0, np.nan)
 
-    # 布林通道
     bb_mid = df["close"].rolling(20).mean()
     bb_sigma = df["close"].rolling(20).std()
     df["BB_UPPER"] = bb_mid + bb_std * bb_sigma
     df["BB_LOWER"] = bb_mid - bb_std * bb_sigma
 
-    # MACD (12, 26, 9)
     ema12 = df["close"].ewm(span=12, adjust=False).mean()
     ema26 = df["close"].ewm(span=26, adjust=False).mean()
     df["MACD_DIF"] = ema12 - ema26
     df["MACD_DEA"] = df["MACD_DIF"].ewm(span=9, adjust=False).mean()
     df["MACD_HIST"] = (df["MACD_DIF"] - df["MACD_DEA"]) * 2
 
-    # RSI (14) 與 KD (9, 3, 3)
     delta = df["close"].diff()
     gain = delta.clip(lower=0).rolling(14).mean()
     loss = (-delta.clip(upper=0)).rolling(14).mean()
@@ -230,10 +213,6 @@ def compute_indicators(
     df["K"] = rsv.ewm(com=2, adjust=False).mean().fillna(50.0)
     df["D"] = df["K"].ewm(com=2, adjust=False).mean().fillna(50.0)
 
-    df["vwap_cross_up"] = (df["close"] > df["VWAP"]) & (df["close"].shift(1) <= df["VWAP"].shift(1))
-    df["vwap_cross_down"] = (df["close"] < df["VWAP"]) & (df["close"].shift(1) >= df["VWAP"].shift(1))
-
-    # 多頭綜合評分 (0~100)
     l_score = pd.Series(0.0, index=df.index)
     l_score += np.where(df["close"] > df["VWAP"], 20.0, 0.0)
     l_score += np.where((df["MA5"] > df["MA10"]) & (df["MA10"] > df["MA20"]), 20.0, np.where(df["MA5"] > df["MA20"], 10.0, 0.0))
@@ -243,7 +222,6 @@ def compute_indicators(
     l_score += np.where((df["RSI"] >= 50) & (df["RSI"] < rsi_sell_thresh) & (df["K"] > df["D"]), 15.0, np.where(df["RSI"] >= 48, 7.0, 0.0))
     df["LONG_SCORE"] = l_score.round(0).astype(int)
 
-    # 空頭綜合評分 (0~100)
     s_score = pd.Series(0.0, index=df.index)
     s_score += np.where(df["close"] < df["VWAP"], 20.0, 0.0)
     s_score += np.where((df["MA5"] < df["MA10"]) & (df["MA10"] < df["MA20"]), 20.0, np.where(df["MA5"] < df["MA20"], 10.0, 0.0))
@@ -253,14 +231,13 @@ def compute_indicators(
     s_score += np.where((df["RSI"] <= 50) & (df["RSI"] > rsi_buy_thresh) & (df["K"] < df["D"]), 15.0, np.where(df["RSI"] <= 52, 7.0, 0.0))
     df["SHORT_SCORE"] = s_score.round(0).astype(int)
 
-    # ⭐ 清爽版交替星星訊號（黃色=建議買入 / 灰色=建議賣出或放空，強制間隔 >= 6 根 K 棒避免雜亂）
     raw_buy = (df["LONG_SCORE"] >= star_score_thresh) & (df["close"] > df["VWAP"]) & (df["close"] > df["open"]) & (df["vol_display"] >= df["VOL_MA5"] * 1.15)
     raw_sell = (df["SHORT_SCORE"] >= star_score_thresh) & (df["close"] < df["VWAP"]) & (df["close"] < df["open"]) & (df["vol_display"] >= df["VOL_MA5"] * 1.15)
 
     star_buy = np.zeros(len(df), dtype=bool)
     star_sell = np.zeros(len(df), dtype=bool)
     last_signal_idx = -99
-    last_signal_type = ""  # "BUY" or "SELL"
+    last_signal_type = ""
 
     for idx in range(len(df)):
         if idx - last_signal_idx < 6:
@@ -311,9 +288,6 @@ def detect_zones(plot_df: pd.DataFrame, trade_side: str = "做多 (Long)", rr_ra
         "pred_entry": pred_entry, "pred_stop": pred_stop, "pred_target": pred_target
     }
 
-# ==========================================
-# 4. 即時多空波段訊號雷達掃描 (15分K/60分K)
-# ==========================================
 def scan_realtime_swing_signals(symbols: list[str], tf_code: str = "15m", min_score: int = 65) -> pd.DataFrame:
     rows = []
     for sym in symbols:
@@ -352,9 +326,6 @@ def scan_realtime_swing_signals(symbols: list[str], tf_code: str = "15m", min_sc
         })
     return pd.DataFrame(rows)
 
-# ==========================================
-# 5. V9.0 多空雙向當沖策略回測引擎
-# ==========================================
 def run_backtest_single(
     symbol: str,
     target_date_str: str,
