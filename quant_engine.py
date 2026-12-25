@@ -5,7 +5,8 @@ from datetime import datetime, timedelta, timezone
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 TW_TZ = timezone(timedelta(hours=8))
 
-def get_now_tw_str(): return datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
+def get_now_tw_str():
+    return datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
 
 def fetch_twse_top25_raw(mode="volume"):
     url = "https://twse.com.tw"
@@ -13,7 +14,8 @@ def fetch_twse_top25_raw(mode="volume"):
     try:
         df = pd.DataFrame(requests.get(url, timeout=8, verify=False).json())
         df = df[df["Code"].str.len() == 4].copy()
-        for c in ["TradeVolume", "ClosingPrice", "Change"]: df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
+        for c in ["TradeVolume", "ClosingPrice", "Change"]:
+            df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
         df = df[(df["ClosingPrice"] > 10) & (df["TradeVolume"] > 500000)].copy()
         pc = df["ClosingPrice"] - df["Change"]
         df["漲跌幅(%)"] = np.where(pc > 0, (df["Change"] / pc) * 100, 0.0).round(2)
@@ -24,16 +26,20 @@ def fetch_twse_top25_raw(mode="volume"):
         out.columns = ["代號", "名稱", "現價", "漲跌幅(%)", "成交張數", "成交金額(億)"]
         return out.reset_index(drop=True), True, now
     except Exception:
-        fb = [{"代號": "2330", "名稱": "台積電", "現價": 1480.0, "漲跌幅(%)": 1.72, "成交張數": 34200, "成交金額(億)": 506.16},
-              {"代號": "2317", "名稱": "鴻海", "現價": 215.0, "漲跌幅(%)": 2.38, "成交張數": 58900, "成交金額(億)": 126.64},
-              {"代號": "2454", "名稱": "聯發科", "現價": 1420.0, "漲跌幅(%)": 1.43, "成交張數": 9800, "成交金額(億)": 139.16}]
+        fb = [
+            {"代號": "2330", "名稱": "台積電", "現價": 1480.0, "漲跌幅(%)": 1.72, "成交張數": 34200, "成交金額(億)": 506.16},
+            {"代號": "2317", "名稱": "鴻海", "現價": 215.0, "漲跌幅(%)": 2.38, "成交張數": 58900, "成交金額(億)": 126.64},
+            {"代號": "2454", "名稱": "聯發科", "現價": 1420.0, "漲跌幅(%)": 1.43, "成交張數": 9800, "成交金額(億)": 139.16},
+            {"代號": "2382", "名稱": "廣達", "現價": 318.0, "漲跌幅(%)": 2.91, "成交張數": 41200, "成交金額(億)": 131.02}
+        ]
         return pd.DataFrame(fb), False, now
 
 def fetch_swing_institutional_chips():
     try:
         for i in range(6):
             d_str = (datetime.now(TW_TZ) - timedelta(days=i)).strftime("%Y%m%d")
-            j = requests.get(f"https://twse.com.tw{d_str}&selectType=ALLBUT0999&response=json", timeout=8, verify=False).json()
+            url = f"https://twse.com.tw{d_str}&selectType=ALLBUT0999&response=json"
+            j = requests.get(url, timeout=8, verify=False).json()
             if j.get("stat") == "OK" and "data" in j:
                 df = pd.DataFrame(j["data"], columns=j["fields"])
                 df = df[df["證券代號"].str.strip().str.len() == 4].copy()
@@ -62,9 +68,11 @@ def analyze_news_sentiment(text):
     return 0, "⚪ 中性消息 (0%)", "多空抵銷，回歸技術面與籌碼主導"
 
 def fetch_financial_news():
-    feeds = [("🇹🇼 台灣財經", "https://yahoo.com"),
-             ("🌐 國際財經", "https://yahoo.com"),
-             ("🇺🇸 美股焦點", "https://yahoo.com")]
+    feeds = [
+        ("🇹🇼 台灣財經", "https://yahoo.com"),
+        ("🌐 國際財經", "https://yahoo.com"),
+        ("🇺🇸 美股焦點", "https://yahoo.com^GSPC&region=US&lang=en-US")
+    ]
     rows = []
     for cat, url in feeds:
         try:
@@ -74,7 +82,8 @@ def fetch_financial_news():
                 if t:
                     sc, bg, nt = analyze_news_sentiment(t)
                     rows.append({"分類": cat, "好壞影響(%)": bg, "影響分數": sc, "新聞標題": t, "市場解讀建議": nt, "發布時間": (it.findtext("pubDate") or "")[:22]})
-        except Exception: continue
+        except Exception:
+            continue
     return pd.DataFrame(rows)
 
 def fetch_history_raw(symbol, tf_code="5m", start_dt=None, end_dt=None, period="5d"):
@@ -96,7 +105,8 @@ def fetch_history_raw(symbol, tf_code="5m", start_dt=None, end_dt=None, period="
                 df["date"] = df["dt"].dt.strftime("%Y-%m-%d %H:%M" if tf_code != "1d" else "%Y-%m-%d")
                 for c in ["Open", "High", "Low", "Close", "Volume"]: df[c.lower()] = pd.to_numeric(df[c], errors="coerce").fillna(0.0)
                 return df[df["close"] > 0][["dt", "date", "open", "high", "low", "close", "volume"]].reset_index(drop=True), ("TW" if is_tw else "US"), tk
-        except Exception: continue
+        except Exception:
+            continue
     return pd.DataFrame(), ("TW" if is_tw else "US"), sym
 
 def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_buy=25, bb_std=2.0, min_lvl=1, st_p=10, st_m=3.0):
