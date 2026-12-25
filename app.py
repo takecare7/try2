@@ -218,7 +218,7 @@ def fetch_us_realtime_batch(symbols: list) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 # ==========================================
-# 3. 技術指標與 V2.0 勝率強化版回測引擎
+# 3. 技術指標與 V2.0 勝率強化版回測引擎（含真實金額損益）
 # ==========================================
 def compute_indicators(df: pd.DataFrame, market: str, vol_mult: float = 1.5) -> pd.DataFrame:
     df = df.copy()
@@ -285,19 +285,14 @@ def detect_zones(plot_df: pd.DataFrame, rr_ratio: float = 2.0):
 def backtest_v2_enhanced(
     symbol: str,
     target_date_str: str,
+    capital_per_trade: float = 100000.0,
     fee_discount: float = 0.28,
     vol_mult_req: float = 1.5,
     cutoff_time: str = "10:45",
     breakeven_trigger_pct: float = 0.8,
     take_profit_pct: float = 1.8
 ) -> dict:
-    """
-    V2.0 勝率強化版單日當沖回測：
-    1. 爆量實體紅K突破確認 (Volume > 前3根均量 * vol_mult_req 且 Close > Open)
-    2. 黃金時段限制 (僅在 09:15 ~ cutoff_time 開新倉，避開午盤無量緩跌)
-    3. 跳空防追高濾網 (開盤漲幅 < 4.5%，避免隔日沖倒貨盤)
-    4. 保本移動停利 (獲利達 +0.8% 即將停損上移至成本保本線，絕不抱到倒賠)
-    """
+    """V2.0 勝率強化版單日當沖回測：直接精算每筆交易的實際獲利/虧損金額（已扣稅費）"""
     target_dt = datetime.strptime(target_date_str, "%Y-%m-%d")
     start_str = (target_dt - timedelta(days=4)).strftime("%Y-%m-%d")
     end_str = (target_dt + timedelta(days=2)).strftime("%Y-%m-%d")
@@ -313,7 +308,6 @@ def backtest_v2_enhanced(
     if len(day_df) < 6:
         return {"symbol": std_ticker, "status": "當日休市或無分鐘資料"}
 
-    # 計算當日累積 VWAP 與前 3 根均量
     tp = (day_df["high"] + day_df["low"] + day_df["close"]) / 3.0
     cum_vol = day_df["volume"].cumsum().replace(0, np.nan)
     day_df["intraday_vwap"] = ((tp * day_df["volume"]).cumsum() / cum_vol).ffill()
@@ -321,7 +315,6 @@ def backtest_v2_enhanced(
 
     orb_bars = day_df.iloc[:3]
     orb_high = float(orb_bars["high"].max())
-    orb_low = float(orb_bars["low"].min())
     day_open = float(day_df.iloc[0]["open"])
     if prev_close is None:
         prev_close = day_open
@@ -348,7 +341,6 @@ def backtest_v2_enhanced(
         vol_ma3 = float(row["vol_ma3"]) if pd.notna(row["vol_ma3"]) else vol
         vwap = float(row["intraday_vwap"])
 
-        # 進場條件（V2.0 嚴格四重濾網）
         if not in_pos and ("09:15" <= t_str <= cutoff_time):
             cond_orb = price > orb_high
             cond_vwap = price > vwap
@@ -361,19 +353,16 @@ def backtest_v2_enhanced(
                 entry_time = t_str
                 peak_price = price
                 breakeven_armed = False
-                # 初始硬停損設在 VWAP 下方 0.6% 或進場價 -1.0%（取較高者，嚴控單筆最大虧損在 1% 內）
                 stop_price = round(max(vwap * 0.994, entry_price * 0.990), 2)
 
         elif in_pos:
             peak_price = max(peak_price, high_p)
             max_gain_pct = ((peak_price - entry_price) / entry_price) * 100
 
-            # 啟動保本機制：盤中獲利只要曾超過 breakeven_trigger_pct (+0.8%)，停損立刻拉高至成本保本線 (+0.25%)
             if not breakeven_armed and max_gain_pct >= breakeven_trigger_pct:
                 breakeven_armed = True
                 stop_price = max(stop_price, round(entry_price * (1 + cost_rate + 0.001), 2))
 
-            # 移動鎖利：若高點獲利超過 +1.2%，停利線跟隨最高點回落 0.5%
             if max_gain_pct >= 1.2:
                 stop_price = max(stop_price, round(peak_price * 0.995, 2))
 
@@ -392,24 +381,36 @@ def backtest_v2_enhanced(
                 exit_reason = "⏰ 尾盤平倉"
 
             if exit_price is not None:
-                gross_ret = (exit_price - entry_price) / entry_price
-                net_ret = (gross_ret - cost_rate) * 100
+                # 計算實際可買進股數（台股以零股/整股依本金換算，精準呈現損益金額）
+                shares = capital_per_trade / entry_price
+                gross_pnl = (exit_price - entry_price) * shares
+                fee_and_tax = (entry_price * shares + exit_price * shares) * (cost_rate / 2.0)
+                net_pnl = gross_pnl - fee_and_tax
+                net_ret_pct = (net_pnl / capital_per_trade) * 100
+
                 trades.append({
-                    "進場時間": entry_time, "進場價": round(entry_price, 2),
-                    "出場時間": t_str, "出場價": round(exit_price, 2),
-                    "出場原因": exit_reason, "淨報酬率(%)": round(net_ret, 2)
+                    "進場時間": entry_time,
+                    "進場價": round(entry_price, 2),
+                    "出場時間": t_str,
+                    "出場價": round(exit_price, 2),
+                    "出場原因": exit_reason,
+                    "淨損益金額": round(net_pnl),
+                    "淨報酬率(%)": round(net_ret_pct, 2)
                 })
                 in_pos = False
 
+    total_net_pnl = int(round(sum(t["淨損益金額"] for t in trades)))
     total_net_pct = round(sum(t["淨報酬率(%)"] for t in trades), 2)
+    currency_unit = "元 (TWD)" if market == "TW" else "USD"
+
     return {
         "代號": std_ticker,
         "市場": "🇹🇼 台股" if market == "TW" else "🇺🇸 美股",
-        "開盤跳空(%)": round(open_gap_pct, 2),
-        "ORB高點": round(orb_high, 2),
         "交易次數": len(trades),
+        "淨損益金額": total_net_pnl,
+        "幣別": currency_unit,
         "淨報酬率(%)": total_net_pct,
-        "狀態與出場原因": trades[-1]["出場原因"] if trades else "⚪ 濾網過濾（避開無量/假突破）",
+        "狀態與出場原因": trades[-1]["出場原因"] if trades else "⚪ 濾網過濾（無假突破交易）",
         "進出場明細": f"{trades[0]['進場時間']}@{trades[0]['進場價']} -> {trades[0]['出場時間']}@{trades[0]['出場價']}" if trades else "-"
     }
 
@@ -421,7 +422,7 @@ st.sidebar.title("🌐 量化看盤導航 (V2.0)")
 app_mode = st.sidebar.radio(
     "選擇功能頁面",
     [
-        "📊 V2.0 指定日期當沖回測（含優化濾網）",
+        "📊 V2.0 指定日期當沖回測（顯示損益金額）",
         "📈 多週期 K 線看盤（自選時間段）",
         "⚡ 全市場當沖即時突破雷達"
     ],
@@ -468,24 +469,25 @@ if "sent_alerts" not in st.session_state:
     st.session_state.sent_alerts = set()
 
 # ==========================================
-# 模式 0：V2.0 指定日期當沖策略回測
+# 模式 0：V2.0 指定日期當沖策略回測（直接呈現獲利/虧損金額）
 # ==========================================
-if app_mode == "📊 V2.0 指定日期當沖回測（含優化濾網）":
-    st.subheader("📊 V2.0 勝率強化版當沖策略回測（爆量確認 ＋ 早盤黃金時段 ＋ 保本移動停利）")
-    st.caption("針對震盪與假突破盤優化：要求突破時成交量 > 前3根均量 1.5 倍、僅在早盤黃金時段進場、且獲利達 +0.8% 立即啟動成本保本保護。")
+if app_mode == "📊 V2.0 指定日期當沖回測（顯示損益金額）":
+    st.subheader("📊 V2.0 勝率強化版當沖回測（直接精算獲利 / 虧損現金）")
+    st.caption("已自動扣除台股當沖證交稅 (0.15%) 與券商買賣手續費，直接呈現實拿獲利或虧損金額。")
 
-    b_col1, b_col2, b_col3 = st.columns([1.1, 2.3, 1])
+    b_col1, b_col2, b_col3, b_col4 = st.columns([1.1, 2.0, 1.0, 0.9])
     with b_col1:
         bt_date = st.date_input("選擇回測日期", value=date(2026, 12, 24))
     with b_col2:
         bt_symbols_str = st.text_input(
-            "輸入回測股票清單（台股或美股皆可，逗號分隔）",
+            "回測股票清單（台股或美股皆可，逗號分隔）",
             value="2330, 2317, 2454, 2382, 3231, 2603, 3017, 2303, 2881, 0050"
         )
     with b_col3:
-        fee_disc = st.number_input("券商手續費折數", min_value=0.1, max_value=1.0, value=0.28, step=0.05)
+        capital_input = st.number_input("單筆投入本金 (元)", min_value=10000, max_value=10000000, value=100000, step=10000)
+    with b_col4:
+        fee_disc = st.number_input("手續費折數", min_value=0.1, max_value=1.0, value=0.28, step=0.05)
 
-    # 新增 V2.0 參數微調滑桿列，方便自由實驗最佳組合
     p_col1, p_col2, p_col3, p_col4 = st.columns(4)
     with p_col1:
         v2_vol_mult = st.slider("突破爆量倍數門檻", min_value=1.0, max_value=3.0, value=1.5, step=0.1)
@@ -496,7 +498,7 @@ if app_mode == "📊 V2.0 指定日期當沖回測（含優化濾網）":
     with p_col4:
         v2_tp_pct = st.slider("固定停利目標 (%)", min_value=1.0, max_value=4.0, value=1.8, step=0.2)
 
-    if st.button("🚀 執行 V2.0 強化版單日真實回測", type="primary"):
+    if st.button("🚀 開始回測並計算實際損益金額", type="primary"):
         syms = [s.strip() for s in bt_symbols_str.split(",") if s.strip()]
         target_str = bt_date.strftime("%Y-%m-%d")
         bt_results = []
@@ -505,13 +507,14 @@ if app_mode == "📊 V2.0 指定日期當沖回測（含優化濾網）":
         for idx, sym in enumerate(syms):
             res = backtest_v2_enhanced(
                 sym, target_str,
+                capital_per_trade=float(capital_input),
                 fee_discount=fee_disc,
                 vol_mult_req=v2_vol_mult,
                 cutoff_time=v2_cutoff,
                 breakeven_trigger_pct=v2_be_pct,
                 take_profit_pct=v2_tp_pct
             )
-            if "淨報酬率(%)" in res:
+            if "淨損益金額" in res:
                 bt_results.append(res)
             bar.progress((idx + 1) / len(syms))
         bar.empty()
@@ -519,19 +522,31 @@ if app_mode == "📊 V2.0 指定日期當沖回測（含優化濾網）":
         if bt_results:
             res_df = pd.DataFrame(bt_results)
             triggered_df = res_df[res_df["交易次數"] > 0]
-            win_count = len(triggered_df[triggered_df["淨報酬率(%)"] > 0])
+            win_count = len(triggered_df[triggered_df["淨損益金額"] > 0])
+            loss_count = len(triggered_df[triggered_df["淨損益金額"] < 0])
             total_trades = len(triggered_df)
             win_rate = (win_count / total_trades * 100) if total_trades > 0 else 0.0
-            avg_ret = triggered_df["淨報酬率(%)"].mean() if total_trades > 0 else 0.0
-            sum_ret = triggered_df["淨報酬率(%)"].sum() if total_trades > 0 else 0.0
 
+            total_pnl = int(triggered_df["淨損益金額"].sum()) if total_trades > 0 else 0
+            gross_profit = int(triggered_df[triggered_df["淨損益金額"] > 0]["淨損益金額"].sum()) if win_count > 0 else 0
+            gross_loss = int(triggered_df[triggered_df["淨損益金額"] < 0]["淨損益金額"].sum()) if loss_count > 0 else 0
+
+            # 頂部直接呈現大字「總獲利/虧損多少錢」
             k1, k2, k3, k4 = st.columns(4)
-            k1.metric("回測日期", target_str)
-            k2.metric("通過濾網進場檔數", f"{total_trades} / {len(res_df)} 檔")
-            k3.metric("V2.0 策略勝率", f"{win_rate:.1f}% ({win_count}勝 {total_trades-win_count}敗)")
-            k4.metric("單日平均淨報酬 / 總和", f"{avg_ret:+.2f}% / {sum_ret:+.2f}%")
+            k1.metric(
+                "💰 當日總淨損益（實拿金額）",
+                f"{total_pnl:+,} 元",
+                "整體獲利" if total_pnl > 0 else ("整體虧損" if total_pnl < 0 else "損益兩平")
+            )
+            k2.metric("📈 總獲利金額 / 📉 總虧損金額", f"+{gross_profit:,} 元", f"{gross_loss:,} 元")
+            k3.metric("🎯 V2.0 策略勝率", f"{win_rate:.1f}%", f"{win_count} 勝 / {loss_count} 敗（共 {total_trades} 筆）")
+            k4.metric("💵 單筆投入本金設定", f"{int(capital_input):,} 元", f"回測日：{target_str}")
 
-            st.dataframe(res_df, use_container_width=True, hide_index=True)
+            # 格式化金額欄位方便閱讀（加上 + / - 號與千分位）
+            display_df = res_df.copy()
+            display_df["實際損益金額"] = display_df["淨損益金額"].apply(lambda x: f"{x:+,} 元" if x != 0 else "0 元")
+            display_df = display_df[["代號", "市場", "交易次數", "實際損益金額", "淨報酬率(%)", "狀態與出場原因", "進出場明細"]]
+            st.dataframe(display_df, use_container_width=True, hide_index=True)
         else:
             st.warning(f"查無 {target_str} 的分鐘級交易資料，請確認該日是否為開盤交易日。")
 
@@ -723,10 +738,8 @@ else:
             if code not in st.session_state.orb_ranges:
                 st.session_state.orb_ranges[code] = {"high": high_p, "low": low_p}
             orb_h = st.session_state.orb_ranges[code]["high"]
-            orb_l = st.session_state.orb_ranges[code]["low"]
 
             sigs = []
-            # V2.0 濾網：開盤跳空小於 4.5% 避免開高倒貨，且必須站穩即時 VWAP 之上
             if gap_pct < 4.5 and price > vwap:
                 if price > orb_h and price > open_p:
                     sigs.append("🔥V2.0 ORB強勢突破")
