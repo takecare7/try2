@@ -8,7 +8,7 @@ from plotly.subplots import make_subplots
 from datetime import datetime, timedelta, timezone
 import time
 
-st.set_page_config(page_title="全球台美股量化看盤與全市場突破雷達", layout="wide")
+st.set_page_config(page_title="全球台美股多週期當沖看盤與突破雷達", layout="wide")
 
 st.markdown("""
 <style>
@@ -48,35 +48,62 @@ def send_push_notification(msg: str, discord_url: str = "", tg_token: str = "", 
     return sent
 
 # ==========================================
-# 2. 跨市場通用歷史與盤中數據抓取 (台股 + 美股)
+# 2. 跨市場多週期 K 線資料抓取 (支援 1m/3m/5m/15m/30m/60m/1d)
 # ==========================================
-@st.cache_data(ttl=900)
-def fetch_universal_history(symbol: str, period: str = "1y", interval: str = "1d") -> tuple[pd.DataFrame, str, str]:
+@st.cache_data(ttl=120)
+def fetch_universal_history(symbol: str, tf_code: str = "5m") -> tuple[pd.DataFrame, str, str]:
     sym = symbol.strip().upper()
     is_tw = sym.isdigit() or sym.endswith(".TW") or sym.endswith(".TWO") or (len(sym) >= 5 and sym[:4].isdigit())
+
+    # 對應 yfinance 原生週期與回溯天數
+    tf_settings = {
+        "1m": ("2d", "1m"),
+        "3m": ("2d", "1m"),   # 先抓 1m 再自動合成 3m
+        "5m": ("5d", "5m"),
+        "15m": ("5d", "15m"),
+        "30m": ("1mo", "30m"),
+        "60m": ("1mo", "60m"),
+        "1d": ("1y", "1d")
+    }
+    period, yf_interval = tf_settings.get(tf_code, ("5d", "5m"))
 
     if is_tw:
         clean_sym = sym.replace(".TW", "").replace(".TWO", "")
         for suffix in [".TW", ".TWO"]:
             ticker = f"{clean_sym}{suffix}"
-            df = yf.download(ticker, period=period, interval=interval, progress=False, auto_adjust=False)
+            df = yf.download(ticker, period=period, interval=yf_interval, progress=False, auto_adjust=False)
             if not df.empty and len(df) > 5:
-                df = _normalize_yf_df(df)
+                df = _normalize_and_resample(df, tf_code)
                 return df, "TW", ticker
         return pd.DataFrame(), "TW", sym
     else:
-        df = yf.download(sym, period=period, interval=interval, progress=False, auto_adjust=False)
+        df = yf.download(sym, period=period, interval=yf_interval, progress=False, auto_adjust=False)
         if not df.empty and len(df) > 5:
-            df = _normalize_yf_df(df)
+            df = _normalize_and_resample(df, tf_code)
             return df, "US", sym
         return pd.DataFrame(), "US", sym
 
-def _normalize_yf_df(df: pd.DataFrame) -> pd.DataFrame:
+def _normalize_and_resample(df: pd.DataFrame, tf_code: str) -> pd.DataFrame:
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
     df = df.reset_index()
     date_col = "Datetime" if "Datetime" in df.columns else "Date"
-    df["date"] = pd.to_datetime(df[date_col]).dt.strftime("%Y-%m-%d %H:%M" if date_col == "Datetime" else "%Y-%m-%d")
+    df["dt"] = pd.to_datetime(df[date_col])
+    df = df.set_index("dt")
+
+    # 若為 3分K，由 1分K 自動合成標準 OHLCV
+    if tf_code == "3m":
+        df = df.resample("3min").agg({
+            "Open": "first",
+            "High": "max",
+            "Low": "min",
+            "Close": "last",
+            "Volume": "sum"
+        }).dropna()
+
+    df = df.reset_index()
+    fmt = "%m-%d %H:%M" if tf_code != "1d" else "%Y-%m-%d"
+    df["date"] = df["dt"].dt.strftime(fmt)
     df["open"] = df["Open"].astype(float)
     df["high"] = df["High"].astype(float)
     df["low"] = df["Low"].astype(float)
@@ -84,9 +111,8 @@ def _normalize_yf_df(df: pd.DataFrame) -> pd.DataFrame:
     df["volume"] = df["Volume"].astype(float)
     return df[["date", "open", "high", "low", "close", "volume"]].dropna().reset_index(drop=True)
 
-@st.cache_data(ttl=60)  # 每 60 秒即時更新盤中最新排行榜
-def fetch_tw_realtime_ranking(rank_type: str = "volume", top_n: int = 25) -> list:
-    """從 Yahoo 奇摩股市即時排行抓取當下盤中成交量、漲幅或雙榜前 N 強（含上市 TAI 與上櫃 TWO）"""
+@st.cache_data(ttl=60)
+def fetch_tw_realtime_ranking(rank_type: str = "both", top_n: int = 25) -> list:
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     vol_urls = [
         "https://yahoo.com",
@@ -101,7 +127,7 @@ def fetch_tw_realtime_ranking(rank_type: str = "volume", top_n: int = 25) -> lis
         urls = vol_urls
     elif rank_type == "change-up":
         urls = chg_urls
-    else:  # "both" 同時抓取爆量前 25 強 ＋ 急漲前 25 強
+    else:
         urls = vol_urls + chg_urls
 
     popular_etfs = {"0050", "0056", "00878", "00919", "00929", "00632R", "00712", "00680L"}
@@ -123,7 +149,6 @@ def fetch_tw_realtime_ranking(rank_type: str = "volume", top_n: int = 25) -> lis
 def fetch_tw_realtime_batch(symbols: list) -> pd.DataFrame:
     if not symbols:
         return pd.DataFrame()
-    # 分批查詢避免單次 URL 過長（每次最多 25 檔）
     rows = []
     for i in range(0, len(symbols), 25):
         batch = symbols[i:i+25]
@@ -164,8 +189,8 @@ def fetch_us_realtime_batch(symbols: list) -> pd.DataFrame:
             df = yf.download(sym, period="2d", interval="5m", progress=False, auto_adjust=False)
             if df.empty:
                 continue
-            df = _normalize_yf_df(df)
-            today_date = df["date"].iloc[-1][:10]
+            df = _normalize_and_resample(df, "5m")
+            today_date = df["date"].iloc[-1][:5]
             today_df = df[df["date"].str.startswith(today_date)]
             prev_df = df[~df["date"].str.startswith(today_date)]
             prev_c = float(prev_df["close"].iloc[-1]) if not prev_df.empty else float(today_df["open"].iloc[0])
@@ -189,7 +214,7 @@ def fetch_us_realtime_batch(symbols: list) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 # ==========================================
-# 3. 技術指標與壓力支撐點位計算
+# 3. 技術指標、VWAP / ORB 與壓力支撐計算
 # ==========================================
 def compute_indicators(df: pd.DataFrame, market: str, vol_mult: float = 1.3) -> pd.DataFrame:
     df = df.copy()
@@ -209,12 +234,12 @@ def compute_indicators(df: pd.DataFrame, market: str, vol_mult: float = 1.3) -> 
     df["ATR14"] = tr.rolling(14).mean()
 
     tp = (df["high"] + df["low"] + df["close"]) / 3.0
-    df["VWAP20"] = (tp * df["vol_display"]).rolling(20).sum() / df["vol_display"].rolling(20).sum().replace(0, np.nan)
-    df["vwap_cross_up"] = (df["close"] > df["VWAP20"]) & (df["close"].shift(1) <= df["VWAP20"].shift(1))
+    df["VWAP"] = (tp * df["vol_display"]).rolling(20).sum() / df["vol_display"].rolling(20).sum().replace(0, np.nan)
+    df["vwap_cross_up"] = (df["close"] > df["VWAP"]) & (df["close"].shift(1) <= df["VWAP"].shift(1))
 
-    range10_high = df["high"].rolling(10).max().shift(1)
-    range10_low = df["low"].rolling(10).min().shift(1)
-    df["orb_breakout"] = (((range10_high - range10_low) / range10_low) < 0.12) & (df["close"] > range10_high) & (df["vol_display"] > df["VOL_MA5"] * vol_mult)
+    range_high = df["high"].rolling(8).max().shift(1)
+    range_low = df["low"].rolling(8).min().shift(1)
+    df["orb_breakout"] = (((range_high - range_low) / range_low) < 0.08) & (df["close"] > range_high) & (df["vol_display"] > df["VOL_MA5"] * vol_mult)
 
     delta = df["close"].diff()
     gain = delta.clip(lower=0).rolling(14).mean()
@@ -223,19 +248,19 @@ def compute_indicators(df: pd.DataFrame, market: str, vol_mult: float = 1.3) -> 
     return df
 
 def detect_zones(plot_df: pd.DataFrame, rr_ratio: float = 2.0):
-    recent = plot_df.tail(60)
+    recent = plot_df.tail(50)
     latest = plot_df.iloc[-1]
     curr_close = latest["close"]
-    atr = latest["ATR14"] if pd.notna(latest["ATR14"]) else curr_close * 0.025
+    atr = latest["ATR14"] if pd.notna(latest["ATR14"]) else curr_close * 0.01
 
     res_top = float(recent["high"].max())
-    res_bottom = max(res_top - atr * 0.8, curr_close * 1.005) if res_top > curr_close else res_top * 1.02
+    res_bottom = max(res_top - atr * 0.8, curr_close * 1.002) if res_top > curr_close else res_top * 1.01
     sup_bottom = float(plot_df.tail(25)["low"].min())
-    sup_top = min(sup_bottom + atr * 0.8, curr_close * 0.995)
+    sup_top = min(sup_bottom + atr * 0.8, curr_close * 0.998)
 
-    recent_5d_high = float(plot_df.tail(5)["high"].max())
-    pred_entry = round(recent_5d_high + atr * 0.15, 2) if curr_close >= latest["VWAP20"] else round(max(latest["VWAP20"], latest["MA20"]), 2)
-    pred_stop = round(max(pred_entry - atr * 1.5, sup_bottom * 0.99), 2)
+    recent_5_high = float(plot_df.tail(5)["high"].max())
+    pred_entry = round(recent_5_high + atr * 0.15, 2) if curr_close >= latest["VWAP"] else round(max(latest["VWAP"], latest["MA20"]), 2)
+    pred_stop = round(max(pred_entry - atr * 1.5, sup_bottom * 0.995), 2)
     risk = max(pred_entry - pred_stop, atr)
     pred_target = round(max(pred_entry + risk * rr_ratio, res_top), 2)
 
@@ -253,15 +278,25 @@ st.sidebar.title("🌐 全球台美股量化看盤中心")
 app_mode = st.sidebar.radio(
     "【第一層】選擇功能模組",
     [
-        "⚡ 全市場當沖即時突破雷達（台股/美股）",
-        "📈 全球單股 K 線與壓力預測（台股/美股）"
+        "📈 全球單股多週期 K 線看盤（1分/5分/半小時/日K）",
+        "⚡ 全市場當沖即時突破雷達（爆量＋急漲雙榜）"
     ],
     index=0
 )
 
 st.sidebar.markdown("---")
 
-with st.sidebar.expander("⚡ 【第二層】全市場掃描範圍與突破條件", expanded=True):
+with st.sidebar.expander("📐 【第二層】圖表週期、色系與指標開關", expanded=True):
+    color_style = st.radio("K 線漲跌配色慣例", ["台股慣例（紅漲綠跌）", "美股慣例（綠漲紅跌）"], index=0)
+    k_count = st.slider("畫面顯示 K 棒根數", min_value=60, max_value=240, value=120, step=20)
+    show_zones = st.checkbox("顯示壓力區與支撐區（色帶）", value=True)
+    show_predictions = st.checkbox("顯示進/出場預測點位線", value=True)
+    show_vwap = st.checkbox("顯示 VWAP 成本線與買點", value=True)
+    show_orb = st.checkbox("顯示 ORB 區間突破標記", value=True)
+    vol_mult = st.slider("突破成交量放大倍數", min_value=1.0, max_value=3.0, value=1.3, step=0.1)
+    rr_ratio = st.slider("停利風險報酬比 (1:N)", min_value=1.5, max_value=4.0, value=2.0, step=0.5)
+
+with st.sidebar.expander("⚡ 【第二層】全市場雷達與手機推播設定", expanded=False):
     scan_scope = st.selectbox(
         "當沖雷達掃描範圍（盤中每60秒動態更新）",
         [
@@ -284,25 +319,125 @@ with st.sidebar.expander("⚡ 【第二層】全市場掃描範圍與突破條�
         ok = send_push_notification("✅ 【全市場當沖雷達】測試通知成功！突破訊號將即時發送至此。", discord_webhook, tg_bot_token, tg_chat_id)
         st.success("測試通知已發送！") if ok else st.warning("請先填寫 Discord Webhook 或 Telegram 設定。")
 
-with st.sidebar.expander("📐 【第二層】圖表週期、色系與指標開關", expanded=False):
-    timeframe = st.selectbox("K 線時間週期", ["1d (日K線)", "60m (60分K當沖)", "15m (15分K當沖)", "5m (5分K當沖)"], index=0)
-    color_style = st.radio("K 線漲跌配色慣例", ["台股慣例（紅漲綠跌）", "美股慣例（綠漲紅跌）"], index=0)
-    show_zones = st.checkbox("顯示壓力區與支撐區", value=True)
-    show_predictions = st.checkbox("顯示進/出場預測點位線", value=True)
-    show_vwap = st.checkbox("顯示 VWAP 成本線與買點", value=True)
-    show_orb = st.checkbox("顯示 ORB 區間突破標記", value=True)
-    vol_mult = st.slider("突破成交量放大倍數", min_value=1.0, max_value=3.0, value=1.3, step=0.1)
-    rr_ratio = st.slider("停利風險報酬比 (1:N)", min_value=1.5, max_value=4.0, value=2.0, step=0.5)
-
 if "orb_ranges" not in st.session_state:
     st.session_state.orb_ranges = {}
 if "sent_alerts" not in st.session_state:
     st.session_state.sent_alerts = set()
 
 # ==========================================
-# 模式 1：全市場當沖即時突破雷達（台股/美股）
+# 模式 1：全球單股多週期 K 線看盤（主畫面上方直接切換週期）
 # ==========================================
-if app_mode == "⚡ 全市場當沖即時突破雷達（台股/美股）":
+if app_mode == "📈 全球單股多週期 K 線看盤（1分/5分/半小時/日K）":
+    col_t, col_in = st.columns([2.5, 1.5])
+    with col_in:
+        user_symbol = st.text_input("🔎 輸入任意台股或美股代號（如 2330 / 0050 / NVDA / TSLA）", value="2330").strip()
+    with col_t:
+        st.title(f"📈 {user_symbol.upper()} 多週期當沖看盤看板")
+
+    # 在主圖表正上方放置當沖最常用的 7 大 K 線週期快速切換列
+    tf_options = {
+        "1分K": "1m",
+        "3分K": "3m",
+        "5分K (當沖主力)": "5m",
+        "15分K": "15m",
+        "30分K (半小時)": "30m",
+        "60分K (小時線)": "60m",
+        "日K線": "1d"
+    }
+    selected_tf_label = st.radio(
+        "⏱️ 快速切換 K 線週期（當沖建議看 1分 / 3分 / 5分 / 15分 / 30分）：",
+        list(tf_options.keys()),
+        index=2,
+        horizontal=True
+    )
+    tf_code = tf_options[selected_tf_label]
+
+    with st.spinner(f"正在載入 {user_symbol.upper()} 的【{selected_tf_label}】行情與壓力支撐模型..."):
+        df_raw, market, std_ticker = fetch_universal_history(user_symbol, tf_code=tf_code)
+
+    if df_raw.empty:
+        st.error(f"查無代號 `{user_symbol}` 的數據，請確認台股輸入數字代號（如 `2330`）、美股輸入英文代碼（如 `NVDA`）。")
+        st.stop()
+
+    df = compute_indicators(df_raw, market=market, vol_mult=vol_mult)
+    plot_df = df.tail(k_count).reset_index(drop=True)
+    levels = detect_zones(plot_df, rr_ratio=rr_ratio)
+
+    latest = plot_df.iloc[-1]
+    prev = plot_df.iloc[-2]
+    chg = latest["close"] - prev["close"]
+    pct = (chg / prev["close"]) * 100
+    currency = "TWD" if market == "TW" else "USD"
+
+    c1, c2, c3, c4, c5, c6 = st.columns(6)
+    c1.metric(f"最新價 ({std_ticker})", f"{latest['close']:.2f} {currency}", f"{chg:+.2f} ({pct:+.2f}%)")
+    c2.metric(f"{selected_tf_label} VWAP", f"{latest['VWAP']:.2f}")
+    c3.metric("當前週期壓力區", f"{levels['res_bottom']} ~ {levels['res_top']}")
+    c4.metric("🎯 突破進場點", f"{levels['pred_entry']}")
+    c5.metric("💰 目標停利點", f"{levels['pred_target']}")
+    c6.metric("🛡️ 防守停損點", f"{levels['pred_stop']}")
+
+    up_color = "#ef5350" if color_style == "台股慣例（紅漲綠跌）" else "#26a69a"
+    down_color = "#26a69a" if color_style == "台股慣例（紅漲綠跌）" else "#ef5350"
+
+    fig = make_subplots(
+        rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.03,
+        row_heights=[0.65, 0.18, 0.17],
+        subplot_titles=(f"{std_ticker} 【{selected_tf_label}】 K線 ＋ 壓力支撐區 ＋ VWAP/ORB 標記 ＋ 預測線", "成交量", "RSI (14)")
+    )
+
+    fig.add_trace(go.Candlestick(
+        x=plot_df["date"], open=plot_df["open"], high=plot_df["high"],
+        low=plot_df["low"], close=plot_df["close"],
+        increasing_line_color=up_color, decreasing_line_color=down_color, name="K線"
+    ), row=1, col=1)
+
+    fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["MA5"], line=dict(color="#ffd54f", width=1), name="MA5"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["MA20"], line=dict(color="#4fc3f7", width=1.2), name="MA20"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["MA60"], line=dict(color="#ba68c8", width=1.4), name="MA60"), row=1, col=1)
+
+    if show_vwap:
+        fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["VWAP"], line=dict(color="#ff9800", width=2), name="VWAP成本線"), row=1, col=1)
+        vwap_pts = plot_df[plot_df["vwap_cross_up"]]
+        fig.add_trace(go.Scatter(
+            x=vwap_pts["date"], y=vwap_pts["low"] * 0.995, mode="markers+text",
+            marker=dict(symbol="diamond", size=9, color="#ff9800"),
+            text=["VWAP買"] * len(vwap_pts), textposition="bottom center", name="VWAP突破"
+        ), row=1, col=1)
+
+    if show_orb:
+        orb_pts = plot_df[plot_df["orb_breakout"]]
+        fig.add_trace(go.Scatter(
+            x=orb_pts["date"], y=orb_pts["high"] * 1.005, mode="markers+text",
+            marker=dict(symbol="star", size=11, color="#00e5ff"),
+            text=["ORB突破"] * len(orb_pts), textposition="top center", name="ORB突破"
+        ), row=1, col=1)
+
+    if show_zones:
+        fig.add_hrect(y0=levels["res_bottom"], y1=levels["res_top"], fillcolor="rgba(239,83,80,0.16)", line_width=0, annotation_text="壓力區", row=1, col=1)
+        fig.add_hrect(y0=levels["sup_bottom"], y1=levels["sup_top"], fillcolor="rgba(38,166,154,0.16)", line_width=0, annotation_text="支撐區", row=1, col=1)
+
+    if show_predictions:
+        fig.add_hline(y=levels["pred_target"], line_dash="dash", line_color="#00e676", annotation_text=f"停利 {levels['pred_target']}", row=1, col=1)
+        fig.add_hline(y=levels["pred_entry"], line_dash="dot", line_color="#29b6f6", annotation_text=f"進場 {levels['pred_entry']}", row=1, col=1)
+        fig.add_hline(y=levels["pred_stop"], line_dash="dash", line_color="#ff5252", annotation_text=f"停損 {levels['pred_stop']}", row=1, col=1)
+
+    vol_colors = [up_color if c >= o else down_color for c, o in zip(plot_df["close"], plot_df["open"])]
+    fig.add_trace(go.Bar(x=plot_df["date"], y=plot_df["vol_display"], marker_color=vol_colors, name="成交量"), row=2, col=1)
+    fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["RSI"], line=dict(color="#ffa726", width=1.3), name="RSI(14)"), row=3, col=1)
+
+    fig.update_layout(
+        height=800, template="plotly_dark", xaxis_rangeslider_visible=False,
+        hovermode="x unified", margin=dict(l=15, r=15, t=40, b=15),
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0)
+    )
+    fig.update_xaxes(type="category", nticks=12)
+    st.plotly_chart(fig, use_container_width=True)
+
+# ==========================================
+# 模式 2：全市場當沖即時突破雷達（台股/美股）
+# ==========================================
+else:
     now_tw = datetime.now(TW_TZ)
     st.title("⚡ 全市場台美股當沖即時突破雷達（ORB ＋ VWAP）")
     st.caption(f"台灣時間：{now_tw.strftime('%Y-%m-%d %H:%M:%S')} ｜ 台股交易 09:00~13:30 ｜ 美股交易 21:30~04:00")
@@ -390,99 +525,3 @@ if app_mode == "⚡ 全市場當沖即時突破雷達（台股/美股）":
         st.rerun()
     elif st.button("🔄 立即手動更新全市場最新報價"):
         st.rerun()
-
-# ==========================================
-# 模式 2：全球單股 K 線與壓力預測（台股/美股通用）
-# ==========================================
-else:
-    col_t, col_in = st.columns([2.5, 1.5])
-    with col_in:
-        user_symbol = st.text_input("🔎 輸入任意台股或美股代號（如 2330 / 0050 / NVDA / TSLA）", value="2330").strip()
-    with col_t:
-        st.title(f"📈 {user_symbol.upper()} 跨市場深度看盤與壓力預測")
-
-    tf_map = {
-        "1d (日K線)": ("1y", "1d"),
-        "60m (60分K當沖)": ("1mo", "60m"),
-        "15m (15分K當沖)": ("5d", "15m"),
-        "5m (5分K當沖)": ("5d", "5m")
-    }
-    period_val, interval_val = tf_map[timeframe]
-
-    with st.spinner(f"正在從全球交易所載入 {user_symbol.upper()} ({interval_val}) 行情..."):
-        df_raw, market, std_ticker = fetch_universal_history(user_symbol, period=period_val, interval=interval_val)
-
-    if df_raw.empty:
-        st.error(f"查無代號 `{user_symbol}` 的數據，請確認台股輸入數字代號（如 `2330`）、美股輸入英文代碼（如 `NVDA`）。")
-        st.stop()
-
-    df = compute_indicators(df_raw, market=market, vol_mult=vol_mult)
-    plot_df = df.tail(140).reset_index(drop=True)
-    levels = detect_zones(plot_df, rr_ratio=rr_ratio)
-
-    latest = plot_df.iloc[-1]
-    prev = plot_df.iloc[-2]
-    chg = latest["close"] - prev["close"]
-    pct = (chg / prev["close"]) * 100
-    currency = "TWD" if market == "TW" else "USD"
-
-    c1, c2, c3, c4, c5, c6 = st.columns(6)
-    c1.metric(f"最新價 ({std_ticker})", f"{latest['close']:.2f} {currency}", f"{chg:+.2f} ({pct:+.2f}%)")
-    c2.metric("VWAP 成本線", f"{latest['VWAP20']:.2f}")
-    c3.metric("上檔壓力區", f"{levels['res_bottom']} ~ {levels['res_top']}")
-    c4.metric("🎯 預測突破進場", f"{levels['pred_entry']}")
-    c5.metric("💰 預測目標停利", f"{levels['pred_target']}")
-    c6.metric("🛡️ 預測防守停損", f"{levels['pred_stop']}")
-
-    up_color = "#ef5350" if color_style == "台股慣例（紅漲綠跌）" else "#26a69a"
-    down_color = "#26a69a" if color_style == "台股慣例（紅漲綠跌）" else "#ef5350"
-
-    fig = make_subplots(
-        rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.03,
-        row_heights=[0.65, 0.18, 0.17],
-        subplot_titles=(f"{std_ticker} ({interval_val}) K線 ＋ 壓力支撐區 ＋ VWAP/ORB 標記 ＋ 預測線", "成交量", "RSI (14)")
-    )
-
-    fig.add_trace(go.Candlestick(
-        x=plot_df["date"], open=plot_df["open"], high=plot_df["high"],
-        low=plot_df["low"], close=plot_df["close"],
-        increasing_line_color=up_color, decreasing_line_color=down_color, name="K線"
-    ), row=1, col=1)
-
-    fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["MA5"], line=dict(color="#ffd54f", width=1), name="MA5"), row=1, col=1)
-    fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["MA20"], line=dict(color="#4fc3f7", width=1.2), name="MA20"), row=1, col=1)
-    fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["MA60"], line=dict(color="#ba68c8", width=1.4), name="MA60"), row=1, col=1)
-
-    if show_vwap:
-        fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["VWAP20"], line=dict(color="#ff9800", width=2), name="VWAP成本線"), row=1, col=1)
-        vwap_pts = plot_df[plot_df["vwap_cross_up"]]
-        fig.add_trace(go.Scatter(
-            x=vwap_pts["date"], y=vwap_pts["low"] * 0.99, mode="markers+text",
-            marker=dict(symbol="diamond", size=9, color="#ff9800"),
-            text=["VWAP買"] * len(vwap_pts), textposition="bottom center", name="VWAP突破"
-        ), row=1, col=1)
-
-    if show_orb:
-        orb_pts = plot_df[plot_df["orb_breakout"]]
-        fig.add_trace(go.Scatter(
-            x=orb_pts["date"], y=orb_pts["high"] * 1.01, mode="markers+text",
-            marker=dict(symbol="star", size=11, color="#00e5ff"),
-            text=["ORB突破"] * len(orb_pts), textposition="top center", name="ORB突破"
-        ), row=1, col=1)
-
-    if show_zones:
-        fig.add_hrect(y0=levels["res_bottom"], y1=levels["res_top"], fillcolor="rgba(239,83,80,0.16)", line_width=0, annotation_text="壓力區", row=1, col=1)
-        fig.add_hrect(y0=levels["sup_bottom"], y1=levels["sup_top"], fillcolor="rgba(38,166,154,0.16)", line_width=0, annotation_text="支撐區", row=1, col=1)
-
-    if show_predictions:
-        fig.add_hline(y=levels["pred_target"], line_dash="dash", line_color="#00e676", annotation_text=f"停利 {levels['pred_target']}", row=1, col=1)
-        fig.add_hline(y=levels["pred_entry"], line_dash="dot", line_color="#29b6f6", annotation_text=f"進場 {levels['pred_entry']}", row=1, col=1)
-        fig.add_hline(y=levels["pred_stop"], line_dash="dash", line_color="#ff5252", annotation_text=f"停損 {levels['pred_stop']}", row=1, col=1)
-
-    vol_colors = [up_color if c >= o else down_color for c, o in zip(plot_df["close"], plot_df["open"])]
-    fig.add_trace(go.Bar(x=plot_df["date"], y=plot_df["vol_display"], marker_color=vol_colors, name="成交量"), row=2, col=1)
-    fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["RSI"], line=dict(color="#ffa726", width=1.3), name="RSI(14)"), row=3, col=1)
-
-    fig.update_layout(height=800, template="plotly_dark", xaxis_rangeslider_visible=False, hovermode="x unified", margin=dict(l=15, r=15, t=40, b=15))
-    fig.update_xaxes(type="category", nticks=12)
-    st.plotly_chart(fig, use_container_width=True)
