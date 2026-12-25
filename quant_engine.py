@@ -16,8 +16,7 @@ def _get_json_utf8(url):
 def fetch_twse_top25_raw(mode="volume"):
     now = get_now_tw_str()
     try:
-        data = _get_json_utf8("https://twse.com.tw")
-        df = pd.DataFrame(data)
+        df = pd.DataFrame(_get_json_utf8("https://twse.com.tw"))
         df = df[df["Code"].str.strip().str.len() == 4].copy()
         for c in ["TradeVolume", "ClosingPrice", "Change"]:
             df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
@@ -48,11 +47,9 @@ def fetch_swing_institutional_chips():
                 df = pd.DataFrame(j["data"], columns=j["fields"])
                 df = df[df["證券代號"].str.strip().str.len() == 4].copy()
                 to_l = lambda s: (pd.to_numeric(s.astype(str).str.replace(",", ""), errors="coerce").fillna(0) / 1000.0).round(0).astype(int)
-                df["外資(張)"] = to_l(df.iloc[:, 4])
-                df["投信(張)"] = to_l(df.iloc[:, 10])
+                df["外資(張)"], df["投信(張)"] = to_l(df.iloc[:, 4]), to_l(df.iloc[:, 10])
                 df["主力合計(張)"] = df["外資(張)"] + df["投信(張)"]
-                df["代號"] = df["證券代號"].str.strip()
-                df["名稱"] = df["證券名稱"].str.strip()
+                df["代號"], df["名稱"] = df["證券代號"].str.strip(), df["證券名稱"].str.strip()
                 cols = ["代號", "名稱", "投信(張)", "外資(張)", "主力合計(張)"]
                 buy = df[(df["投信(張)"] > 100) | (df["主力合計(張)"] > 1500)].sort_values(["投信(張)", "主力合計(張)"], ascending=False).head(15)[cols].reset_index(drop=True)
                 sell = df[(df["投信(張)"] < -100) | (df["主力合計(張)"] < -1500)].sort_values(["投信(張)", "主力合計(張)"], ascending=True).head(15)[cols].reset_index(drop=True)
@@ -73,11 +70,9 @@ def analyze_news_sentiment(text):
     return 0, "⚪ 中性消息 (0%)", "多空抵銷，回歸技術面與籌碼主導"
 
 def fetch_financial_news():
-    feeds = [
-        ("🇹🇼 台股即時", "https://google.com"),
-        ("🌐 國際財經", "https://google.com"),
-        ("🇺🇸 US Market", "https://yahoo.com^GSPC,NVDA,AAPL&region=US&lang=en-US")
-    ]
+    feeds = [("🇹🇼 台股即時", "https://google.com"),
+             ("🌐 國際財經", "https://google.com"),
+             ("🇺🇸 US Market", "https://yahoo.com^GSPC,NVDA,AAPL&region=US&lang=en-US")]
     rows, seen = [], set()
     for cat, url in feeds:
         try:
@@ -90,8 +85,7 @@ def fetch_financial_news():
                     seen.add(t)
                     sc, bg, nt = analyze_news_sentiment(t)
                     rows.append({"分類": cat, "好壞影響(%)": bg, "影響分數": sc, "新聞標題": t, "市場解讀": nt, "時間": (it.findtext("pubDate") or "")[:16]})
-        except Exception:
-            continue
+        except Exception: continue
     return pd.DataFrame(rows)
 
 def fetch_history_raw(symbol, tf_code="5m", start_dt=None, end_dt=None, period="5d"):
@@ -113,11 +107,28 @@ def fetch_history_raw(symbol, tf_code="5m", start_dt=None, end_dt=None, period="
                 df["date"] = df["dt"].dt.strftime("%Y-%m-%d %H:%M" if tf_code != "1d" else "%Y-%m-%d")
                 for c in ["Open", "High", "Low", "Close", "Volume"]: df[c.lower()] = pd.to_numeric(df[c], errors="coerce").fillna(0.0)
                 return df[df["close"] > 0][["dt", "date", "open", "high", "low", "close", "volume"]].reset_index(drop=True), ("TW" if is_tw else "US"), tk
-        except Exception:
-            continue
+        except Exception: continue
     return pd.DataFrame(), ("TW" if is_tw else "US"), sym
 
-def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_buy=25, bb_std=2.0, min_lvl=1, st_p=10, st_m=3.0):
+def _calc_kernel_nrp(close_s, bw=14, ktype="Laplace", dev=2.0):
+    i = np.arange(bw, dtype=float)
+    j = (i ** 2) / (bw ** 2)
+    if ktype == "Gaussian": w = np.exp(-(j ** 2) / 2.0)
+    elif ktype == "Epanechnikov": w = np.where(j <= 1.0, 0.75 * (1.0 - j ** 2), 0.0)
+    elif ktype == "Logistic": w = 1.0 / (np.exp(j) + 2.0 + np.exp(-j))
+    elif ktype == "Cauchy": w = 1.0 / (np.pi * (1.0 + j ** 2))
+    else: w = 0.5 * np.exp(-np.abs(j)) # Laplace
+    w = w / np.sum(w)
+    arr = close_s.to_numpy(dtype=float)
+    n = len(arr)
+    kr = np.full(n, np.nan)
+    for t in range(bw - 1, n):
+        kr[t] = np.dot(arr[t - bw + 1:t + 1][::-1], w)
+    kr_s = pd.Series(kr, index=close_s.index).bfill()
+    std = (close_s - kr_s).rolling(bw, min_periods=2).std().fillna(0.0) * dev
+    return kr_s, kr_s + std, kr_s - std
+
+def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_buy=25, bb_std=2.0, min_lvl=1, st_p=10, st_m=3.0, k_type="Laplace", k_bw=14, k_dev=2.0):
     df = df.copy()
     df["vol_display"] = df["volume"] / 1000.0 if market == "TW" else df["volume"]
     for n in [5, 10, 20]: df[f"MA{n}"] = df["close"].rolling(n).mean()
@@ -136,6 +147,11 @@ def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_
         st_d[i] = (-1 if c_arr[i] < lb[i] else 1) if st_d[i-1] == 1 else (1 if c_arr[i] > ub[i] else -1)
         st_l[i] = lb[i] if st_d[i] == 1 else ub[i]
     df["ST_DIR"], df["ST_UP"], df["ST_DN"] = st_d, np.where(st_d == 1, st_l, np.nan), np.where(st_d == -1, st_l, np.nan)
+    df["KR"], df["KR_UP"], df["KR_DN"] = _calc_kernel_nrp(df["close"], int(k_bw), k_type, float(k_dev))
+    df["KR_SLOPE"] = df["KR"].diff().fillna(0.0)
+    df["KR_BULL"] = np.where(df["KR_SLOPE"] >= 0, df["KR"], np.nan)
+    df["KR_BEAR"] = np.where(df["KR_SLOPE"] < 0, df["KR"], np.nan)
+
     up, dn = df["high"].diff(), -df["low"].diff()
     atr_s = tr.ewm(alpha=1/14, adjust=False).mean().replace(0, np.nan)
     p_di = 100 * (pd.Series(np.where((up > dn) & (up > 0), up, 0.0), index=df.index).ewm(alpha=1/14, adjust=False).mean() / atr_s)
@@ -148,11 +164,12 @@ def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_
     df["MACD_DIF"] = df["close"].ewm(span=12, adjust=False).mean() - df["close"].ewm(span=26, adjust=False).mean()
     df["MACD_DEA"] = df["MACD_DIF"].ewm(span=9, adjust=False).mean()
     df["MACD_HIST"] = (df["MACD_DIF"] - df["MACD_DEA"]) * 2
+    df["MACD_GOLD"] = (df["MACD_DIF"] > df["MACD_DEA"]) & (df["MACD_DIF"].shift(1) <= df["MACD_DEA"].shift(1))
+    df["MACD_DEAD"] = (df["MACD_DIF"] < df["MACD_DEA"]) & (df["MACD_DIF"].shift(1) >= df["MACD_DEA"].shift(1))
     d = df["close"].diff()
     df["RSI"] = (100 - (100 / (1 + (d.clip(lower=0).rolling(14).mean() / (-d.clip(upper=0)).rolling(14).mean().replace(0, np.nan))))).fillna(50.0)
     rsv = ((df["close"] - df["low"].rolling(9).min()) / (df["high"].rolling(9).max() - df["low"].rolling(9).min()).replace(0, np.nan)) * 100
-    df["K"] = rsv.ewm(com=2, adjust=False).mean().fillna(50.0)
-    df["D"] = df["K"].ewm(com=2, adjust=False).mean().fillna(50.0)
+    df["K"], df["D"] = rsv.ewm(com=2, adjust=False).mean().fillna(50.0), rsv.ewm(com=2, adjust=False).mean().ewm(com=2, adjust=False).mean().fillna(50.0)
     sub = df.tail(120)
     lo, hi = float(sub["low"].min()), float(sub["high"].max())
     edges = np.linspace(lo, hi, 25) if hi > lo else np.linspace(lo - 1, hi + 1, 25)
@@ -163,9 +180,8 @@ def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_
 
     vp = np.where(df["vol_display"] > df["VOL_MA5"] * 1.3, 12.0, np.where(df["vol_display"] > df["VOL_MA5"], 6.0, 0.0))
     ap = np.where(df["ADX"] >= 25, 12.0, np.where(df["ADX"] >= 20, 7.0, 0.0))
-    bm = (df["BB_UPPER"] + df["BB_LOWER"]) / 2.0
-    df["LONG_SCORE"] = (np.where(df["close"] > df["VWAP"], 15, 0) + np.where(df["ST_DIR"] == 1, 15, 0) + np.where((df["close"] > df["EMA20"]) & (df["EMA20"] > df["EMA50"]), 14, np.where(df["close"] > df["EMA20"], 7, 0)) + np.where((df["MACD_DIF"] > df["MACD_DEA"]) & (df["MACD_HIST"] > 0), 12, np.where(df["MACD_DIF"] > df["MACD_DEA"], 6, 0)) + vp + ap + np.where((df["RSI"] >= 50) & (df["RSI"] < rsi_sell), 8, 0) + np.where(df["K"] > df["D"], 4, 0) + np.where(df["close"] > bm, 4, 0) + np.where(df["close"] >= poc, 4, 0)).astype(int)
-    df["SHORT_SCORE"] = (np.where(df["close"] < df["VWAP"], 15, 0) + np.where(df["ST_DIR"] == -1, 15, 0) + np.where((df["close"] < df["EMA20"]) & (df["EMA20"] < df["EMA50"]), 14, np.where(df["close"] < df["EMA20"], 7, 0)) + np.where((df["MACD_DIF"] < df["MACD_DEA"]) & (df["MACD_HIST"] < 0), 12, np.where(df["MACD_DIF"] < df["MACD_DEA"], 6, 0)) + vp + ap + np.where((df["RSI"] <= 50) & (df["RSI"] > rsi_buy), 8, 0) + np.where(df["K"] < df["D"], 4, 0) + np.where(df["close"] < bm, 4, 0) + np.where(df["close"] <= poc, 4, 0)).astype(int)
+    df["LONG_SCORE"] = (np.where(df["close"] > df["VWAP"], 14, 0) + np.where(df["ST_DIR"] == 1, 14, 0) + np.where((df["close"] > df["EMA20"]) & (df["EMA20"] > df["EMA50"]), 14, np.where(df["close"] > df["EMA20"], 7, 0)) + np.where((df["MACD_DIF"] > df["MACD_DEA"]) & (df["MACD_HIST"] > 0), 12, np.where(df["MACD_DIF"] > df["MACD_DEA"], 6, 0)) + vp + ap + np.where((df["RSI"] >= 50) & (df["RSI"] < rsi_sell), 8, 0) + np.where(df["K"] > df["D"], 4, 0) + np.where((df["close"] > df["KR"]) & (df["KR_SLOPE"] > 0), 6, 0) + np.where(df["close"] >= poc, 4, 0)).astype(int)
+    df["SHORT_SCORE"] = (np.where(df["close"] < df["VWAP"], 14, 0) + np.where(df["ST_DIR"] == -1, 14, 0) + np.where((df["close"] < df["EMA20"]) & (df["EMA20"] < df["EMA50"]), 14, np.where(df["close"] < df["EMA20"], 7, 0)) + np.where((df["MACD_DIF"] < df["MACD_DEA"]) & (df["MACD_HIST"] < 0), 12, np.where(df["MACD_DIF"] < df["MACD_DEA"], 6, 0)) + vp + ap + np.where((df["RSI"] <= 50) & (df["RSI"] > rsi_buy), 8, 0) + np.where(df["K"] < df["D"], 4, 0) + np.where((df["close"] < df["KR"]) & (df["KR_SLOPE"] < 0), 6, 0) + np.where(df["close"] <= poc, 4, 0)).astype(int)
     to_l = lambda s: np.select([s >= 80, s >= 66, s >= 52, s >= 38], [5, 4, 3, 2], default=1)
     df["BUY_LVL"], df["SELL_LVL"] = to_l(df["LONG_SCORE"]), to_l(df["SHORT_SCORE"])
     rb = (df["BUY_LVL"] >= min_lvl) & (df["close"] > df["open"]) & (df["LONG_SCORE"] > df["SHORT_SCORE"])
