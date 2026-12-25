@@ -42,7 +42,7 @@ def fetch_twse_top25_raw(mode: str = "volume") -> tuple[pd.DataFrame, bool, str]
 
 def fetch_swing_institutional_chips() -> tuple[pd.DataFrame, pd.DataFrame, str]:
     try:
-        for i in range(5):
+        for i in range(6):
             d_str = (datetime.now(TW_TZ) - timedelta(days=i)).strftime("%Y%m%d")
             url = f"https://twse.com.tw{d_str}&selectType=ALLBUT0999&response=json"
             j = requests.get(url, timeout=8, verify=False).json()
@@ -97,7 +97,10 @@ def _norm(df: pd.DataFrame, tf_code: str) -> pd.DataFrame:
         df[c.lower()] = pd.to_numeric(df[c], errors="coerce").fillna(0.0)
     return df[df["close"] > 0][["dt", "date", "open", "high", "low", "close", "volume"]].reset_index(drop=True)
 
-def compute_indicators(df: pd.DataFrame, market: str, tf_code: str = "5m", vol_mult: float = 1.5, rsi_sell_thresh: int = 80, rsi_buy_thresh: int = 25, bb_std: float = 2.0, star_score_thresh: int = 70) -> pd.DataFrame:
+def _score_to_lvl(s: pd.Series) -> pd.Series:
+    return np.select([s >= 82, s >= 70, s >= 58, s >= 45], [5, 4, 3, 2], default=1)
+
+def compute_indicators(df: pd.DataFrame, market: str, tf_code: str = "5m", vol_mult: float = 1.5, rsi_sell_thresh: int = 80, rsi_buy_thresh: int = 25, bb_std: float = 2.0, min_lvl: int = 3) -> pd.DataFrame:
     df = df.copy()
     df["vol_display"] = df["volume"] / 1000.0 if market == "TW" else df["volume"]
     df["MA5"], df["MA10"], df["MA20"] = df["close"].rolling(5).mean(), df["close"].rolling(10).mean(), df["close"].rolling(20).mean()
@@ -126,16 +129,38 @@ def compute_indicators(df: pd.DataFrame, market: str, tf_code: str = "5m", vol_m
     df["K"] = rsv.ewm(com=2, adjust=False).mean().fillna(50.0)
     df["D"] = df["K"].ewm(com=2, adjust=False).mean().fillna(50.0)
 
-    vol_pt = np.where(df["vol_display"] > df["VOL_MA5"] * 1.2, 15.0, np.where(df["vol_display"] > df["VOL_MA5"], 8.0, 0.0))
-    adx_pt = np.where(df["ADX"] >= 25, 15.0, np.where(df["ADX"] >= 22, 10.0, 0.0))
-    df["LONG_SCORE"] = (np.where(df["close"] > df["VWAP"], 20.0, 0.0) + np.where((df["MA5"] > df["MA10"]) & (df["MA10"] > df["MA20"]), 20.0, np.where(df["MA5"] > df["MA20"], 10.0, 0.0)) + np.where((df["MACD_DIF"] > df["MACD_DEA"]) & (df["MACD_HIST"] > 0), 15.0, np.where(df["MACD_DIF"] > df["MACD_DEA"], 8.0, 0.0)) + vol_pt + adx_pt + np.where((df["RSI"] >= 50) & (df["RSI"] < rsi_sell_thresh) & (df["K"] > df["D"]), 15.0, np.where(df["RSI"] >= 48, 7.0, 0.0))).round(0).astype(int)
-    df["SHORT_SCORE"] = (np.where(df["close"] < df["VWAP"], 20.0, 0.0) + np.where((df["MA5"] < df["MA10"]) & (df["MA10"] < df["MA20"]), 20.0, np.where(df["MA5"] < df["MA20"], 10.0, 0.0)) + np.where((df["MACD_DIF"] < df["MACD_DEA"]) & (df["MACD_HIST"] < 0), 15.0, np.where(df["MACD_DIF"] < df["MACD_DEA"], 8.0, 0.0)) + vol_pt + adx_pt + np.where((df["RSI"] <= 50) & (df["RSI"] > rsi_buy_thresh) & (df["K"] < df["D"]), 15.0, np.where(df["RSI"] <= 52, 7.0, 0.0))).round(0).astype(int)
+    vol_pt = np.where(df["vol_display"] > df["VOL_MA5"] * 1.3, 15.0, np.where(df["vol_display"] > df["VOL_MA5"], 8.0, 0.0))
+    adx_pt = np.where(df["ADX"] >= 25, 15.0, np.where(df["ADX"] >= 20, 9.0, 0.0))
+    bb_mid = (df["BB_UPPER"] + df["BB_LOWER"]) / 2.0
 
-    rb = (df["LONG_SCORE"] >= star_score_thresh) & (df["close"] > df["VWAP"]) & (df["close"] > df["open"]) & (df["vol_display"] >= df["VOL_MA5"] * 1.15)
-    rs = (df["SHORT_SCORE"] >= star_score_thresh) & (df["close"] < df["VWAP"]) & (df["close"] < df["open"]) & (df["vol_display"] >= df["VOL_MA5"] * 1.15)
+    df["LONG_SCORE"] = (
+        np.where(df["close"] > df["VWAP"], 18.0, 0.0)
+        + np.where((df["MA5"] > df["MA10"]) & (df["MA10"] > df["MA20"]), 18.0, np.where(df["MA5"] > df["MA20"], 9.0, 0.0))
+        + np.where((df["MACD_DIF"] > df["MACD_DEA"]) & (df["MACD_HIST"] > 0), 14.0, np.where(df["MACD_DIF"] > df["MACD_DEA"], 7.0, 0.0))
+        + vol_pt + adx_pt
+        + np.where((df["RSI"] >= 50) & (df["RSI"] < rsi_sell_thresh), 10.0, np.where(df["RSI"] >= 45, 5.0, 0.0))
+        + np.where(df["K"] > df["D"], 5.0, 0.0)
+        + np.where(df["close"] > bb_mid, 5.0, 0.0)
+    ).round(0).astype(int)
+
+    df["SHORT_SCORE"] = (
+        np.where(df["close"] < df["VWAP"], 18.0, 0.0)
+        + np.where((df["MA5"] < df["MA10"]) & (df["MA10"] < df["MA20"]), 18.0, np.where(df["MA5"] < df["MA20"], 9.0, 0.0))
+        + np.where((df["MACD_DIF"] < df["MACD_DEA"]) & (df["MACD_HIST"] < 0), 14.0, np.where(df["MACD_DIF"] < df["MACD_DEA"], 7.0, 0.0))
+        + vol_pt + adx_pt
+        + np.where((df["RSI"] <= 50) & (df["RSI"] > rsi_buy_thresh), 10.0, np.where(df["RSI"] <= 55, 5.0, 0.0))
+        + np.where(df["K"] < df["D"], 5.0, 0.0)
+        + np.where(df["close"] < bb_mid, 5.0, 0.0)
+    ).round(0).astype(int)
+
+    df["BUY_LVL"] = _score_to_lvl(df["LONG_SCORE"])
+    df["SELL_LVL"] = _score_to_lvl(df["SHORT_SCORE"])
+
+    rb = (df["BUY_LVL"] >= min_lvl) & (df["close"] > df["VWAP"]) & (df["close"] > df["open"]) & (df["vol_display"] >= df["VOL_MA5"] * 1.1)
+    rs = (df["SELL_LVL"] >= min_lvl) & (df["close"] < df["VWAP"]) & (df["close"] < df["open"]) & (df["vol_display"] >= df["VOL_MA5"] * 1.1)
     sb, ss, last_i, last_t = np.zeros(len(df), dtype=bool), np.zeros(len(df), dtype=bool), -99, ""
     for i in range(len(df)):
-        if i - last_i < 6: continue
+        if i - last_i < 5: continue
         if rb.iloc[i] and last_t != "B": sb[i], last_i, last_t = True, i, "B"
         elif rs.iloc[i] and last_t != "S": ss[i], last_i, last_t = True, i, "S"
     df["STAR_BUY"], df["STAR_SELL"] = sb, ss
@@ -159,31 +184,31 @@ def detect_zones(plot_df: pd.DataFrame, trade_side: str = "做多 (Long)", rr_ra
         tgt = round(min(ent - max(stp - ent, atr) * rr_ratio, sup_b), 2)
     return {"res_top": round(res_t, 2), "res_bottom": round(res_b, 2), "sup_top": round(sup_t, 2), "sup_bottom": round(sup_b, 2), "pred_entry": ent, "pred_stop": stp, "pred_target": tgt}
 
-def scan_realtime_swing_signals(symbols: list[str], tf_code: str = "15m", min_score: int = 65) -> pd.DataFrame:
+def scan_realtime_swing_signals(symbols: list[str], tf_code: str = "15m", min_lvl: int = 3) -> pd.DataFrame:
     rows = []
     for sym in symbols:
         df_raw, mkt, tk = fetch_history_raw(sym, tf_code=tf_code, period="5d")
         if df_raw.empty or len(df_raw) < 20: continue
-        df = compute_indicators(df_raw, market=mkt, tf_code=tf_code, star_score_thresh=min_score)
+        df = compute_indicators(df_raw, market=mkt, tf_code=tf_code, min_lvl=min_lvl)
         lat, prv = df.iloc[-1], df.iloc[-2]
-        l_sc, s_sc = int(lat["LONG_SCORE"]), int(lat["SHORT_SCORE"])
-        if l_sc >= min_score and lat["close"] > lat["VWAP"]:
-            act, sc, z = "🟡 建議買入 (波段多)", l_sc, detect_zones(df.tail(60), "做多 (Long)")
-        elif s_sc >= min_score and lat["close"] < lat["VWAP"]:
-            act, sc, z = "⚪ 建議賣/空 (波段空)", s_sc, detect_zones(df.tail(60), "賣空 (Short)")
+        b_lvl, s_lvl = int(lat["BUY_LVL"]), int(lat["SELL_LVL"])
+        if b_lvl >= min_lvl and lat["close"] > lat["VWAP"]:
+            act, lvl_txt, sc, z = f"🟡 買進 {b_lvl}級 ({'強烈' if b_lvl>=4 else '偏多'})", f"{b_lvl} / 5 級", int(lat["LONG_SCORE"]), detect_zones(df.tail(60), "做多 (Long)")
+        elif s_lvl >= min_lvl and lat["close"] < lat["VWAP"]:
+            act, lvl_txt, sc, z = f"⚪ 賣空 {s_lvl}級 ({'強烈' if s_lvl>=4 else '偏空'})", f"{s_lvl} / 5 級", int(lat["SHORT_SCORE"]), detect_zones(df.tail(60), "賣空 (Short)")
         else: continue
-        rows.append({"訊號方向": act, "代號": tk, "市場": "🇹🇼 台股" if mkt == "TW" else "🇺🇸 美股", "最新報價": round(float(lat["close"]), 2), "單根漲跌(%)": round(((lat["close"] - prv["close"]) / prv["close"]) * 100, 2), "多空評分": f"{sc} 分", "ADX趨勢": round(float(lat["ADX"]), 1), "建議操作價": z["pred_entry"], "目標停利": z["pred_target"], "防守停損": z["pred_stop"], "最新K棒時間": lat["date"]})
+        rows.append({"強弱等級訊號": act, "強弱級數": lvl_txt, "代號": tk, "市場": "🇹🇼 台股" if mkt == "TW" else "🇺🇸 美股", "最新報價": round(float(lat["close"]), 2), "單根漲跌(%)": round(((lat["close"] - prv["close"]) / prv["close"]) * 100, 2), "多空總分": f"{sc} 分", "建議操作價": z["pred_entry"], "目標停利": z["pred_target"], "防守停損": z["pred_stop"], "最新K棒時間": lat["date"]})
     return pd.DataFrame(rows)
 
-def run_backtest_single(symbol: str, target_date_str: str, trade_side: str = "做多 (Long)", default_lots: int = 1, us_notional_usd: float = 10000.0, fee_discount: float = 0.28, min_fee_twd: int = 20, min_quant_score: int = 70, min_adx: float = 22.0, vol_mult_req: float = 1.5, breakeven_trigger_pct: float = 1.0, take_profit_pct: float = 2.5, use_atr_trailing: bool = True, exit_on_vwap_break: bool = False, exit_on_macd_cross: bool = False, max_trades_per_day: int = 1) -> dict:
+def run_backtest_single(symbol: str, target_date_str: str, trade_side: str = "做多 (Long)", default_lots: int = 1, us_notional_usd: float = 10000.0, fee_discount: float = 0.28, min_fee_twd: int = 20, min_quant_score: int = 60, min_adx: float = 18.0, vol_mult_req: float = 1.2, breakeven_trigger_pct: float = 1.0, take_profit_pct: float = 2.5, use_atr_trailing: bool = True, exit_on_vwap_break: bool = False, exit_on_macd_cross: bool = False, max_trades_per_day: int = 1) -> dict:
     is_long = ("做多" in trade_side)
     side_tag = "🟡 做多" if is_long else "⚪ 賣空"
     t_dt = datetime.strptime(target_date_str, "%Y-%m-%d")
     df_all, mkt, tk = fetch_history_raw(symbol, tf_code="5m", start_dt=(t_dt - timedelta(days=5)).strftime("%Y-%m-%d"), end_dt=(t_dt + timedelta(days=3)).strftime("%Y-%m-%d"))
     m_lbl = "🇹🇼 台股" if mkt == "TW" else "🇺🇸 美股"
     if df_all.empty:
-        return {"代號": tk, "市場": m_lbl, "方向": side_tag, "1張所需資金": "-", "交易張數": "-", "進場評分": "-", "交易次數": 0, "淨損益金額": 0, "淨報酬率(%)": 0.0, "狀態與出場原因": "❌ 查無資料", "進出場明細": "-"}
-    df_all = compute_indicators(df_all, market=mkt, tf_code="5m", vol_mult=vol_mult_req, star_score_thresh=min_quant_score)
+        return {"代號": tk, "市場": m_lbl, "方向": side_tag, "1張所需資金": "-", "交易張數": "-", "進場強弱級數": "-", "交易次數": 0, "淨損益金額": 0, "淨報酬率(%)": 0.0, "狀態與出場原因": "❌ 查無資料", "進出場明細": "-"}
+    df_all = compute_indicators(df_all, market=mkt, tf_code="5m", vol_mult=vol_mult_req)
     if mkt == "TW":
         prv_df = df_all[df_all["date"] < target_date_str]
         day_df = df_all[df_all["date"].str.startswith(target_date_str)].reset_index(drop=True)
@@ -192,7 +217,7 @@ def run_backtest_single(symbol: str, target_date_str: str, trade_side: str = "�
         prv_df = df_all[df_all["dt"] < s_st]
         day_df = df_all[(df_all["dt"] >= s_st) & (df_all["dt"] <= s_ed)].reset_index(drop=True)
     if len(day_df) < 6:
-        return {"代號": tk, "市場": m_lbl, "方向": side_tag, "1張所需資金": "-", "交易張數": "-", "進場評分": "-", "交易次數": 0, "淨損益金額": 0, "淨報酬率(%)": 0.0, "狀態與出場原因": "💤 當日休市或無資料", "進出場明細": "-"}
+        return {"代號": tk, "市場": m_lbl, "方向": side_tag, "1張所需資金": "-", "交易張數": "-", "進場強弱級數": "-", "交易次數": 0, "淨損益金額": 0, "淨報酬率(%)": 0.0, "狀態與出場原因": "💤 當日休市或無資料", "進出場明細": "-"}
     d_open = float(day_df.iloc[0]["open"])
     p_close = float(prv_df["close"].iloc[-1]) if not prv_df.empty else d_open
     lots = max(1, int(default_lots)) if mkt == "TW" else max(1, int(us_notional_usd // d_open))
@@ -201,8 +226,7 @@ def run_backtest_single(symbol: str, target_date_str: str, trade_side: str = "�
     day_df["ivwap"] = ((tp * day_df["volume"]).cumsum() / day_df["volume"].cumsum().replace(0, np.nan)).ffill()
     day_df["vma3"] = day_df["volume"].rolling(3).mean().shift(1)
     orb_h, orb_l = float(day_df.iloc[:3]["high"].max()), float(day_df.iloc[:3]["low"].min())
-    gap = ((d_open - p_close) / p_close) * 100
-    in_pos, ent_p, ent_t, ent_sc, stp_p, ext_p, be_arm, trades = False, 0.0, "", 0, 0.0, 0.0, False, []
+    in_pos, ent_p, ent_t, ent_info, stp_p, ext_p, be_arm, trades = False, 0.0, "", "", 0.0, 0.0, False, []
     for i in range(3, len(day_df)):
         r = day_df.iloc[i]
         ts, p, op, hp, lp, v = r["date"][-5:], float(r["close"]), float(r["open"]), float(r["high"]), float(r["low"]), float(r["volume"])
@@ -212,11 +236,11 @@ def run_backtest_single(symbol: str, target_date_str: str, trade_side: str = "�
         in_win = ("09:15" <= ts <= "13:15") if mkt == "TW" else (3 <= i < len(day_df) - 3)
         is_eod = (i >= len(day_df) - 2) or (mkt == "TW" and ts >= "13:25")
         if not in_pos and in_win and len(trades) < max_trades_per_day:
-            if is_long and p > orb_h and p > vwap and p > p_close and (-1.5 <= gap <= 5.0) and p > op and v >= vm3 * vol_mult_req and int(r["LONG_SCORE"]) >= min_quant_score and adx >= min_adx:
-                in_pos, ent_p, ent_t, ent_sc, ext_p, be_arm = True, p, ts, int(r["LONG_SCORE"]), p, False
+            if is_long and p > orb_h and p > vwap and p > op and v >= vm3 * vol_mult_req and int(r["LONG_SCORE"]) >= min_quant_score and adx >= min_adx:
+                in_pos, ent_p, ent_t, ent_info, ext_p, be_arm = True, p, ts, f"{int(r['BUY_LVL'])}級 ({int(r['LONG_SCORE'])}分)", p, False
                 stp_p = round(max(vwap * 0.994, ent_p - atr * 1.8, ent_p * 0.985), 2)
-            elif not is_long and p < orb_l and p < vwap and p < p_close and (-5.0 <= gap <= 1.5) and p < op and v >= vm3 * vol_mult_req and int(r["SHORT_SCORE"]) >= min_quant_score and adx >= min_adx:
-                in_pos, ent_p, ent_t, ent_sc, ext_p, be_arm = True, p, ts, int(r["SHORT_SCORE"]), p, False
+            elif not is_long and p < orb_l and p < vwap and p < op and v >= vm3 * vol_mult_req and int(r["SHORT_SCORE"]) >= min_quant_score and adx >= min_adx:
+                in_pos, ent_p, ent_t, ent_info, ext_p, be_arm = True, p, ts, f"{int(r['SELL_LVL'])}級 ({int(r['SHORT_SCORE'])}分)", p, False
                 stp_p = round(min(vwap * 1.006, ent_p + atr * 1.8, ent_p * 1.015), 2)
         elif in_pos:
             ex_p, ex_r = None, ""
@@ -255,4 +279,4 @@ def run_backtest_single(symbol: str, target_date_str: str, trade_side: str = "�
                 trades.append({"in_t": ent_t, "in_p": round(ent_p, 2), "out_t": ts, "out_p": round(ex_p, 2), "reason": ex_r, "pnl": int(round(pnl)), "pct": round((pnl / cost) * 100, 2)})
                 in_pos = False
     tot_pnl = int(round(sum(t["pnl"] for t in trades)))
-    return {"代號": tk, "市場": m_lbl, "方向": side_tag, "1張所需資金": f"{int(round(d_open * 1000)):,} 元" if mkt == "TW" else f"{int(round(d_open * 32.5)):,} 元/股", "交易張數": f"{lots} 張" if mkt == "TW" else f"{lots} 股", "進場評分": f"{ent_sc} 分" if trades else "-", "交易次數": len(trades), "淨損益金額": tot_pnl, "淨報酬率(%)": round(sum(t["pct"] for t in trades), 2), "狀態與出場原因": trades[-1]["reason"] if trades else f"⚪ 未達門檻（評分<{min_quant_score}或ADX<{min_adx:.0f}）", "進出場明細": " ｜ ".join([f"{t['in_t']}@{t['in_p']}->{t['out_t']}@{t['out_p']}" for t in trades]) if trades else "-"}
+    return {"代號": tk, "市場": m_lbl, "方向": side_tag, "1張所需資金": f"{int(round(d_open * 1000)):,} 元" if mkt == "TW" else f"{int(round(d_open * 32.5)):,} 元/股", "交易張數": f"{lots} 張" if mkt == "TW" else f"{lots} 股", "進場強弱級數": ent_info if trades else "-", "交易次數": len(trades), "淨損益金額": tot_pnl, "淨報酬率(%)": round(sum(t["pct"] for t in trades), 2), "狀態與出場原因": trades[-1]["reason"] if trades else f"⚪ 未達門檻（評分<{min_quant_score}或ADX<{min_adx:.0f}）", "進出場明細": " ｜ ".join([f"{t['in_t']}@{t['in_p']}->{t['out_t']}@{t['out_p']}" for t in trades]) if trades else "-"}
