@@ -8,7 +8,7 @@ from plotly.subplots import make_subplots
 from datetime import datetime, timedelta, timezone, date
 import time
 
-st.set_page_config(page_title="全球台美股多週期當沖看盤與回測系統", layout="wide")
+st.set_page_config(page_title="全球台美股 V2.0 強化版當沖看盤與回測系統", layout="wide")
 
 st.markdown("""
 <style>
@@ -168,9 +168,11 @@ def fetch_tw_realtime_batch(symbols: list) -> pd.DataFrame:
                 vol_lots = int(float(v)) if v not in ("-", "", None) else 0
                 vwap = round((open_p + high_p + low_p + price * 2) / 5.0, 2)
                 chg_pct = ((price - prev_c) / prev_c) * 100 if prev_c > 0 else 0
+                open_gap_pct = ((open_p - prev_c) / prev_c) * 100 if prev_c > 0 else 0
                 rows.append({
                     "市場": "🇹🇼 台股", "代號": code, "名稱": name, "現價": price, "昨收": prev_c,
-                    "漲跌幅(%)": round(chg_pct, 2), "開盤": open_p, "最高": high_p, "最低": low_p,
+                    "漲跌幅(%)": round(chg_pct, 2), "開盤跳空(%)": round(open_gap_pct, 2),
+                    "開盤": open_p, "最高": high_p, "最低": low_p,
                     "成交量(張/股)": vol_lots, "即時VWAP": vwap, "時間": item.get("t", "")
                 })
         except Exception:
@@ -203,10 +205,12 @@ def fetch_us_realtime_batch(symbols: list) -> pd.DataFrame:
             tp = (today_df["high"] + today_df["low"] + today_df["close"]) / 3.0
             vwap = round(float((tp * today_df["volume"]).sum() / max(today_df["volume"].sum(), 1)), 2)
             chg_pct = ((price - prev_c) / prev_c) * 100 if prev_c > 0 else 0
+            open_gap_pct = ((open_p - prev_c) / prev_c) * 100 if prev_c > 0 else 0
 
             rows.append({
                 "市場": "🇺🇸 美股", "代號": sym, "名稱": sym, "現價": round(price, 2), "昨收": round(prev_c, 2),
-                "漲跌幅(%)": round(chg_pct, 2), "開盤": round(open_p, 2), "最高": round(high_p, 2), "最低": round(low_p, 2),
+                "漲跌幅(%)": round(chg_pct, 2), "開盤跳空(%)": round(open_gap_pct, 2),
+                "開盤": round(open_p, 2), "最高": round(high_p, 2), "最低": round(low_p, 2),
                 "成交量(張/股)": vol, "即時VWAP": vwap, "時間": today_df["date"].iloc[-1][-5:]
             })
         except Exception:
@@ -214,9 +218,9 @@ def fetch_us_realtime_batch(symbols: list) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 # ==========================================
-# 3. 技術指標與指定日期當沖回測引擎
+# 3. 技術指標與 V2.0 勝率強化版回測引擎
 # ==========================================
-def compute_indicators(df: pd.DataFrame, market: str, vol_mult: float = 1.3) -> pd.DataFrame:
+def compute_indicators(df: pd.DataFrame, market: str, vol_mult: float = 1.5) -> pd.DataFrame:
     df = df.copy()
     df["vol_display"] = df["volume"] / 1000.0 if market == "TW" else df["volume"]
     df["MA5"] = df["close"].rolling(5).mean()
@@ -235,11 +239,16 @@ def compute_indicators(df: pd.DataFrame, market: str, vol_mult: float = 1.3) -> 
 
     tp = (df["high"] + df["low"] + df["close"]) / 3.0
     df["VWAP"] = (tp * df["vol_display"]).rolling(20, min_periods=1).sum() / df["vol_display"].rolling(20, min_periods=1).sum().replace(0, np.nan)
-    df["vwap_cross_up"] = (df["close"] > df["VWAP"]) & (df["close"].shift(1) <= df["VWAP"].shift(1))
+    df["vwap_cross_up"] = (df["close"] > df["VWAP"]) & (df["close"].shift(1) <= df["VWAP"].shift(1)) & (df["vol_display"] > df["VOL_MA5"] * 1.2)
 
     range_high = df["high"].rolling(8).max().shift(1)
     range_low = df["low"].rolling(8).min().shift(1)
-    df["orb_breakout"] = (((range_high - range_low) / range_low) < 0.08) & (df["close"] > range_high) & (df["vol_display"] > df["VOL_MA5"] * vol_mult)
+    df["orb_breakout"] = (
+        (((range_high - range_low) / range_low) < 0.08) &
+        (df["close"] > range_high) &
+        (df["close"] > df["open"]) &
+        (df["vol_display"] > df["VOL_MA5"] * vol_mult)
+    )
 
     delta = df["close"].diff()
     gain = delta.clip(lower=0).rolling(14).mean()
@@ -273,70 +282,114 @@ def detect_zones(plot_df: pd.DataFrame, rr_ratio: float = 2.0):
         "pred_entry": pred_entry, "pred_stop": pred_stop, "pred_target": pred_target
     }
 
-def backtest_single_day_orb_vwap(symbol: str, target_date_str: str, fee_discount: float = 0.28) -> dict:
-    """回測指定日期 (如 2026-12-24) 單日 ORB(前15分) + 即時累積 VWAP 當沖策略損益"""
+def backtest_v2_enhanced(
+    symbol: str,
+    target_date_str: str,
+    fee_discount: float = 0.28,
+    vol_mult_req: float = 1.5,
+    cutoff_time: str = "10:45",
+    breakeven_trigger_pct: float = 0.8,
+    take_profit_pct: float = 1.8
+) -> dict:
+    """
+    V2.0 勝率強化版單日當沖回測：
+    1. 爆量實體紅K突破確認 (Volume > 前3根均量 * vol_mult_req 且 Close > Open)
+    2. 黃金時段限制 (僅在 09:15 ~ cutoff_time 開新倉，避開午盤無量緩跌)
+    3. 跳空防追高濾網 (開盤漲幅 < 4.5%，避免隔日沖倒貨盤)
+    4. 保本移動停利 (獲利達 +0.8% 即將停損上移至成本保本線，絕不抱到倒賠)
+    """
     target_dt = datetime.strptime(target_date_str, "%Y-%m-%d")
-    start_str = (target_dt - timedelta(days=2)).strftime("%Y-%m-%d")
+    start_str = (target_dt - timedelta(days=4)).strftime("%Y-%m-%d")
     end_str = (target_dt + timedelta(days=2)).strftime("%Y-%m-%d")
 
     df_all, market, std_ticker = fetch_universal_history_range(symbol, tf_code="5m", start_dt=start_str, end_dt=end_str)
     if df_all.empty:
         return {"symbol": symbol, "status": "無數據"}
 
+    prev_days_df = df_all[df_all["date"] < target_date_str]
+    prev_close = float(prev_days_df["close"].iloc[-1]) if not prev_days_df.empty else None
+
     day_df = df_all[df_all["date"].str.startswith(target_date_str)].reset_index(drop=True)
     if len(day_df) < 6:
         return {"symbol": std_ticker, "status": "當日休市或無分鐘資料"}
 
-    # 計算當日盤中累積 VWAP
+    # 計算當日累積 VWAP 與前 3 根均量
     tp = (day_df["high"] + day_df["low"] + day_df["close"]) / 3.0
     cum_vol = day_df["volume"].cumsum().replace(0, np.nan)
     day_df["intraday_vwap"] = ((tp * day_df["volume"]).cumsum() / cum_vol).ffill()
+    day_df["vol_ma3"] = day_df["volume"].rolling(3).mean().shift(1)
 
-    # 前 3 根 5分K (09:00 ~ 09:15) 鎖定 ORB 開盤區間
     orb_bars = day_df.iloc[:3]
     orb_high = float(orb_bars["high"].max())
     orb_low = float(orb_bars["low"].min())
     day_open = float(day_df.iloc[0]["open"])
+    if prev_close is None:
+        prev_close = day_open
 
-    # 交易成本 (台股當沖證交稅 0.15% + 買賣手續費)
+    open_gap_pct = ((day_open - prev_close) / prev_close) * 100
     cost_rate = (0.0015 + 0.001425 * 2 * fee_discount) if market == "TW" else 0.0002
 
     in_pos = False
     entry_price = 0.0
     entry_time = ""
     stop_price = 0.0
-    target_price = 0.0
+    peak_price = 0.0
+    breakeven_armed = False
     trades = []
 
     for i in range(3, len(day_df)):
         row = day_df.iloc[i]
         t_str = row["date"][-5:]
         price = float(row["close"])
+        open_p = float(row["open"])
         high_p = float(row["high"])
         low_p = float(row["low"])
+        vol = float(row["volume"])
+        vol_ma3 = float(row["vol_ma3"]) if pd.notna(row["vol_ma3"]) else vol
         vwap = float(row["intraday_vwap"])
 
-        # 13:20 後不開新倉
-        if not in_pos and t_str < "13:15":
-            if price > orb_high and price > vwap and price > day_open:
+        # 進場條件（V2.0 嚴格四重濾網）
+        if not in_pos and ("09:15" <= t_str <= cutoff_time):
+            cond_orb = price > orb_high
+            cond_vwap = price > vwap
+            cond_trend = price > prev_close and open_gap_pct < 4.5
+            cond_vol_candle = (price > open_p) and (vol >= vol_ma3 * vol_mult_req)
+
+            if cond_orb and cond_vwap and cond_trend and cond_vol_candle:
                 in_pos = True
                 entry_price = price
                 entry_time = t_str
-                stop_price = round(min(vwap * 0.992, orb_low), 2)
-                risk = max(entry_price - stop_price, entry_price * 0.008)
-                target_price = round(entry_price + risk * 1.5, 2)
+                peak_price = price
+                breakeven_armed = False
+                # 初始硬停損設在 VWAP 下方 0.6% 或進場價 -1.0%（取較高者，嚴控單筆最大虧損在 1% 內）
+                stop_price = round(max(vwap * 0.994, entry_price * 0.990), 2)
+
         elif in_pos:
+            peak_price = max(peak_price, high_p)
+            max_gain_pct = ((peak_price - entry_price) / entry_price) * 100
+
+            # 啟動保本機制：盤中獲利只要曾超過 breakeven_trigger_pct (+0.8%)，停損立刻拉高至成本保本線 (+0.25%)
+            if not breakeven_armed and max_gain_pct >= breakeven_trigger_pct:
+                breakeven_armed = True
+                stop_price = max(stop_price, round(entry_price * (1 + cost_rate + 0.001), 2))
+
+            # 移動鎖利：若高點獲利超過 +1.2%，停利線跟隨最高點回落 0.5%
+            if max_gain_pct >= 1.2:
+                stop_price = max(stop_price, round(peak_price * 0.995, 2))
+
+            target_price = round(entry_price * (1 + take_profit_pct / 100.0), 2)
             exit_price = None
             exit_reason = ""
+
             if high_p >= target_price:
                 exit_price = target_price
-                exit_reason = "🎯 觸及停利"
-            elif low_p <= stop_price or price < vwap * 0.992:
-                exit_price = min(price, stop_price)
-                exit_reason = "🛑 觸發停損"
+                exit_reason = f"🎯 達標停利 (+{take_profit_pct}%)"
+            elif low_p <= stop_price:
+                exit_price = stop_price
+                exit_reason = "🛡️ 保本/移動鎖利出場" if breakeven_armed else "🛑 嚴控停損出場"
             elif i == len(day_df) - 1 or t_str >= "13:25":
                 exit_price = price
-                exit_reason = "⏰ 尾盤強制平倉"
+                exit_reason = "⏰ 尾盤平倉"
 
             if exit_price is not None:
                 gross_ret = (exit_price - entry_price) / entry_price
@@ -352,22 +405,23 @@ def backtest_single_day_orb_vwap(symbol: str, target_date_str: str, fee_discount
     return {
         "代號": std_ticker,
         "市場": "🇹🇼 台股" if market == "TW" else "🇺🇸 美股",
+        "開盤跳空(%)": round(open_gap_pct, 2),
         "ORB高點": round(orb_high, 2),
         "交易次數": len(trades),
         "淨報酬率(%)": total_net_pct,
-        "明細": trades[-1]["出場原因"] if trades else "未觸發突破訊號",
-        "進出場紀錄": f"{trades[0]['進場時間']}@{trades[0]['進場價']} -> {trades[0]['出場時間']}@{trades[0]['出場價']}" if trades else "-"
+        "狀態與出場原因": trades[-1]["出場原因"] if trades else "⚪ 濾網過濾（避開無量/假突破）",
+        "進出場明細": f"{trades[0]['進場時間']}@{trades[0]['進場價']} -> {trades[0]['出場時間']}@{trades[0]['出場價']}" if trades else "-"
     }
 
 # ==========================================
 # 4. 側邊欄導航選單
 # ==========================================
-st.sidebar.title("🌐 量化看盤導航")
+st.sidebar.title("🌐 量化看盤導航 (V2.0)")
 
 app_mode = st.sidebar.radio(
     "選擇功能頁面",
     [
-        "📊 指定日期當沖策略回測（如 12/24）",
+        "📊 V2.0 指定日期當沖回測（含優化濾網）",
         "📈 多週期 K 線看盤（自選時間段）",
         "⚡ 全市場當沖即時突破雷達"
     ],
@@ -382,7 +436,7 @@ with st.sidebar.expander("📐 圖表色系與指標顯示", expanded=True):
     show_predictions = st.checkbox("顯示進/出場預測點位線", value=True)
     show_vwap = st.checkbox("顯示 VWAP 成本線與買點", value=True)
     show_orb = st.checkbox("顯示 ORB 區間突破標記", value=True)
-    vol_mult = st.slider("突破成交量倍數", min_value=1.0, max_value=3.0, value=1.3, step=0.1)
+    vol_mult = st.slider("突破成交量倍數", min_value=1.0, max_value=3.0, value=1.5, step=0.1)
     rr_ratio = st.slider("停利風險報酬比 (1:N)", min_value=1.5, max_value=4.0, value=2.0, step=0.5)
 
 with st.sidebar.expander("⚡ 全市場雷達與手機推播", expanded=False):
@@ -405,7 +459,7 @@ with st.sidebar.expander("⚡ 全市場雷達與手機推播", expanded=False):
     tg_bot_token = st.text_input("Telegram Bot Token", type="password")
     tg_chat_id = st.text_input("Telegram Chat ID")
     if st.button("🔔 發送測試推播"):
-        ok = send_push_notification("✅ 【全市場當沖雷達】測試通知成功！", discord_webhook, tg_bot_token, tg_chat_id)
+        ok = send_push_notification("✅ 【V2.0 全市場當沖雷達】測試通知成功！", discord_webhook, tg_bot_token, tg_chat_id)
         st.success("測試通知已發送！") if ok else st.warning("請先填寫 Discord 或 Telegram 設定。")
 
 if "orb_ranges" not in st.session_state:
@@ -414,13 +468,13 @@ if "sent_alerts" not in st.session_state:
     st.session_state.sent_alerts = set()
 
 # ==========================================
-# 模式 0：指定日期當沖策略回測（預設 2026-12-24）
+# 模式 0：V2.0 指定日期當沖策略回測
 # ==========================================
-if app_mode == "📊 指定日期當沖策略回測（如 12/24）":
-    st.subheader("📊 指定交易日 ORB ＋ 即時 VWAP 當沖策略真實回測")
-    st.caption("使用當日真實 5 分 K 線還原 09:00~09:15 開盤區間與累積 VWAP 成本，計入台股當沖證交稅 (0.15%) 與手續費。")
+if app_mode == "📊 V2.0 指定日期當沖回測（含優化濾網）":
+    st.subheader("📊 V2.0 勝率強化版當沖策略回測（爆量確認 ＋ 早盤黃金時段 ＋ 保本移動停利）")
+    st.caption("針對震盪與假突破盤優化：要求突破時成交量 > 前3根均量 1.5 倍、僅在早盤黃金時段進場、且獲利達 +0.8% 立即啟動成本保本保護。")
 
-    b_col1, b_col2, b_col3 = st.columns([1.2, 2.2, 1])
+    b_col1, b_col2, b_col3 = st.columns([1.1, 2.3, 1])
     with b_col1:
         bt_date = st.date_input("選擇回測日期", value=date(2026, 12, 24))
     with b_col2:
@@ -431,14 +485,32 @@ if app_mode == "📊 指定日期當沖策略回測（如 12/24）":
     with b_col3:
         fee_disc = st.number_input("券商手續費折數", min_value=0.1, max_value=1.0, value=0.28, step=0.05)
 
-    if st.button("🚀 開始執行單日真實 5 分 K 回測", type="primary"):
+    # 新增 V2.0 參數微調滑桿列，方便自由實驗最佳組合
+    p_col1, p_col2, p_col3, p_col4 = st.columns(4)
+    with p_col1:
+        v2_vol_mult = st.slider("突破爆量倍數門檻", min_value=1.0, max_value=3.0, value=1.5, step=0.1)
+    with p_col2:
+        v2_cutoff = st.selectbox("最晚進場時間（避開午盤）", ["10:15", "10:30", "10:45", "11:30", "13:00"], index=2)
+    with p_col3:
+        v2_be_pct = st.slider("啟動保本門檻 (%)", min_value=0.4, max_value=1.5, value=0.8, step=0.1)
+    with p_col4:
+        v2_tp_pct = st.slider("固定停利目標 (%)", min_value=1.0, max_value=4.0, value=1.8, step=0.2)
+
+    if st.button("🚀 執行 V2.0 強化版單日真實回測", type="primary"):
         syms = [s.strip() for s in bt_symbols_str.split(",") if s.strip()]
         target_str = bt_date.strftime("%Y-%m-%d")
         bt_results = []
         bar = st.progress(0)
 
         for idx, sym in enumerate(syms):
-            res = backtest_single_day_orb_vwap(sym, target_str, fee_discount=fee_disc)
+            res = backtest_v2_enhanced(
+                sym, target_str,
+                fee_discount=fee_disc,
+                vol_mult_req=v2_vol_mult,
+                cutoff_time=v2_cutoff,
+                breakeven_trigger_pct=v2_be_pct,
+                take_profit_pct=v2_tp_pct
+            )
             if "淨報酬率(%)" in res:
                 bt_results.append(res)
             bar.progress((idx + 1) / len(syms))
@@ -455,13 +527,13 @@ if app_mode == "📊 指定日期當沖策略回測（如 12/24）":
 
             k1, k2, k3, k4 = st.columns(4)
             k1.metric("回測日期", target_str)
-            k2.metric("觸發進場檔數", f"{total_trades} / {len(res_df)} 檔")
-            k3.metric("當日策略勝率", f"{win_rate:.1f}% ({win_count}勝 {total_trades-win_count}敗)")
+            k2.metric("通過濾網進場檔數", f"{total_trades} / {len(res_df)} 檔")
+            k3.metric("V2.0 策略勝率", f"{win_rate:.1f}% ({win_count}勝 {total_trades-win_count}敗)")
             k4.metric("單日平均淨報酬 / 總和", f"{avg_ret:+.2f}% / {sum_ret:+.2f}%")
 
             st.dataframe(res_df, use_container_width=True, hide_index=True)
         else:
-            st.warning(f"查無 {target_str} 的分鐘級交易資料（請確認該日是否為開盤交易日，或代號是否正確）。")
+            st.warning(f"查無 {target_str} 的分鐘級交易資料，請確認該日是否為開盤交易日。")
 
 # ==========================================
 # 模式 1：多週期 K 線看盤
@@ -510,11 +582,6 @@ elif app_mode == "📈 多週期 K 線看盤（自選時間段）":
             end_d = st.date_input("結束日期", value=today_d, min_value=start_d, max_value=today_d)
         start_str = start_d.strftime("%Y-%m-%d")
         end_str = (end_d + timedelta(days=1)).strftime("%Y-%m-%d")
-        with d_col3:
-            if tf_code in ["1m", "3m"] and (today_d - start_d).days > 7:
-                st.warning("⚠️ 1分/3分K 最多回溯近 7 天，請縮短範圍或改選 5分/15分K。")
-            elif tf_code in ["5m", "15m", "30m"] and (today_d - start_d).days > 60:
-                st.warning("⚠️ 5分~30分K 最多回溯近 60 天，超過請改選 60分K 或 日K。")
     else:
         if tf_code == "1d" and range_mode in ["1d", "2d", "5d"]:
             period_param = "3mo"
@@ -608,12 +675,12 @@ elif app_mode == "📈 多週期 K 線看盤（自選時間段）":
     st.plotly_chart(fig, use_container_width=True)
 
 # ==========================================
-# 模式 2：全市場當沖即時突破雷達
+# 模式 2：全市場當沖即時突破雷達（同步套用 V2.0 濾網）
 # ==========================================
 else:
     now_tw = datetime.now(TW_TZ)
-    st.subheader("⚡ 全市場台美股當沖即時突破雷達（ORB ＋ VWAP）")
-    st.caption(f"台灣時間：{now_tw.strftime('%Y-%m-%d %H:%M:%S')} ｜ 台股交易 09:00~13:30 ｜ 美股交易 21:30~04:00")
+    st.subheader("⚡ V2.0 全市場台美股當沖即時突破雷達（含防追高與保本機制）")
+    st.caption(f"台灣時間：{now_tw.strftime('%Y-%m-%d %H:%M:%S')} ｜ 黃金進場窗口：09:15~10:45 ｜ 過濾開盤跳空 > 4.5% 隔日沖標的")
 
     if scan_scope == "🔥 雙榜合一：台股即時成交量25強＋漲幅25強":
         hot_tw = fetch_tw_realtime_ranking("both", 45)
@@ -651,6 +718,7 @@ else:
             open_p = row["開盤"]
             vwap = row["即時VWAP"]
             chg = row["漲跌幅(%)"]
+            gap_pct = row.get("開盤跳空(%)", 0)
 
             if code not in st.session_state.orb_ranges:
                 st.session_state.orb_ranges[code] = {"high": high_p, "low": low_p}
@@ -658,36 +726,44 @@ else:
             orb_l = st.session_state.orb_ranges[code]["low"]
 
             sigs = []
-            if price > orb_h and price > open_p:
-                sigs.append("🔥ORB開盤區間突破")
-            if price > vwap and chg >= breakout_pct_thresh:
-                sigs.append("🟠帶量站上即時VWAP")
+            # V2.0 濾網：開盤跳空小於 4.5% 避免開高倒貨，且必須站穩即時 VWAP 之上
+            if gap_pct < 4.5 and price > vwap:
+                if price > orb_h and price > open_p:
+                    sigs.append("🔥V2.0 ORB強勢突破")
+                if chg >= breakout_pct_thresh:
+                    sigs.append("🟠V2.0 站穩VWAP動能")
 
-            sig_str = " / ".join(sigs) if sigs else "⏳ 觀察中"
+            sig_str = " / ".join(sigs) if sigs else ("⚠️ 開高過熱略過" if gap_pct >= 4.5 else "⏳ 觀察中")
             status_col.append(sig_str)
 
             if sigs:
-                day_stop = round(min(vwap * 0.992, orb_l), 2)
-                day_target = round(price + (price - day_stop) * 1.5, 2)
+                day_stop = round(max(vwap * 0.994, price * 0.990), 2)
+                day_target = round(price * 1.018, 2)
+                be_trigger = round(price * 1.008, 2)
                 triggered.append({
                     "市場": row["市場"], "代號": code, "名稱": row["名稱"],
                     "現價": price, "漲跌幅(%)": chg, "突破訊號": sig_str,
-                    "即時VWAP": vwap, "當沖停利": day_target, "當沖停損": day_stop
+                    "即時VWAP": vwap, "保本啟動價": be_trigger, "目標停利": day_target, "嚴控停損": day_stop
                 })
                 alert_key = f"{now_tw.strftime('%Y-%m-%d')}_{code}_{sig_str}"
                 if alert_key not in st.session_state.sent_alerts:
-                    msg = f"🚨 **【全市場突破】{row['市場']} {code} {row['名稱']}**\n現價：`{price}` ({chg:+.2f}%)｜{sig_str}\n即時VWAP：`{vwap}`｜停利：`{day_target}`｜停損：`{day_stop}`"
+                    msg = (
+                        f"🚨 **【V2.0 強化突破】{row['市場']} {code} {row['名稱']}**\n"
+                        f"• 現價：`{price}` ({chg:+.2f}%)｜{sig_str}\n"
+                        f"• 即時VWAP：`{vwap}`｜保本啟動：`{be_trigger}`\n"
+                        f"• 目標停利：`{day_target}` (+1.8%)｜嚴控停損：`{day_stop}` (-1.0%)"
+                    )
                     if send_push_notification(msg, discord_webhook, tg_bot_token, tg_chat_id):
                         st.session_state.sent_alerts.add(alert_key)
 
-        rt_df["突破狀態"] = status_col
+        rt_df["V2.0訊號狀態"] = status_col
         if triggered:
-            st.subheader(f"🚨 全市場即時觸發突破警示（{len(triggered)} 檔）")
+            st.subheader(f"🚨 V2.0 濾網篩選通過標的（{len(triggered)} 檔）")
             for t in triggered:
                 st.markdown(f"""
                 <div class="alert-box">
                     <b>{t['市場']}【{t['代號']} {t['名稱']}】</b> 現價 <b>{t['現價']}</b> ({t['漲跌幅(%)']:+.2f}%) — <b>{t['突破訊號']}</b><br>
-                    <small>即時 VWAP：{t['即時VWAP']} ｜ 🎯 當沖停利：{t['當沖停利']} ｜ 🛑 當沖停損：{t['當沖停損']}</small>
+                    <small>即時 VWAP：{t['即時VWAP']} ｜ 🛡️ 保本啟動價：{t['保本啟動價']} ｜ 🎯 目標停利：{t['目標停利']} ｜ 🛑 嚴控停損：{t['嚴控停損']}</small>
                 </div>
                 """, unsafe_allow_html=True)
 
