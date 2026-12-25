@@ -8,15 +8,14 @@ TW_TZ = timezone(timedelta(hours=8))
 TWSE_MIS_URL = "https://twse.com.tw"
 STATE_FILE = "alert_state.json"
 
-BREAKOUT_PCT = 2.5     # 突破漲幅門檻 (%)
-MIN_VOL_LOTS = 1500    # 最小成交張數
+BREAKOUT_PCT = 2.5
+MIN_VOL_LOTS = 1500
 
 DISCORD_WEBHOOK = os.environ.get("DISCORD_WEBHOOK", "").strip()
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
 
 def get_realtime_tw_hot_list() -> list:
-    """同步抓取盤中即時「成交量前 25 強」＋「漲幅前 25 強」（含上市 TAI 與上櫃 TWO）"""
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     urls = [
         "https://yahoo.com",
@@ -84,7 +83,6 @@ def main():
     print(f"[{now.strftime('%H:%M:%S')}] 雙榜即時掃描共 {len(watchlist)} 檔（爆量＋急漲）：{watchlist}")
 
     seen_codes = set()
-    # 分批向證交所查詢即時報價（每次最多 25 檔避免網址過長）
     for i in range(0, len(watchlist), 25):
         batch = watchlist[i:i+25]
         ex_ch = "|".join([f"tse_{s}.tw|otc_{s}.tw" for s in batch])
@@ -133,7 +131,7 @@ def main():
                     day_stop = round(min(vwap * 0.992, orb_l), 2)
                     day_target = round(price + (price - day_stop) * 1.5, 2)
                     msg = (
-                        f"🚨 **【全市場雙榜突破】{code} {name}**\n"
+                        f"🚨 **【全市場當沖突破】{code} {name}**\n"
                         f"• 訊號：{sig_str}\n"
                         f"• 現價：`{price}` 元 ({chg:+.2f}%)\n"
                         f"• 即時 VWAP：`{vwap}` ｜ ORB 高點：`{orb_h}`\n"
