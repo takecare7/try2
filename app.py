@@ -1,37 +1,38 @@
 import streamlit as st, pandas as pd, plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from datetime import datetime, timedelta, date
-from quant_engine import TW_TZ, get_now_tw_str, fetch_twse_top25_raw, fetch_swing_institutional_chips, fetch_financial_news, analyze_news_sentiment, fetch_history_raw, compute_indicators, detect_zones, scan_realtime_swing_signals, run_backtest_single
+from quant_engine import TW_TZ, get_now_tw_str, fetch_twse_top25_raw, fetch_swing_institutional_chips, fetch_history_raw, compute_indicators, detect_zones, scan_realtime_swing_signals, run_backtest_single
 
-st.set_page_config(page_title="全球台美股 V11.2 量化系統", layout="wide")
+st.set_page_config(page_title="全球台美股 V12.0 量化系統", layout="wide")
 st.markdown("<style>.stApp{background-color:#0b0e14;color:#e0e3eb;}div[data-testid='stMetricValue']{font-size:1.2rem;color:#26a69a;}.block-container{padding-top:1.1rem;}.score-banner{background:linear-gradient(90deg,#161b26,#1e2536);border:1px solid #2e374d;border-radius:8px;padding:10px 16px;margin-bottom:10px;}</style>", unsafe_allow_html=True)
 
 @st.cache_data(ttl=15)
 def c_top25(m): return fetch_twse_top25_raw(m)
 @st.cache_data(ttl=30)
 def c_chips(): return fetch_swing_institutional_chips()
-@st.cache_data(ttl=60)
-def c_news(): return fetch_financial_news()
 @st.cache_data(ttl=15)
 def c_hist(s, tf, sd, ed, p): return fetch_history_raw(s, tf, sd, ed, p)
 
 LVL = {1: "1級(觀察)", 2: "2級(轉強弱)", 3: "3級(共振建議)", 4: "4級(強勢建議)", 5: "5級(最強烈建議🔥)"}
 t1, t2 = st.columns([3.2, 1.0])
-t1.caption(f"🕒 台灣時間：`{get_now_tw_str()}` ｜ V11.2（已修復籌碼編碼、自動財經新聞與回測欄寬）")
+t1.caption(f"🕒 台灣時間：`{get_now_tw_str()}` ｜ V12.0（Multi Kernel 核迴歸 ＋ MACD 金叉死叉箭頭 ＋ 策略C雙模式回測）")
 if t2.button("🔄 強制刷新數據", use_container_width=True): st.cache_data.clear(); st.rerun()
 
-st.sidebar.title("🌐 V11.2 控制中心")
-mode = st.sidebar.radio("功能頁面", ["📈 多週期 K 線看盤（1~5級）", "📰 國際財經新聞與股市影響(%)", "📊 V11.2 策略C雙模式回測", "📡 波段主力籌碼與雷達", "🔥 熱門 25 強掃描器"])
+st.sidebar.title("🌐 V12.0 控制中心")
+mode = st.sidebar.radio("功能頁面", ["📈 多週期 K 線看盤（1~5級）", "📊 V12.0 策略C雙模式回測", "📡 波段主力籌碼與雷達", "🔥 熱門 25 強掃描器"])
 tdir = st.sidebar.radio("🧭 操作方向", ["📈 做多 (Long)", "📉 賣空 (Short)"])
 
-with st.sidebar.expander("⭐ 1~5級強弱與圖表開關", True):
+with st.sidebar.expander("⭐ 1~5級強弱與箭頭開關", True):
     cstyle = st.radio("K線配色", ["台股（紅漲綠跌）", "美股（綠漲紅跌）"])
     s_star = st.checkbox("⭐ 顯示 1~5 級強弱標記", True)
     min_lv = st.slider("最低顯示等級 (1=顯示1~5級)", 1, 5, 1, 1)
+    s_macd_x = st.checkbox("🏹 顯示 MACD 金叉/死叉箭頭", True)
     s_zone = st.checkbox("顯示壓力/支撐色帶", True)
     s_pred = st.checkbox("顯示進/出場預測線", True)
 
 with st.sidebar.expander("📊 TradingView 指標選單", True):
+    s_kr = st.checkbox("Multi Kernel 核迴歸主線", True)
+    s_kr_band = st.checkbox("Kernel 標準差通道", False)
     s_ema = st.checkbox("EMA 20 / 50 / 200", True)
     s_st = st.checkbox("Supertrend (10, 3)", True)
     s_poc = st.checkbox("VPVR 籌碼密集區 (POC)", True)
@@ -39,7 +40,10 @@ with st.sidebar.expander("📊 TradingView 指標選單", True):
     s_ma = st.checkbox("傳統 MA 5 / 10 / 20", False)
     s_bb = st.checkbox("布林通道 (20, 2)", False)
 
-with st.sidebar.expander("🎛️ 參數與部位", False):
+with st.sidebar.expander("🎛️ 核函數與進階參數", False):
+    k_type = st.selectbox("Kernel 核函數", ["Laplace", "Gaussian", "Epanechnikov", "Logistic", "Cauchy"])
+    k_bw = st.slider("Kernel 頻寬", 5, 30, 14, 1)
+    k_dev = st.slider("Kernel 標準差倍數", 1.0, 4.0, 2.0, 0.25)
     st_p, st_m = st.number_input("ST週期", 5, 30, 10), st.slider("ST乘數", 1.5, 5.0, 3.0, 0.5)
     vm, rs, rb, bbs, rr = st.slider("爆量倍數", 1.0, 3.0, 1.3, 0.1), st.slider("RSI超買", 70, 90, 80, 5), st.slider("RSI超賣", 10, 35, 25, 5), st.slider("布林倍數", 1.5, 3.0, 2.0, 0.5), st.slider("風險報酬比", 1.5, 4.0, 2.5, 0.5)
     dlots, uusd = st.number_input("台股模擬張數", 1, 50, 1), st.number_input("美股金額(USD)", 1000, 100000, 10000, 1000)
@@ -66,13 +70,13 @@ if mode == "📈 多週期 K 線看盤（1~5級）":
 
     raw, mkt, tk = c_hist(sym, tf, ss, es, pp)
     if len(raw) < 2: st.error(f"查無 `{sym}` 資料。"); st.stop()
-    df = compute_indicators(raw, mkt, tf, vm, rs, rb, bbs, min_lv, int(st_p), float(st_m))
+    df = compute_indicators(raw, mkt, tf, vm, rs, rb, bbs, min_lv, int(st_p), float(st_m), k_type, k_bw, k_dev)
     pdf = df.tail(bars).reset_index(drop=True)
     lv = detect_zones(pdf, tdir, rr)
     lat, prv = pdf.iloc[-1], pdf.iloc[-2]
     sc, clv = int(lat["LONG_SCORE" if isl else "SHORT_SCORE"]), int(lat["BUY_LVL" if isl else "SELL_LVL"])
     scol = "#ffd740" if (clv >= 4 and isl) else ("#ff9800" if clv >= 3 else "#90caf9")
-    st.markdown(f"<div class='score-banner'><b>🤖 {'買進' if isl else '賣空'}強弱：<span style='color:{scol};font-size:1.3rem;'>{LVL[clv]}</span>（{sc}/100分）</b> ｜ 時間：{lat['date']}<br><small style='color:#9aa5b1;'>ST：{'多頭' if lat['ST_DIR']==1 else '空頭'} ｜ POC：{lv['poc']} ｜ VWAP：{'站上' if lat['close']>lat['VWAP'] else '跌破'} ｜ ADX：{lat['ADX']:.1f} ｜ RSI：{lat['RSI']:.1f}</small></div>", unsafe_allow_html=True)
+    st.markdown(f"<div class='score-banner'><b>🤖 {'買進' if isl else '賣空'}強弱：<span style='color:{scol};font-size:1.3rem;'>{LVL[clv]}</span>（{sc}/100分）</b> ｜ 時間：{lat['date']}<br><small style='color:#9aa5b1;'>Kernel({k_type})：{'向上' if lat['KR_SLOPE']>=0 else '向下'} ｜ ST：{'多頭' if lat['ST_DIR']==1 else '空頭'} ｜ POC：{lv['poc']} ｜ ADX：{lat['ADX']:.1f} ｜ RSI：{lat['RSI']:.1f}</small></div>", unsafe_allow_html=True)
 
     m = st.columns(6)
     m[0].metric(f"最新價({tk})", f"{lat['close']:.2f}", f"{lat['close']-prv['close']:+.2f}")
@@ -83,24 +87,34 @@ if mode == "📈 多週期 K 線看盤（1~5級）":
     m[5].metric("🛡️停損價", f"{lv['pred_stop']}")
 
     uc, dc = ("#ef5350", "#26a69a") if "台股" in cstyle else ("#26a69a", "#ef5350")
-    fig = make_subplots(rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.025, row_heights=[0.54, 0.14, 0.16, 0.16], subplot_titles=(f"{tk} 【{tfl}】 ({min_lv}~5級)", "成交量", "MACD", "RSI"))
+    fig = make_subplots(rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.025, row_heights=[0.54, 0.14, 0.16, 0.16], subplot_titles=(f"{tk} 【{tfl}】 ({min_lv}~5級 ＋ Kernel ＋ MACD箭頭)", "成交量", "MACD", "RSI"))
     fig.add_trace(go.Candlestick(x=pdf["date"], open=pdf["open"], high=pdf["high"], low=pdf["low"], close=pdf["close"], increasing_line_color=uc, decreasing_line_color=dc, name="K線"), row=1, col=1)
+    if s_kr:
+        fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["KR_BULL"], line=dict(color="#54c294", width=2.5), name="Kernel多"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["KR_BEAR"], line=dict(color="#eb3939", width=2.5), name="Kernel空"), row=1, col=1)
+    if s_kr_band:
+        fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["KR_UP"], line=dict(color="rgba(84,194,148,0.5)", width=1, dash="dash"), name="KR上軌"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["KR_DN"], line=dict(color="rgba(235,57,57,0.5)", width=1, dash="dash"), name="KR下軌"), row=1, col=1)
     if s_ema:
-        for e, cc in [("EMA20", "#ffd54f"), ("EMA50", "#29b6f6"), ("EMA200", "#e040fb")]: fig.add_trace(go.Scatter(x=pdf["date"], y=pdf[e], line=dict(color=cc, width=1.3), name=e), row=1, col=1)
+        for e, cc in [("EMA20", "#ffd54f"), ("EMA50", "#29b6f6"), ("EMA200", "#e040fb")]: fig.add_trace(go.Scatter(x=pdf["date"], y=pdf[e], line=dict(color=cc, width=1.2), name=e), row=1, col=1)
     if s_st:
-        fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["ST_UP"], line=dict(color="#00e676", width=1.8), name="ST多"), row=1, col=1)
-        fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["ST_DN"], line=dict(color="#ff5252", width=1.8), name="ST空"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["ST_UP"], line=dict(color="#00e676", width=1.5), name="ST多"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["ST_DN"], line=dict(color="#ff5252", width=1.5), name="ST空"), row=1, col=1)
     if s_poc: fig.add_hline(y=lv["poc"], line_dash="dashdot", line_color="#4dd0e1", annotation_text=f"POC {lv['poc']}", row=1, col=1)
-    if s_vwap: fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["VWAP"], line=dict(color="#ff9800", width=2), name="VWAP"), row=1, col=1)
+    if s_vwap: fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["VWAP"], line=dict(color="#ff9800", width=1.8), name="VWAP"), row=1, col=1)
     if s_ma:
         for ma, cc in [("MA5", "#fff59d"), ("MA10", "#81d4fa"), ("MA20", "#4fc3f7")]: fig.add_trace(go.Scatter(x=pdf["date"], y=pdf[ma], line=dict(color=cc, width=1, dash="dot"), name=ma), row=1, col=1)
     if s_bb:
         fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["BB_UPPER"], line=dict(color="rgba(186,104,200,0.6)", width=1, dash="dot"), name="布林上"), row=1, col=1)
         fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["BB_LOWER"], line=dict(color="rgba(186,104,200,0.6)", width=1, dash="dot"), fill="tonexty", fillcolor="rgba(186,104,200,0.06)", name="布林下"), row=1, col=1)
+    if s_macd_x:
+        mg, md = pdf[pdf["MACD_GOLD"]], pdf[pdf["MACD_DEAD"]]
+        fig.add_trace(go.Scatter(x=mg["date"], y=mg["low"]*0.997, mode="markers+text", marker=dict(symbol="triangle-up", size=11, color="#00e676"), text=["金叉"]*len(mg), textposition="bottom center", textfont=dict(color="#00e676", size=9), name="▲MACD金叉"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=md["date"], y=md["high"]*1.003, mode="markers+text", marker=dict(symbol="triangle-down", size=11, color="#ff5252"), text=["死叉"]*len(md), textposition="top center", textfont=dict(color="#ff5252", size=9), name="▼MACD死叉"), row=1, col=1)
     if s_star:
         bp, sp = pdf[pdf["STAR_BUY"]], pdf[pdf["STAR_SELL"]]
-        fig.add_trace(go.Scatter(x=bp["date"], y=bp["low"]*0.994, mode="markers+text", marker=dict(symbol="star", size=14, color="#ffd740"), text=[f"買{int(v)}" for v in bp["BUY_LVL"]], textposition="bottom center", textfont=dict(color="#ffd740", size=11), name="🟡買"), row=1, col=1)
-        fig.add_trace(go.Scatter(x=sp["date"], y=sp["high"]*1.006, mode="markers+text", marker=dict(symbol="star", size=14, color="#b0bec5"), text=[f"空{int(v)}" for v in sp["SELL_LVL"]], textposition="top center", textfont=dict(color="#cfd8dc", size=11), name="⚪空"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=bp["date"], y=bp["low"]*0.992, mode="markers+text", marker=dict(symbol="star", size=14, color="#ffd740"), text=[f"買{int(v)}" for v in bp["BUY_LVL"]], textposition="bottom center", textfont=dict(color="#ffd740", size=11), name="🟡買"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=sp["date"], y=sp["high"]*1.008, mode="markers+text", marker=dict(symbol="star", size=14, color="#b0bec5"), text=[f"空{int(v)}" for v in sp["SELL_LVL"]], textposition="top center", textfont=dict(color="#cfd8dc", size=11), name="⚪空"), row=1, col=1)
     if s_zone:
         fig.add_hrect(y0=lv["res_bottom"], y1=lv["res_top"], fillcolor="rgba(239,83,80,0.14)", line_width=0, annotation_text="壓力", row=1, col=1)
         fig.add_hrect(y0=lv["sup_bottom"], y1=lv["sup_top"], fillcolor="rgba(38,166,154,0.14)", line_width=0, annotation_text="支撐", row=1, col=1)
@@ -114,31 +128,12 @@ if mode == "📈 多週期 K 線看盤（1~5級）":
     fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["MACD_DEA"], line=dict(color="#4fc3f7", width=1.2), name="DEA"), row=3, col=1)
     fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["RSI"], line=dict(color="#ffa726", width=1.5), name="RSI"), row=4, col=1)
     fig.update_yaxes(range=[0, 100], row=4, col=1)
-    fig.update_layout(height=840, template="plotly_dark", xaxis_rangeslider_visible=False, hovermode="x unified", margin=dict(l=10, r=10, t=30, b=10), legend=dict(orientation="h", y=1.02))
+    fig.update_layout(height=850, template="plotly_dark", xaxis_rangeslider_visible=False, hovermode="x unified", margin=dict(l=10, r=10, t=30, b=10), legend=dict(orientation="h", y=1.02))
     fig.update_xaxes(type="category", nticks=10)
     st.plotly_chart(fig, use_container_width=True)
 
-elif mode == "📰 國際財經新聞與股市影響(%)":
-    st.subheader("📰 即時自動蒐集：國際與台美股財經新聞（AI 多空影響力 % 數評估）")
-    if st.button("🔄 立即重新抓取最新財經頭條"): st.cache_data.clear(); st.rerun()
-    ndf = c_news()
-    if not ndf.empty:
-        avg = int(round(ndf["影響分數"].mean()))
-        k = st.columns(4)
-        k[0].metric("📊 整體消息情緒", f"{avg:+d}%", "偏多有利" if avg > 0 else ("偏空承壓" if avg < 0 else "多空平衡"))
-        k[1].metric("🟢 利多新聞", f"{len(ndf[ndf['影響分數']>0])} 則")
-        k[2].metric("🔴 利空新聞", f"{len(ndf[ndf['影響分數']<0])} 則")
-        k[3].metric("📰 總頭條數", f"{len(ndf)} 則")
-        st.dataframe(ndf[["分類", "好壞影響(%)", "新聞標題", "市場解讀", "時間"]], use_container_width=True, hide_index=True)
-    else: st.warning("⚠️ 目前無法自動連線新聞源，請稍後重試或使用下方手動分析。")
-    st.markdown("---")
-    cn = st.text_area("🔍 貼上任何財經快訊/法說會新聞進行即時多空 % 數測算：", placeholder="例如：Fed 宣布降息一碼，輝達財報優於預期，台積電上修營收...")
-    if st.button("⚡ 分析影響力 (%)", type="primary") and cn.strip():
-        sc, bg, nt = analyze_news_sentiment(cn)
-        st.info(f"**評估結果：{bg}** ｜ **建議：{nt}**")
-
-elif mode == "📊 V11.2 策略C雙模式回測":
-    st.subheader("📊 V11.2 策略C雙模式回測（全欄位自適應不超出畫面）")
+elif mode == "📊 V12.0 策略C雙模式回測":
+    st.subheader("📊 V12.0 策略C雙模式回測")
     def_bt = st.session_state.get("bt_symbols_preset", "2330, 2317, 2454, 2382, 3231, 2603, 3017, 2303, 2881, 0050, NVDA, TSLA")
     bc = st.columns([1.0, 1.1, 1.3, 1.6, 0.8])
     btd, bts, stm, btstr, disc = bc[0].date_input("回測日期", date(2026, 12, 24)), bc[1].selectbox("交易方向", ["📈 做多 (Long)", "📉 賣空 (Short)"], index=0 if "做多" in tdir else 1), bc[2].selectbox("策略C模式", ["🎯 順勢回踩 VWAP/EMA20", "🚀 強勢動能突破"]), bc[3].text_input("股票清單", def_bt), bc[4].number_input("折數", 0.1, 1.0, 0.28, 0.05)
@@ -156,20 +151,10 @@ elif mode == "📊 V11.2 策略C雙模式回測":
         k[2].metric("🎯 勝率", f"{(wc/tt*100):.1f}%" if tt else "0.0%", f"{wc}勝/{lc}敗")
         k[3].metric("⚙️ 門檻", f"≥{vsc}分 / ADX≥{vadx}")
         rdf["淨損益"] = rdf["淨損益金額"].apply(lambda x: f"{x:+,}" if x != 0 else "0")
-        show_cols = ["代號", "市場", "方向", "級數", "淨損益", "報酬(%)", "出場原因", "進出明細"]
-        st.dataframe(rdf[show_cols], use_container_width=True, hide_index=True, column_config={
-            "代號": st.column_config.TextColumn(width="small"),
-            "市場": st.column_config.TextColumn(width="small"),
-            "方向": st.column_config.TextColumn(width="small"),
-            "級數": st.column_config.TextColumn(width="small"),
-            "淨損益": st.column_config.TextColumn(width="small"),
-            "報酬(%)": st.column_config.NumberColumn(width="small", format="%.2f%%"),
-            "出場原因": st.column_config.TextColumn(width="medium"),
-            "進出明細": st.column_config.TextColumn(width="medium"),
-        })
+        st.dataframe(rdf[["代號", "市場", "方向", "級數", "淨損益", "報酬(%)", "出場原因", "進出明細"]], use_container_width=True, hide_index=True)
 
 elif mode == "📡 波段主力籌碼與雷達":
-    st.subheader("📡 波段主力籌碼（已修復UTF-8無亂碼）＋ 1~5 級強弱雷達")
+    st.subheader("📡 波段主力籌碼 ＋ 1~5 級強弱雷達")
     bc, sc, cstat = c_chips(); st.caption(f"📊 `{cstat}`")
     cl, cr = st.columns(2)
     cl.markdown("#### 🟡 主力買進重心"); cl.dataframe(bc, use_container_width=True, hide_index=True) if not bc.empty else cl.info("尚無資料")
