@@ -13,8 +13,7 @@ def get_now_tw_str() -> str:
     return datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
 
 def fetch_twse_top25_raw(mode: str = "volume") -> tuple[pd.DataFrame, bool, str]:
-    base = "https://twse.com.tw"
-    url = base + "/exchangeReport/STOCK_DAY_ALL"
+    url = "https://twse.com.tw"
     now_str = get_now_tw_str()
     try:
         resp = requests.get(url, timeout=10, verify=False)
@@ -50,8 +49,7 @@ def fetch_twse_top25_raw(mode: str = "volume") -> tuple[pd.DataFrame, bool, str]
         return pd.DataFrame(fallback), False, now_str
 
 def fetch_swing_institutional_chips() -> tuple[pd.DataFrame, pd.DataFrame, str]:
-    base = "https://twse.com.tw"
-    url = base + "/fund/T86?response=json&selectType=ALLBUT0999"
+    url = "https://twse.com.tw"
     try:
         resp = requests.get(url, timeout=10, verify=False)
         j = resp.json()
@@ -100,11 +98,11 @@ def fetch_history_raw(
             if start_dt and end_dt:
                 return yf.download(
                     ticker, start=start_dt, end=end_dt, interval=yf_interval,
-                    progress=False, auto_adjust=False, prepost=False, repair=True
+                    progress=False, auto_adjust=False
                 )
             return yf.download(
                 ticker, period=period, interval=yf_interval,
-                progress=False, auto_adjust=False, prepost=False, repair=True
+                progress=False, auto_adjust=False
             )
         except Exception:
             return pd.DataFrame()
@@ -144,7 +142,7 @@ def _normalize_and_resample(df: pd.DataFrame, tf_code: str) -> pd.DataFrame:
     df["low"] = pd.to_numeric(df["Low"], errors="coerce")
     df["close"] = pd.to_numeric(df["Close"], errors="coerce")
     df["volume"] = pd.to_numeric(df["Volume"], errors="coerce").fillna(0.0)
-    df = df[(df["close"] > 0) & (df["high"] >= df["low"])].dropna().reset_index(drop=True)
+    df = df[df["close"] > 0].dropna().reset_index(drop=True)
     return df[["dt", "date", "open", "high", "low", "close", "volume"]]
 
 def compute_indicators(
