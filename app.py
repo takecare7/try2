@@ -647,7 +647,6 @@ if app_mode == "📈 多週期 K 線看盤（六維評分＋買賣標記）":
     up_color = "#ef5350" if color_style == "台股慣例（紅漲綠跌）" else "#26a69a"
     down_color = "#26a69a" if color_style == "台股慣例（紅漲綠跌）" else "#ef5350"
 
-    # 三層看盤圖表：主K線+RSI(66%) + 成交量(16%) + MACD(18%)
     fig = make_subplots(
         rows=3, cols=1,
         shared_xaxes=True,
@@ -750,11 +749,9 @@ if app_mode == "📈 多週期 K 線看盤（六維評分＋買賣標記）":
 
     fig.update_yaxes(title_text=f"價格 ({currency})", row=1, col=1, secondary_y=False)
 
-    # 第 2 層：成交量
     vol_colors = [up_color if c >= o else down_color for c, o in zip(plot_df["close"], plot_df["open"])]
     fig.add_trace(go.Bar(x=plot_df["date"], y=plot_df["vol_display"], marker_color=vol_colors, name="成交量"), row=2, col=1)
 
-    # 第 3 層：MACD
     macd_colors = [up_color if h >= 0 else down_color for h in plot_df["MACD_HIST"]]
     fig.add_trace(go.Bar(x=plot_df["date"], y=plot_df["MACD_HIST"], marker_color=macd_colors, name="MACD柱"), row=3, col=1)
     fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["MACD_DIF"], line=dict(color="#ffd54f", width=1.2), name="DIF快線"), row=3, col=1)
@@ -892,4 +889,11 @@ else:
     if not top25_df.empty:
         c1, c2 = st.columns(2)
         with c1:
-            pick_sym = st.selectbox("選擇單檔股票送往 K 線看盤分析", top
+            pick_sym = st.selectbox("選擇單檔股票送往 K 線看盤分析", top25_df["代號"].tolist())
+            if st.button("📈 帶入 K 線看盤檢視評分"):
+                st.session_state["selected_symbol"] = pick_sym
+                st.success(f"已設定看盤標的為 {pick_sym}，請點選左側「📈 多週期 K 線看盤」查看！")
+        with c2:
+            if st.button("📊 將目前篩選清單全部送入 V6.0 回測"):
+                st.session_state["bt_symbols_preset"] = ", ".join(top25_df["代號"].tolist())
+                st.success("已將清單匯入回測預設欄位，請點選左側「📊 V6.0 多因子當沖策略回測」執行！")
