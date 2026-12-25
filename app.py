@@ -37,9 +37,7 @@ def get_top25_cached(mode: str):
 def get_history_cached(symbol: str, tf_code: str, start_dt: str, end_dt: str, period: str):
     return fetch_history_raw(symbol=symbol, tf_code=tf_code, start_dt=start_dt, end_dt=end_dt, period=period)
 
-# ==========================================
 # 側邊欄導航與多空控制中心
-# ==========================================
 st.sidebar.title("🌐 V8.0 多空量化中心")
 app_mode = st.sidebar.radio(
     "選擇功能頁面",
@@ -68,23 +66,22 @@ with st.sidebar.expander("📐 K 線圖表指標與星星標記開關", expanded
     show_sub_signals = st.checkbox("顯示單一指標輔助訊號 (VWAP交叉)", value=False)
 
 with st.sidebar.expander("🎛️ 進階量化模型參數微調", expanded=False):
-    star_thresh_val = st.slider("⭐ 星星進場綜合評分門檻 (分)", min_value=50, max_value=95, value=70, step=5)
-    vol_mult = st.slider("突破/跌破成交量放大倍數", min_value=1.0, max_value=3.0, value=1.5, step=0.1)
-    rsi_sell_val = st.slider("RSI 過熱警戒門檻", min_value=70, max_value=90, value=80, step=5)
-    rsi_buy_val = st.slider("RSI 超賣警戒門檻", min_value=10, max_value=35, value=25, step=5)
-    bb_std_val = st.slider("布林通道標準差倍數", min_value=1.5, max_value=3.0, value=2.0, step=0.5)
-    rr_ratio = st.slider("停利風險報酬比 (1:N)", min_value=1.5, max_value=4.0, value=2.0, step=0.5)
+    star_thresh_val = st.slider("⭐ 星星進場綜合評分門檻 (分)", 50, 95, 70, 5)
+    vol_mult = st.slider("突破/跌破成交量放大倍數", 1.0, 3.0, 1.5, 0.1)
+    rsi_sell_val = st.slider("RSI 過熱警戒門檻", 70, 90, 80, 5)
+    rsi_buy_val = st.slider("RSI 超賣警戒門檻", 10, 35, 25, 5)
+    bb_std_val = st.slider("布林通道標準差倍數", 1.5, 3.0, 2.0, 0.5)
+    rr_ratio = st.slider("停利風險報酬比 (1:N)", 1.5, 4.0, 2.0, 0.5)
 
 with st.sidebar.expander("📦 回測模擬部位設定", expanded=False):
-    default_lots_input = st.number_input("台股每檔模擬張數 (張)", min_value=1, max_value=50, value=1, step=1)
-    us_notional_input = st.number_input("美股每檔模擬金額 (USD)", min_value=1000, max_value=100000, value=10000, step=1000)
+    default_lots_input = st.number_input("台股每檔模擬張數 (張)", 1, 50, 1, 1)
+    us_notional_input = st.number_input("美股每檔模擬金額 (USD)", 1000, 100000, 10000, 1000)
 
-# ==========================================
 # 模式 0：多週期 K 線看盤（四層獨立圖表）
-# ==========================================
 if app_mode == "📈 多週期 K 線看盤（獨立指標＋星星提醒）":
     is_long_mode = ("做多" in trade_direction)
-    st.subheader(f"📈 全球台美股多週期 K 線（{'📈 做多模式' if is_long_mode else '📉 賣空模式'} ＋ 獨立 MACD/RSI ＋ ⭐ 星星進出場提醒）")
+    mode_txt = "📈 做多模式" if is_long_mode else "📉 賣空模式"
+    st.subheader(f"📈 全球台美股多週期 K 線（{mode_txt} ＋ 獨立 MACD/RSI ＋ ⭐ 星星進出場提醒）")
     default_sym = st.session_state.get("selected_symbol", "2330")
 
     col1, col2, col3, col4 = st.columns([1.2, 1.3, 1.3, 1.2])
@@ -252,9 +249,7 @@ if app_mode == "📈 多週期 K 線看盤（獨立指標＋星星提醒）":
     fig.update_xaxes(type="category", nticks=10)
     st.plotly_chart(fig, use_container_width=True)
 
-# ==========================================
 # 模式 1：V8.0 多空雙向當沖策略真實回測
-# ==========================================
 elif app_mode == "📊 V8.0 多空雙向當沖策略回測":
     st.subheader("📊 V8.0 多空雙向量化當沖回測（支援買多 / 賣空雙模式 ＋ 自動區分台美股時段）")
     default_bt_list = st.session_state.get("bt_symbols_preset", "2330, 2317, 2454, 2382, 3231, 2603, 3017, 2303, 2881, 0050, NVDA, TSLA")
@@ -267,25 +262,25 @@ elif app_mode == "📊 V8.0 多空雙向當沖策略回測":
     with b_col3:
         bt_symbols_str = st.text_input("回測股票代號清單（逗號分隔）", value=default_bt_list)
     with b_col4:
-        fee_disc = st.number_input("手續費折數", min_value=0.1, max_value=1.0, value=0.28, step=0.05)
+        fee_disc = st.number_input("手續費折數", 0.1, 1.0, 0.28, 0.05)
     with b_col5:
-        min_fee_val = st.number_input("最低手續費(元)", min_value=1, max_value=20, value=20, step=1)
+        min_fee_val = st.number_input("最低手續費(元)", 1, 20, 20, 1)
 
     p_col1, p_col2, p_col3, p_col4 = st.columns(4)
     with p_col1:
-        v8_min_score = st.slider("最低進場多空評分 (分)", min_value=40, max_value=95, value=70, step=5)
+        v8_min_score = st.slider("最低進場多空評分 (分)", 40, 95, 70, 5)
     with p_col2:
-        v8_min_adx = st.slider("最低 ADX 趨勢強度", min_value=10, max_value=35, value=22, step=2)
+        v8_min_adx = st.slider("最低 ADX 趨勢強度", 10, 35, 22, 2)
     with p_col3:
-        v8_vol_mult = st.slider("突破/跌破爆量倍數", min_value=1.0, max_value=3.0, value=1.5, step=0.1)
+        v8_vol_mult = st.slider("突破/跌破爆量倍數", 1.0, 3.0, 1.5, 0.1)
     with p_col4:
         v8_max_trades = st.selectbox("單日單檔最多進場次數", [1, 2, 3], index=0)
 
     e_col1, e_col2, e_col3, e_col4, e_col5 = st.columns(5)
     with e_col1:
-        v8_be_pct = st.slider("啟動保本門檻 (%)", min_value=0.5, max_value=2.0, value=1.0, step=0.1)
+        v8_be_pct = st.slider("啟動保本門檻 (%)", 0.5, 2.0, 1.0, 0.1)
     with e_col2:
-        v8_tp_pct = st.slider("固定停利目標 (%)", min_value=1.5, max_value=5.0, value=2.5, step=0.2)
+        v8_tp_pct = st.slider("固定停利目標 (%)", 1.5, 5.0, 2.5, 0.2)
     with e_col3:
         atr_trail_flag = st.checkbox("啟用 ATR 移動鎖利", value=True)
     with e_col4:
@@ -301,67 +296,74 @@ elif app_mode == "📊 V8.0 多空雙向當沖策略回測":
 
         for idx, sym in enumerate(syms):
             res = run_backtest_single(
-                sym, target_str, trade_side=bt_side, default_lots=int(default_lots_input),
-                us_notional_usd=float(us_notional_input), fee_discount=fee_disc, min_fee_twd=int(min_fee_val),
-                min
-_quant_score=v8_min_score, min_adx=float(v8_min_adx), vol_mult_req=v8_vol_mult,
-breakeven_trigger_pct=v8_be_pct, take_profit_pct=v8_tp_pct, use_atr_trailing=atr_trail_flag,
-exit_on_vwap_break=vwap_exit_flag, exit_on_macd_cross=macd_exit_flag, max_trades_per_day=int(v8_max_trades)
-)
-bt_results.append(res)
-bar.progress((idx + 1) / len(syms))
-bar.empty()
-if bt_results:
-    res_df = pd.DataFrame(bt_results)
-    triggered = res_df[res_df["交易次數"] > 0]
-    win_c = len(triggered[triggered["淨損益金額"] > 0])
-    loss_c = len(triggered[triggered["淨損益金額"] < 0])
-    tot_t = len(triggered)
-    win_rate = (win_c / tot_t * 100) if tot_t > 0 else 0.0
-    tot_pnl = int(triggered["淨損益金額"].sum()) if tot_t > 0 else 0
-    g_prof = int(triggered[triggered["淨損益金額"] > 0]["淨損益金額"].sum()) if win_c > 0 else 0
-    g_loss = int(triggered[triggered["淨損益金額"] < 0]["淨損益金額"].sum()) if loss_c > 0 else 0
+                symbol=sym,
+                target_date_str=target_str,
+                trade_side=bt_side,
+                default_lots=int(default_lots_input),
+                us_notional_usd=float(us_notional_input),
+                fee_discount=fee_disc,
+                min_fee_twd=int(min_fee_val),
+                min_quant_score=v8_min_score,
+                min_adx=float(v8_min_adx),
+                vol_mult_req=v8_vol_mult,
+                breakeven_trigger_pct=v8_be_pct,
+                take_profit_pct=v8_tp_pct,
+                use_atr_trailing=atr_trail_flag,
+                exit_on_vwap_break=vwap_exit_flag,
+                exit_on_macd_cross=macd_exit_flag,
+                max_trades_per_day=int(v8_max_trades)
+            )
+            bt_results.append(res)
+            bar.progress((idx + 1) / len(syms))
+        bar.empty()
 
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("💰 當日實拿總淨損益", f"{tot_pnl:+,} 元", f"{bt_side}（已扣稅費）")
-    k2.metric("📈 總獲利 / 📉 總虧損", f"+{g_prof:,} 元", f"{g_loss:,} 元")
-    k3.metric("🎯 實際成交勝率", f"{win_rate:.1f}%", f"{win_c} 勝 / {loss_c} 敗（共 {tot_t} 檔觸發）")
-    k4.metric("⚙️ 評分與趨勢門檻", f"≥ {v8_min_score}分 / ADX≥{v8_min_adx}", f"台股每檔 {int(default_lots_input)} 張")
+        if bt_results:
+            res_df = pd.DataFrame(bt_results)
+            triggered = res_df[res_df["交易次數"] > 0]
+            win_c = len(triggered[triggered["淨損益金額"] > 0])
+            loss_c = len(triggered[triggered["淨損益金額"] < 0])
+            tot_t = len(triggered)
+            win_rate = (win_c / tot_t * 100) if tot_t > 0 else 0.0
+            tot_pnl = int(triggered["淨損益金額"].sum()) if tot_t > 0 else 0
+            g_prof = int(triggered[triggered["淨損益金額"] > 0]["淨損益金額"].sum()) if win_c > 0 else 0
+            g_loss = int(triggered[triggered["淨損益金額"] < 0]["淨損益金額"].sum()) if loss_c > 0 else 0
 
-    disp_df = res_df.copy()
-    disp_df["實際損益金額"] = disp_df["淨損益金額"].apply(lambda x: f"{x:+,} 元" if x != 0 else "0 元")
-    disp_df = disp_df[["代號", "市場", "方向", "1張所需資金", "交易張數", "進場評分", "實際損益金額", "淨報酬率(%)", "狀態與出場原因", "進出場明細"]]
-    st.dataframe(disp_df, use_container_width=True, hide_index=True)
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("💰 當日實拿總淨損益", f"{tot_pnl:+,} 元", f"{bt_side}（已扣稅費）")
+            k2.metric("📈 總獲利 / 📉 總虧損", f"+{g_prof:,} 元", f"{g_loss:,} 元")
+            k3.metric("🎯 實際成交勝率", f"{win_rate:.1f}%", f"{win_c} 勝 / {loss_c} 敗（共 {tot_t} 檔觸發）")
+            k4.metric("⚙️ 評分與趨勢門檻", f"≥ {v8_min_score}分 / ADX≥{v8_min_adx}", f"台股每檔 {int(default_lots_input)} 張")
 
-==========================================
+            disp_df = res_df.copy()
+            disp_df["實際損益金額"] = disp_df["淨損益金額"].apply(lambda x: f"{x:+,} 元" if x != 0 else "0 元")
+            disp_df = disp_df[["代號", "市場", "方向", "1張所需資金", "交易張數", "進場評分", "實際損益金額", "淨報酬率(%)", "狀態與出場原因", "進出場明細"]]
+            st.dataframe(disp_df, use_container_width=True, hide_index=True)
 
-
-模式 2：盤中即時熱門 25 強掃描器
-
-
-==========================================
-
+# 模式 2：盤中即時熱門 25 強掃描器
 else:
-st.subheader("🔥 證交所盤中即時熱門前 25 強掃描器（爆量股 / 急漲股）")
-s_col1, s_col2 = st.columns( [1.2, 2.8])
-with s_col1:
-scan_type = st.radio("排行榜切換", ["🔥 盤中成交量前 25 強（爆量股）", "🚀 盤中漲幅前 25 強（急漲股）"], index=0)
-with s_col2:
-st.info("💡 資料來源：臺灣證券交易所 OpenAPI 每日全市場成交統計，可一鍵送入 K 線看盤或 V8.0 回測。")
-scan_mode = "volume" if "成交量" in scan_type else "gainer"
-top25_df, is_live = get_top25_cached(mode=scan_mode)
-if not is_live:
-st.warning("⚠️ 目前無法連線至證交所 OpenAPI（非交易時段維護或網路限制），以下顯示內建權值股參考清單。")
-top25_df["1張所需資金(元)"] = (top25_df["現價"] * 1000).round(0).astype(int)
-st.dataframe(top25_df, use_container_width=True, hide_index=True)
-if not top25_df.empty:
-c1, c2 = st.columns(2)
-with c1:
-pick_sym = st.selectbox("選擇單檔股票送往 K 線看盤分析", top25_df["代號"].tolist())
-if st.button("📈 帶入 K 線看盤檢視評分"):
-st.session_state["selected_symbol"] = pick_sym
-st.success(f"已設定看盤標的為 {pick_sym}，請點選左側「📈 多週期 K 線看盤」查看！")
-with c2:
-if st.button("📊 將目前清單全部送入 V8.0 回測"):
-st.session_state["bt_symbols_preset"] = ", ".join(top25_df["代號"].tolist())
-st.success("已將清單匯入回測預設欄位，請點選左側「📊 V8.0 多空雙向當沖策略回測」執行！")
+    st.subheader("🔥 證交所盤中即時熱門前 25 強掃描器（爆量股 / 急漲股）")
+    s_col1, s_col2 = st.columns([1.2, 2.8])
+    with s_col1:
+        scan_type = st.radio("排行榜切換", ["🔥 盤中成交量前 25 強（爆量股）", "🚀 盤中漲幅前 25 強（急漲股）"], index=0)
+    with s_col2:
+        st.info("💡 資料來源：臺灣證券交易所 OpenAPI 每日全市場成交統計，可一鍵送入 K 線看盤或 V8.0 回測。")
+
+    scan_mode = "volume" if "成交量" in scan_type else "gainer"
+    top25_df, is_live = get_top25_cached(mode=scan_mode)
+    if not is_live:
+        st.warning("⚠️ 目前無法連線至證交所 OpenAPI（非交易時段維護或網路限制），以下顯示內建權值股參考清單。")
+
+    top25_df["1張所需資金(元)"] = (top25_df["現價"] * 1000).round(0).astype(int)
+    st.dataframe(top25_df, use_container_width=True, hide_index=True)
+
+    if not top25_df.empty:
+        c1, c2 = st.columns(2)
+        with c1:
+            pick_sym = st.selectbox("選擇單檔股票送往 K 線看盤分析", top25_df["代號"].tolist())
+            if st.button("📈 帶入 K 線看盤檢視評分"):
+                st.session_state["selected_symbol"] = pick_sym
+                st.success(f"已設定看盤標的為 {pick_sym}，請點選左側「📈 多週期 K 線看盤」查看！")
+        with c2:
+            if st.button("📊 將目前清單全部送入 V8.0 回測"):
+                st.session_state["bt_symbols_preset"] = ", ".join(top25_df["代號"].tolist())
+                st.success("已將清單匯入回測預設欄位，請點選左側「📊 V8.0 多空雙向當沖策略回測」執行！")
