@@ -3,7 +3,7 @@ from plotly.subplots import make_subplots
 from datetime import datetime, timedelta, date
 from quant_engine import TW_TZ, get_now_tw_str, fetch_twse_top25_raw, fetch_swing_institutional_chips, fetch_financial_news, analyze_news_sentiment, fetch_history_raw, compute_indicators, detect_zones, scan_realtime_swing_signals, run_backtest_single
 
-st.set_page_config(page_title="全球台美股 V11.0 量化系統", layout="wide")
+st.set_page_config(page_title="全球台美股 V11.2 量化系統", layout="wide")
 st.markdown("<style>.stApp{background-color:#0b0e14;color:#e0e3eb;}div[data-testid='stMetricValue']{font-size:1.2rem;color:#26a69a;}.block-container{padding-top:1.1rem;}.score-banner{background:linear-gradient(90deg,#161b26,#1e2536);border:1px solid #2e374d;border-radius:8px;padding:10px 16px;margin-bottom:10px;}</style>", unsafe_allow_html=True)
 
 @st.cache_data(ttl=15)
@@ -17,11 +17,11 @@ def c_hist(s, tf, sd, ed, p): return fetch_history_raw(s, tf, sd, ed, p)
 
 LVL = {1: "1級(觀察)", 2: "2級(轉強弱)", 3: "3級(共振建議)", 4: "4級(強勢建議)", 5: "5級(最強烈建議🔥)"}
 t1, t2 = st.columns([3.2, 1.0])
-t1.caption(f"🕒 台灣時間：`{get_now_tw_str()}` ｜ V11.0（策略C雙模式回測 ＋ 新聞多空 % 數分析）")
+t1.caption(f"🕒 台灣時間：`{get_now_tw_str()}` ｜ V11.2（已修復籌碼編碼、自動財經新聞與回測欄寬）")
 if t2.button("🔄 強制刷新數據", use_container_width=True): st.cache_data.clear(); st.rerun()
 
-st.sidebar.title("🌐 V11.0 控制中心")
-mode = st.sidebar.radio("功能頁面", ["📈 多週期 K 線看盤（1~5級）", "📰 國際財經新聞與股市影響(%)", "📊 V11.0 策略C雙模式回測", "📡 波段主力籌碼與雷達", "🔥 熱門 25 強掃描器"])
+st.sidebar.title("🌐 V11.2 控制中心")
+mode = st.sidebar.radio("功能頁面", ["📈 多週期 K 線看盤（1~5級）", "📰 國際財經新聞與股市影響(%)", "📊 V11.2 策略C雙模式回測", "📡 波段主力籌碼與雷達", "🔥 熱門 25 強掃描器"])
 tdir = st.sidebar.radio("🧭 操作方向", ["📈 做多 (Long)", "📉 賣空 (Short)"])
 
 with st.sidebar.expander("⭐ 1~5級強弱與圖表開關", True):
@@ -119,7 +119,8 @@ if mode == "📈 多週期 K 線看盤（1~5級）":
     st.plotly_chart(fig, use_container_width=True)
 
 elif mode == "📰 國際財經新聞與股市影響(%)":
-    st.subheader("📰 最新國際與台美股財經新聞（AI 多空影響力 % 數評估）")
+    st.subheader("📰 即時自動蒐集：國際與台美股財經新聞（AI 多空影響力 % 數評估）")
+    if st.button("🔄 立即重新抓取最新財經頭條"): st.cache_data.clear(); st.rerun()
     ndf = c_news()
     if not ndf.empty:
         avg = int(round(ndf["影響分數"].mean()))
@@ -128,16 +129,16 @@ elif mode == "📰 國際財經新聞與股市影響(%)":
         k[1].metric("🟢 利多新聞", f"{len(ndf[ndf['影響分數']>0])} 則")
         k[2].metric("🔴 利空新聞", f"{len(ndf[ndf['影響分數']<0])} 則")
         k[3].metric("📰 總頭條數", f"{len(ndf)} 則")
-        st.dataframe(ndf[["分類", "好壞影響(%)", "新聞標題", "市場解讀建議", "發布時間"]], use_container_width=True, hide_index=True)
-    else: st.warning("⚠️ 無法連線新聞 RSS，請使用下方自訂新聞分析器。")
+        st.dataframe(ndf[["分類", "好壞影響(%)", "新聞標題", "市場解讀", "時間"]], use_container_width=True, hide_index=True)
+    else: st.warning("⚠️ 目前無法自動連線新聞源，請稍後重試或使用下方手動分析。")
     st.markdown("---")
     cn = st.text_area("🔍 貼上任何財經快訊/法說會新聞進行即時多空 % 數測算：", placeholder="例如：Fed 宣布降息一碼，輝達財報優於預期，台積電上修營收...")
     if st.button("⚡ 分析影響力 (%)", type="primary") and cn.strip():
         sc, bg, nt = analyze_news_sentiment(cn)
         st.info(f"**評估結果：{bg}** ｜ **建議：{nt}**")
 
-elif mode == "📊 V11.0 策略C雙模式回測":
-    st.subheader("📊 V11.0 策略C雙模式回測（順勢回踩 vs 強勢突破 ＋ 抱住大波段）")
+elif mode == "📊 V11.2 策略C雙模式回測":
+    st.subheader("📊 V11.2 策略C雙模式回測（全欄位自適應不超出畫面）")
     def_bt = st.session_state.get("bt_symbols_preset", "2330, 2317, 2454, 2382, 3231, 2603, 3017, 2303, 2881, 0050, NVDA, TSLA")
     bc = st.columns([1.0, 1.1, 1.3, 1.6, 0.8])
     btd, bts, stm, btstr, disc = bc[0].date_input("回測日期", date(2026, 12, 24)), bc[1].selectbox("交易方向", ["📈 做多 (Long)", "📉 賣空 (Short)"], index=0 if "做多" in tdir else 1), bc[2].selectbox("策略C模式", ["🎯 順勢回踩 VWAP/EMA20", "🚀 強勢動能突破"]), bc[3].text_input("股票清單", def_bt), bc[4].number_input("折數", 0.1, 1.0, 0.28, 0.05)
@@ -154,11 +155,21 @@ elif mode == "📊 V11.0 策略C雙模式回測":
         k[1].metric("📈獲利 / 📉虧損", f"+{int(trig[trig['淨損益金額']>0]['淨損益金額'].sum()):,} 元", f"{int(trig[trig['淨損益金額']<0]['淨損益金額'].sum()):,} 元")
         k[2].metric("🎯 勝率", f"{(wc/tt*100):.1f}%" if tt else "0.0%", f"{wc}勝/{lc}敗")
         k[3].metric("⚙️ 門檻", f"≥{vsc}分 / ADX≥{vadx}")
-        rdf["實際損益"] = rdf["淨損益金額"].apply(lambda x: f"{x:+,} 元" if x != 0 else "0 元")
-        st.dataframe(rdf[["代號", "市場", "方向", "資金", "張數", "級數", "實際損益", "淨報酬率(%)", "狀態與出場原因", "進出場明細"]], use_container_width=True, hide_index=True)
+        rdf["淨損益"] = rdf["淨損益金額"].apply(lambda x: f"{x:+,}" if x != 0 else "0")
+        show_cols = ["代號", "市場", "方向", "級數", "淨損益", "報酬(%)", "出場原因", "進出明細"]
+        st.dataframe(rdf[show_cols], use_container_width=True, hide_index=True, column_config={
+            "代號": st.column_config.TextColumn(width="small"),
+            "市場": st.column_config.TextColumn(width="small"),
+            "方向": st.column_config.TextColumn(width="small"),
+            "級數": st.column_config.TextColumn(width="small"),
+            "淨損益": st.column_config.TextColumn(width="small"),
+            "報酬(%)": st.column_config.NumberColumn(width="small", format="%.2f%%"),
+            "出場原因": st.column_config.TextColumn(width="medium"),
+            "進出明細": st.column_config.TextColumn(width="medium"),
+        })
 
 elif mode == "📡 波段主力籌碼與雷達":
-    st.subheader("📡 波段主力籌碼 ＋ 1~5 級強弱雷達")
+    st.subheader("📡 波段主力籌碼（已修復UTF-8無亂碼）＋ 1~5 級強弱雷達")
     bc, sc, cstat = c_chips(); st.caption(f"📊 `{cstat}`")
     cl, cr = st.columns(2)
     cl.markdown("#### 🟡 主力買進重心"); cl.dataframe(bc, use_container_width=True, hide_index=True) if not bc.empty else cl.info("尚無資料")
@@ -177,7 +188,7 @@ else:
     t25, live, ft = c_top25("volume" if "成交量" in st_type else "gainer")
     st.caption(f"🕒 同步時間：`{ft}`")
     if not live: st.warning("⚠️ 目前無法連線證交所，顯示參考清單。")
-    t25["1張所需資金(元)"] = (t25["現價"] * 1000).round(0).astype(int)
+    t25["1張資金(元)"] = (t25["現價"] * 1000).round(0).astype(int)
     st.dataframe(t25, use_container_width=True, hide_index=True)
     if not t25.empty:
         c1, c2 = st.columns(2)
