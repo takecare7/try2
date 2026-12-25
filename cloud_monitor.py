@@ -5,15 +5,15 @@ import requests
 import yfinance as yf
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-from datetime import datetime, timedelta, timezone, date
+from datetime import datetime, timedelta, timezone
 import time
 
-st.set_page_config(page_title="全球台美股多週期當沖看盤與突破雷達", layout="wide")
+st.set_page_config(page_title="全球台美股多週期當沖看盤系統", layout="wide")
 
 st.markdown("""
 <style>
     .stApp { background-color: #0b0e14; color: #e0e3eb; }
-    div[data-testid="stMetricValue"] { font-size: 1.3rem; color: #26a69a; }
+    div[data-testid="stMetricValue"] { font-size: 1.25rem; color: #26a69a; }
     .alert-box {
         background-color: rgba(239, 83, 80, 0.16);
         border-left: 4px solid #ff5252;
@@ -21,6 +21,7 @@ st.markdown("""
         border-radius: 6px;
         margin-bottom: 10px;
     }
+    .block-container { padding-top: 1.5rem; padding-bottom: 1rem; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -271,52 +272,52 @@ def detect_zones(plot_df: pd.DataFrame, rr_ratio: float = 2.0):
     }
 
 # ==========================================
-# 4. 多層次側邊欄導航選單
+# 4. 側邊欄導航選單
 # ==========================================
-st.sidebar.title("🌐 全球台美股量化看盤中心")
+st.sidebar.title("🌐 量化看盤導航")
 
 app_mode = st.sidebar.radio(
-    "【第一層】選擇功能模組",
+    "選擇功能頁面",
     [
-        "📈 全球單股多週期 K 線看盤（自選時間段）",
-        "⚡ 全市場當沖即時突破雷達（爆量＋急漲雙榜）"
+        "📈 多週期 K 線看盤（自選時間段）",
+        "⚡ 全市場當沖即時突破雷達"
     ],
     index=0
 )
 
 st.sidebar.markdown("---")
 
-with st.sidebar.expander("📐 【第二層】圖表色系與指標開關", expanded=True):
-    color_style = st.radio("K 線漲跌配色慣例", ["台股慣例（紅漲綠跌）", "美股慣例（綠漲紅跌）"], index=0)
-    show_zones = st.checkbox("顯示壓力區與支撐區（色帶）", value=True)
+with st.sidebar.expander("📐 圖表色系與指標顯示", expanded=True):
+    color_style = st.radio("K 線漲跌配色", ["台股慣例（紅漲綠跌）", "美股慣例（綠漲紅跌）"], index=0)
+    show_zones = st.checkbox("顯示壓力區與支撐區", value=True)
     show_predictions = st.checkbox("顯示進/出場預測點位線", value=True)
     show_vwap = st.checkbox("顯示 VWAP 成本線與買點", value=True)
     show_orb = st.checkbox("顯示 ORB 區間突破標記", value=True)
-    vol_mult = st.slider("突破成交量放大倍數", min_value=1.0, max_value=3.0, value=1.3, step=0.1)
+    vol_mult = st.slider("突破成交量倍數", min_value=1.0, max_value=3.0, value=1.3, step=0.1)
     rr_ratio = st.slider("停利風險報酬比 (1:N)", min_value=1.5, max_value=4.0, value=2.0, step=0.5)
 
-with st.sidebar.expander("⚡ 【第二層】全市場雷達與手機推播設定", expanded=False):
+with st.sidebar.expander("⚡ 全市場雷達與手機推播", expanded=False):
     scan_scope = st.selectbox(
-        "當沖雷達掃描範圍（盤中每60秒動態更新）",
+        "雷達掃描範圍（盤中每60秒更新）",
         [
-            "🔥 雙榜合一：台股盤中即時「成交量25強 ＋ 漲幅25強」",
-            "🇹🇼 台股盤中即時「成交量」前 25 強（爆量股）",
-            "🇹🇼 台股盤中即時「漲幅」前 25 強（急漲股）",
+            "🔥 雙榜合一：台股即時成交量25強＋漲幅25強",
+            "🇹🇼 台股盤中即時「成交量」前 25 強",
+            "🇹🇼 台股盤中即時「漲幅」前 25 強",
             "🇺🇸 美股熱門動能與槓桿 ETF 池",
-            "📝 自訂跨市場混合清單（台股+美股）"
+            "📝 自訂跨市場清單（台股+美股）"
         ]
     )
-    custom_list_str = st.text_input("自訂混合代號（逗號分隔）", value="2330, 3231, 0050, NVDA, TSLA, AAPL, QQQ, SOXL")
+    custom_list_str = st.text_input("自訂代號（逗號分隔）", value="2330, 3231, 0050, NVDA, TSLA, AAPL, QQQ, SOXL")
     breakout_pct_thresh = st.slider("突破漲幅門檻 (%)", min_value=1.0, max_value=8.0, value=2.5, step=0.5)
     auto_refresh = st.checkbox("開啟盤中自動輪詢（每 15 秒）", value=False)
 
-    st.markdown("**📲 手機即時推播設定（選填）**")
+    st.markdown("**📲 手機即時推播設定**")
     discord_webhook = st.text_input("Discord Webhook 網址", type="password")
     tg_bot_token = st.text_input("Telegram Bot Token", type="password")
     tg_chat_id = st.text_input("Telegram Chat ID")
-    if st.button("🔔 發送測試推播通知"):
-        ok = send_push_notification("✅ 【全市場當沖雷達】測試通知成功！突破訊號將即時發送至此。", discord_webhook, tg_bot_token, tg_chat_id)
-        st.success("測試通知已發送！") if ok else st.warning("請先填寫 Discord Webhook 或 Telegram 設定。")
+    if st.button("🔔 發送測試推播"):
+        ok = send_push_notification("✅ 【全市場當沖雷達】測試通知成功！", discord_webhook, tg_bot_token, tg_chat_id)
+        st.success("測試通知已發送！") if ok else st.warning("請先填寫 Discord 或 Telegram 設定。")
 
 if "orb_ranges" not in st.session_state:
     st.session_state.orb_ranges = {}
@@ -324,71 +325,65 @@ if "sent_alerts" not in st.session_state:
     st.session_state.sent_alerts = set()
 
 # ==========================================
-# 模式 1：全球單股多週期 K 線看盤（含任意時間段選取器）
+# 模式 1：多週期 K 線看盤（四欄清爽排版，不擠壓）
 # ==========================================
-if app_mode == "📈 全球單股多週期 K 線看盤（自選時間段）":
-    col_t, col_in = st.columns([2.5, 1.5])
-    with col_in:
-        user_symbol = st.text_input("🔎 輸入任意台股或美股代號（如 2330 / 0050 / NVDA / TSLA）", value="2330").strip()
-    with col_t:
-        st.title(f"📈 {user_symbol.upper()} 多週期當沖看盤看板")
+if app_mode == "📈 多週期 K 線看盤（自選時間段）":
+    st.subheader("📈 全球台美股多週期 K 線與點位預測")
 
-    # 第一排：K 線時間週期切換
-    tf_options = {
-        "1分K": "1m",
-        "3分K": "3m",
-        "5分K (當沖主力)": "5m",
-        "15分K": "15m",
-        "30分K (半小時)": "30m",
-        "60分K (小時線)": "60m",
-        "日K線": "1d"
-    }
-    selected_tf_label = st.radio(
-        "⏱️ 1. 選擇 K 線週期：",
-        list(tf_options.keys()),
-        index=2,
-        horizontal=True
-    )
-    tf_code = tf_options[selected_tf_label]
+    # 使用 4 個整齊的下拉/輸入欄位並列，避免文字折行擠在一起
+    col1, col2, col3, col4 = st.columns([1.2, 1.3, 1.3, 1.2])
 
-    # 第二排：隨時選取查看時間段（快捷區間 + 自訂日曆範圍）
-    range_presets = {
-        "近 1 日 (今日當沖)": "1d",
-        "近 2 日": "2d",
-        "近 5 日": "5d",
-        "近 1 個月": "1mo",
-        "近 3 個月": "3mo",
-        "近 1 年": "1y",
-        "📅 自訂日期範圍": "custom"
-    }
-    # 根據所選 K 線週期自動推薦合適的預設時間段索引
-    default_range_idx = 2 if tf_code in ["1m", "3m", "5m", "15m"] else (3 if tf_code in ["30m", "60m"] else 5)
-    selected_range_label = st.radio(
-        "🗓️ 2. 選擇查看時間段：",
-        list(range_presets.keys()),
-        index=default_range_idx,
-        horizontal=True
-    )
-    range_mode = range_presets[selected_range_label]
+    with col1:
+        user_symbol = st.text_input("🔎 股票代號 (台/美股)", value="2330", help="台股輸入如 2330、0050；美股輸入如 NVDA、TSLA").strip()
 
+    with col2:
+        tf_options = {
+            "5分K (當沖主力)": "5m",
+            "1分K (極短線)": "1m",
+            "3分K (轉折常用)": "3m",
+            "15分K (盤中波段)": "15m",
+            "30分K (半小時線)": "30m",
+            "60分K (小時線)": "60m",
+            "日K線 (中長線)": "1d"
+        }
+        selected_tf_label = st.selectbox("⏱️ K 線週期", list(tf_options.keys()), index=0)
+        tf_code = tf_options[selected_tf_label]
+
+    with col3:
+        range_presets = {
+            "近 5 日": "5d",
+            "近 1 日 (今日)": "1d",
+            "近 2 日": "2d",
+            "近 1 個月": "1mo",
+            "近 3 個月": "3mo",
+            "近 1 年": "1y",
+            "📅 自訂日期範圍": "custom"
+        }
+        selected_range_label = st.selectbox("🗓️ 查看時間段", list(range_presets.keys()), index=0)
+        range_mode = range_presets[selected_range_label]
+
+    with col4:
+        max_bars = st.selectbox("📊 畫面顯示根數", [80, 120, 200, 300, 500], index=2)
+
+    # 若選擇自訂日期範圍，在下方展開清爽的日曆選擇器
     start_str, end_str, period_param = None, None, range_mode
     if range_mode == "custom":
-        c_d1, c_d2, _ = st.columns([1, 1, 2])
+        d_col1, d_col2, d_col3 = st.columns([1, 1, 2])
         today_d = datetime.now(TW_TZ).date()
         default_start = today_d - timedelta(days=5 if tf_code != "1d" else 90)
-        with c_d1:
+        with d_col1:
             start_d = st.date_input("開始日期", value=default_start, max_value=today_d)
-        with c_d2:
+        with d_col2:
             end_d = st.date_input("結束日期", value=today_d, min_value=start_d, max_value=today_d)
         start_str = start_d.strftime("%Y-%m-%d")
-        # yfinance 的 end 日期為不包含當天，因此加 1 天以完整顯示結束當日走勢
         end_str = (end_d + timedelta(days=1)).strftime("%Y-%m-%d")
-        if tf_code in ["1m", "3m"] and (today_d - start_d).days > 7:
-            st.warning("⚠️ 1分K / 3分K 免費資料源最多僅支援查詢近 7 天內的歷史數據，若無法顯示請縮短日期範圍或改用 5分K / 15分K。")
-        elif tf_code in ["5m", "15m", "30m"] and (today_d - start_d).days > 60:
-            st.warning("⚠️ 5分K ~ 30分K 免費資料源最多支援查詢近 60 天內的數據，超過請改用 60分K 或 日K線。")
+        with d_col3:
+            if tf_code in ["1m", "3m"] and (today_d - start_d).days > 7:
+                st.warning("⚠️ 1分/3分K 最多回溯近 7 天，請縮短範圍或改選 5分/15分K。")
+            elif tf_code in ["5m", "15m", "30m"] and (today_d - start_d).days > 60:
+                st.warning("⚠️ 5分~30分K 最多回溯近 60 天，超過請改選 60分K 或 日K。")
     else:
-        # 防呆：避免選日K配近1日導致只有1根K棒，或選1分K配1年導致超過API上限
+        # 自動防呆匹配合適的時間長度
         if tf_code == "1d" and range_mode in ["1d", "2d", "5d"]:
             period_param = "3mo"
         elif tf_code in ["1m", "3m"] and range_mode in ["1mo", "3mo", "1y"]:
@@ -396,17 +391,17 @@ if app_mode == "📈 全球單股多週期 K 線看盤（自選時間段）":
         elif tf_code in ["5m", "15m", "30m"] and range_mode in ["3mo", "1y"]:
             period_param = "1mo"
 
-    with st.spinner(f"正在載入 {user_symbol.upper()} 【{selected_tf_label}｜{selected_range_label}】行情..."):
+    with st.spinner(f"載入 {user_symbol.upper()} 【{selected_tf_label}】 行情中..."):
         df_raw, market, std_ticker = fetch_universal_history_range(
             user_symbol, tf_code=tf_code, start_dt=start_str, end_dt=end_str, period=period_param
         )
 
     if df_raw.empty or len(df_raw) < 2:
-        st.error(f"查無 `{user_symbol}` 在該時間段的足夠數據（可能為休市日、代號錯誤，或分鐘線超過回溯天數上限），請調整時間段再試。")
+        st.error(f"查無 `{user_symbol}` 在此時間段的資料（可能為休市日、代號有誤，或分鐘線超過回溯上限），請調整條件後重試。")
         st.stop()
 
     df = compute_indicators(df_raw, market=market, vol_mult=vol_mult)
-    plot_df = df.reset_index(drop=True)
+    plot_df = df.tail(max_bars).reset_index(drop=True)
     levels = detect_zones(plot_df, rr_ratio=rr_ratio)
 
     latest = plot_df.iloc[-1]
@@ -415,20 +410,20 @@ if app_mode == "📈 全球單股多週期 K 線看盤（自選時間段）":
     pct = (chg / prev["close"]) * 100
     currency = "TWD" if market == "TW" else "USD"
 
-    c1, c2, c3, c4, c5, c6 = st.columns(6)
-    c1.metric(f"最新價 ({std_ticker})", f"{latest['close']:.2f} {currency}", f"{chg:+.2f} ({pct:+.2f}%)")
-    c2.metric(f"{selected_tf_label} VWAP", f"{latest['VWAP']:.2f}")
-    c3.metric("區間壓力帶", f"{levels['res_bottom']} ~ {levels['res_top']}")
-    c4.metric("🎯 突破進場點", f"{levels['pred_entry']}")
-    c5.metric("💰 目標停利點", f"{levels['pred_target']}")
-    c6.metric("🛡️ 防守停損點", f"{levels['pred_stop']}")
+    m1, m2, m3, m4, m5, m6 = st.columns(6)
+    m1.metric(f"最新價 ({std_ticker})", f"{latest['close']:.2f} {currency}", f"{chg:+.2f} ({pct:+.2f}%)")
+    m2.metric("VWAP 成本", f"{latest['VWAP']:.2f}")
+    m3.metric("區間壓力帶", f"{levels['res_bottom']} ~ {levels['res_top']}")
+    m4.metric("🎯 突破進場", f"{levels['pred_entry']}")
+    m5.metric("💰 目標停利", f"{levels['pred_target']}")
+    m6.metric("🛡️ 防守停損", f"{levels['pred_stop']}")
 
     up_color = "#ef5350" if color_style == "台股慣例（紅漲綠跌）" else "#26a69a"
     down_color = "#26a69a" if color_style == "台股慣例（紅漲綠跌）" else "#ef5350"
 
     fig = make_subplots(
         rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.03,
-        row_heights=[0.65, 0.18, 0.17],
+        row_heights=[0.66, 0.17, 0.17],
         subplot_titles=(f"{std_ticker} 【{selected_tf_label}】 ({plot_df['date'].iloc[0]} ~ {plot_df['date'].iloc[-1]})", "成交量", "RSI (14)")
     )
 
@@ -446,16 +441,16 @@ if app_mode == "📈 全球單股多週期 K 線看盤（自選時間段）":
         fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["VWAP"], line=dict(color="#ff9800", width=2), name="VWAP成本線"), row=1, col=1)
         vwap_pts = plot_df[plot_df["vwap_cross_up"]]
         fig.add_trace(go.Scatter(
-            x=vwap_pts["date"], y=vwap_pts["low"] * 0.995, mode="markers+text",
-            marker=dict(symbol="diamond", size=9, color="#ff9800"),
+            x=vwap_pts["date"], y=vwap_pts["low"] * 0.996, mode="markers+text",
+            marker=dict(symbol="diamond", size=8, color="#ff9800"),
             text=["VWAP買"] * len(vwap_pts), textposition="bottom center", name="VWAP突破"
         ), row=1, col=1)
 
     if show_orb:
         orb_pts = plot_df[plot_df["orb_breakout"]]
         fig.add_trace(go.Scatter(
-            x=orb_pts["date"], y=orb_pts["high"] * 1.005, mode="markers+text",
-            marker=dict(symbol="star", size=11, color="#00e5ff"),
+            x=orb_pts["date"], y=orb_pts["high"] * 1.004, mode="markers+text",
+            marker=dict(symbol="star", size=10, color="#00e5ff"),
             text=["ORB突破"] * len(orb_pts), textposition="top center", name="ORB突破"
         ), row=1, col=1)
 
@@ -473,32 +468,32 @@ if app_mode == "📈 全球單股多週期 K 線看盤（自選時間段）":
     fig.add_trace(go.Scatter(x=plot_df["date"], y=plot_df["RSI"], line=dict(color="#ffa726", width=1.3), name="RSI(14)"), row=3, col=1)
 
     fig.update_layout(
-        height=800, template="plotly_dark", xaxis_rangeslider_visible=False,
-        hovermode="x unified", margin=dict(l=15, r=15, t=40, b=15),
+        height=760, template="plotly_dark", xaxis_rangeslider_visible=False,
+        hovermode="x unified", margin=dict(l=10, r=10, t=35, b=10),
         legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0)
     )
-    fig.update_xaxes(type="category", nticks=12)
+    fig.update_xaxes(type="category", nticks=10)
     st.plotly_chart(fig, use_container_width=True)
 
 # ==========================================
-# 模式 2：全市場當沖即時突破雷達（台股/美股）
+# 模式 2：全市場當沖即時突破雷達
 # ==========================================
 else:
     now_tw = datetime.now(TW_TZ)
-    st.title("⚡ 全市場台美股當沖即時突破雷達（ORB ＋ VWAP）")
+    st.subheader("⚡ 全市場台美股當沖即時突破雷達（ORB ＋ VWAP）")
     st.caption(f"台灣時間：{now_tw.strftime('%Y-%m-%d %H:%M:%S')} ｜ 台股交易 09:00~13:30 ｜ 美股交易 21:30~04:00")
 
-    if scan_scope == "🔥 雙榜合一：台股盤中即時「成交量25強 ＋ 漲幅25強」":
+    if scan_scope == "🔥 雙榜合一：台股即時成交量25強＋漲幅25強":
         hot_tw = fetch_tw_realtime_ranking("both", 45)
-        st.info(f"已動態合併抓取盤中即時【爆量＋急漲】共 {len(hot_tw)} 檔標的（每60秒更新）：`{', '.join(hot_tw)}`")
+        st.info(f"已動態抓取盤中即時【爆量＋急漲】共 {len(hot_tw)} 檔標的（每60秒更新）：`{', '.join(hot_tw)}`")
         rt_df = fetch_tw_realtime_batch(hot_tw)
-    elif scan_scope == "🇹🇼 台股盤中即時「成交量」前 25 強（爆量股）":
+    elif scan_scope == "🇹🇼 台股盤中即時「成交量」前 25 強":
         hot_tw = fetch_tw_realtime_ranking("volume", 25)
-        st.info(f"已動態抓取盤中即時【成交量】前 25 強（每60秒更新）：`{', '.join(hot_tw)}`")
+        st.info(f"已動態抓取盤中即時【成交量】前 25 強：`{', '.join(hot_tw)}`")
         rt_df = fetch_tw_realtime_batch(hot_tw)
-    elif scan_scope == "🇹🇼 台股盤中即時「漲幅」前 25 強（急漲股）":
+    elif scan_scope == "🇹🇼 台股盤中即時「漲幅」前 25 強":
         hot_tw = fetch_tw_realtime_ranking("change-up", 25)
-        st.info(f"已動態抓取盤中即時【漲幅】前 25 強（每60秒更新）：`{', '.join(hot_tw)}`")
+        st.info(f"已動態抓取盤中即時【漲幅】前 25 強：`{', '.join(hot_tw)}`")
         rt_df = fetch_tw_realtime_batch(hot_tw)
     elif scan_scope == "🇺🇸 美股熱門動能與槓桿 ETF 池":
         us_pool = ["NVDA", "TSLA", "AAPL", "MSFT", "META", "AMZN", "AMD", "PLTR", "COIN", "QQQ", "SPY", "SOXL", "TQQQ"]
