@@ -1,6 +1,6 @@
 import pandas as pd, numpy as np, math
 from datetime import timedelta
-from quant_data import fetch_history_raw, fetch_twse_all_liquid
+from quant_data import fetch_history_raw, fetch_twse_all_liquid, format_sym_name
 
 def _kalman_1d(src, length, r=0.01, q=0.1):
     n = len(src)
@@ -16,7 +16,6 @@ def _kalman_1d(src, length, r=0.01, q=0.1):
     return est
 
 def compute_kalman_trend_levels(df, short_len=50, long_len=150):
-    """BigBeluga Kalman Trend Levels：雙卡爾曼濾波 + 轉折箱體 + 回踩訊號(x / +)"""
     c, h, l = df["close"].to_numpy(), df["high"].to_numpy(), df["low"].to_numpy()
     n = len(df)
     sk, lk = _kalman_1d(c, short_len), _kalman_1d(c, long_len)
@@ -24,25 +23,19 @@ def compute_kalman_trend_levels(df, short_len=50, long_len=150):
     pc = pd.Series(c).shift(1)
     tr = pd.concat([df["high"] - df["low"], (df["high"] - pc).abs(), (df["low"] - pc).abs()], axis=1).max(axis=1)
     atr_half = (tr.rolling(200, min_periods=1).mean() * 0.5).fillna(df["close"] * 0.005).to_numpy()
-
     k_boxes, sig_up, sig_dn, ret_x, ret_plus = [], np.zeros(n, dtype=bool), np.zeros(n, dtype=bool), np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
     cur_box = None
     for i in range(1, n):
         if tup[i] and not tup[i-1]:
-            sig_up[i] = True
-            cur_box = {"x0": i, "x1": i, "top": float(l[i] + atr_half[i]), "bot": float(l[i]), "bull": True}
+            sig_up[i], cur_box = True, {"x0": i, "x1": i, "top": float(l[i] + atr_half[i]), "bot": float(l[i]), "bull": True}
             k_boxes.append(cur_box)
         elif (not tup[i]) and tup[i-1]:
-            sig_dn[i] = True
-            cur_box = {"x0": i, "x1": i, "top": float(h[i]), "bot": float(h[i] - atr_half[i]), "bull": False}
+            sig_dn[i], cur_box = True, {"x0": i, "x1": i, "top": float(h[i]), "bot": float(h[i] - atr_half[i]), "bull": False}
             k_boxes.append(cur_box)
-        elif cur_box is not None:
-            cur_box["x1"] = i
-
+        elif cur_box is not None: cur_box["x1"] = i
         if i >= 2 and cur_box is not None:
             if (not cur_box["bull"]) and h[i] < cur_box["bot"] and h[i-1] >= cur_box["bot"]: ret_x[i-1] = True
             if cur_box["bull"] and l[i] > cur_box["top"] and l[i-1] <= cur_box["top"]: ret_plus[i-1] = True
-
     df["K_SHORT"], df["K_LONG"], df["K_TREND_UP"] = sk, lk, tup
     df["K_SIG_UP"], df["K_SIG_DN"], df["K_RET_X"], df["K_RET_PLUS"] = sig_up, sig_dn, ret_x, ret_plus
     return df, k_boxes[-12:]
@@ -52,7 +45,6 @@ def compute_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=6):
     n = len(df)
     chg = pd.Series(c).diff().fillna(0.0)
     mom_z = ((chg - chg.rolling(50, min_periods=5).mean()) / chg.rolling(50, min_periods=5).std().replace(0, np.nan)).fillna(0.0).to_numpy()
-    vol_pct = pd.Series(v).rolling(100, min_periods=5).rank(pct=True).fillna(0.5).to_numpy() * 100.0
     msb_bull, msb_bear = np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
     obs, last_ph, last_pl, tot_obs, tot_mit = [], np.nan, np.nan, 0, 0
     for i in range(pivot_len * 2, n):
@@ -68,8 +60,7 @@ def compute_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=6):
             ob_i = max(0, i - 1)
             for k in range(1, min(11, i)):
                 if (is_b and c[i-k] < o[i-k]) or (is_s and c[i-k] > o[i-k]): ob_i = i - k; break
-            sc = min(100.0, abs(mom_z[i]) * 20.0 + vol_pct[i] * 0.5)
-            obs.append({"x0": ob_i, "x1": n - 1, "top": float(h[ob_i]), "bot": float(l[ob_i]), "bull": is_b, "hpz": sc > 80, "mit": False})
+            obs.append({"x0": ob_i, "x1": n - 1, "top": float(h[ob_i]), "bot": float(l[ob_i]), "bull": is_b, "mit": False})
         for ob in obs:
             if not ob["mit"] and ((ob["bull"] and l[i] < ob["bot"]) or ((not ob["bull"]) and h[i] > ob["top"])):
                 ob["mit"], ob["x1"], tot_mit = True, i, tot_mit + 1
@@ -79,9 +70,8 @@ def compute_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=6):
 def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_buy=25, bb_std=2.0, min_lvl=1, st_p=10, st_m=3.0, k_type="Laplace", k_bw=14, k_dev=2.0, piv_len=7, msb_z=0.5, k_short=50, k_long=150):
     df = df.copy()
     df["vol_display"] = df["volume"] / 1000.0 if market == "TW" else df["volume"]
-    for n in [5, 10, 20]: df[f"MA{n}"] = df["close"].rolling(n).mean()
     for n in [20, 50, 200]: df[f"EMA{n}"] = df["close"].ewm(span=n, adjust=False).mean()
-    df["VOL_MA5"] = df["vol_display"].rolling(5).mean()
+    df["MA20"], df["VOL_MA5"] = df["close"].rolling(20).mean(), df["vol_display"].rolling(5).mean()
     pc = df["close"].shift(1)
     tr = pd.concat([df["high"] - df["low"], (df["high"] - pc).abs(), (df["low"] - pc).abs()], axis=1).max(axis=1)
     df["ATR14"] = tr.rolling(14, min_periods=1).mean()
@@ -104,11 +94,6 @@ def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_
     df["KR_SLOPE"] = df["KR"].diff().fillna(0.0)
     df["KR_BULL"], df["KR_BEAR"] = np.where(df["KR_SLOPE"] >= 0, df["KR"], np.nan), np.where(df["KR_SLOPE"] < 0, df["KR"], np.nan)
 
-    up, dn = df["high"].diff(), -df["low"].diff()
-    atr_s = tr.ewm(alpha=1/14, adjust=False).mean().replace(0, np.nan)
-    p_di = 100 * (pd.Series(np.where((up > dn) & (up > 0), up, 0.0), index=df.index).ewm(alpha=1/14, adjust=False).mean() / atr_s)
-    m_di = 100 * (pd.Series(np.where((dn > up) & (dn > 0), dn, 0.0), index=df.index).ewm(alpha=1/14, adjust=False).mean() / atr_s)
-    df["ADX"] = (100 * ((p_di - m_di).abs() / (p_di + m_di).replace(0, np.nan))).ewm(alpha=1/14, adjust=False).mean().fillna(20.0)
     tp = (df["high"] + df["low"] + df["close"]) / 3.0
     s_day = ((df["dt"] - timedelta(hours=12)).dt.date if market == "US" else df["dt"].dt.date) if tf_code != "1d" else df.index // 20
     df["VWAP"] = ((tp * df["volume"]).groupby(s_day).cumsum() / df["volume"].groupby(s_day).cumsum().replace(0, np.nan)).fillna(tp)
@@ -120,6 +105,11 @@ def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_
     df["MACD_DEAD"] = (df["MACD_DIF"] < df["MACD_DEA"]) & (df["MACD_DIF"].shift(1) >= df["MACD_DEA"].shift(1))
     d = df["close"].diff()
     df["RSI"] = (100 - (100 / (1 + (d.clip(lower=0).rolling(14).mean() / (-d.clip(upper=0)).rolling(14).mean().replace(0, np.nan))))).fillna(50.0)
+
+    ma_bias = ((df["close"] - df["EMA50"]) / df["EMA50"].replace(0, np.nan) * 500 + 50).clip(0, 100).fillna(50)
+    vol_rank = (100 - (df["ATR14"] / df["close"]).rolling(50, min_periods=5).rank(pct=True).fillna(0.5) * 100)
+    df["FEAR_GREED"] = (df["RSI"] * 0.45 + ma_bias * 0.35 + vol_rank * 0.20).clip(0, 100).round(1)
+
     sub = df.tail(120); lo, hi = float(sub["low"].min()), float(sub["high"].max())
     edges = np.linspace(lo, hi, 25) if hi > lo else np.linspace(lo - 1, hi + 1, 25)
     idx = np.clip(np.digitize(((sub["high"] + sub["low"] + sub["close"]) / 3.0).to_numpy(), edges) - 1, 0, 23)
@@ -128,10 +118,13 @@ def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_
 
     df, _, _ = compute_luxalgo_msb_ob(df, piv_len, msb_z)
     df, _ = compute_kalman_trend_levels(df, k_short, k_long)
-    vp = np.where(df["vol_display"] > df["VOL_MA5"] * vol_mult, 12.0, np.where(df["vol_display"] > df["VOL_MA5"], 6.0, 0.0))
-    ap = np.where(df["ADX"] >= 25, 12.0, np.where(df["ADX"] >= 20, 7.0, 0.0))
-    df["LONG_SCORE"] = (np.where(df["close"] > df["VWAP"], 14, 0) + np.where(df["ST_DIR"] == 1, 14, 0) + np.where((df["close"] > df["EMA20"]) & (df["EMA20"] > df["EMA50"]), 14, np.where(df["close"] > df["EMA20"], 7, 0)) + np.where((df["MACD_DIF"] > df["MACD_DEA"]) & (df["MACD_HIST"] > 0), 12, np.where(df["MACD_DIF"] > df["MACD_DEA"], 6, 0)) + vp + ap + np.where((df["RSI"] >= 50) & (df["RSI"] < rsi_sell), 8, 0) + np.where(df["K_TREND_UP"], 6, 0) + np.where((df["close"] > df["KR"]) & (df["KR_SLOPE"] > 0), 4, 0) + np.where(df["MSB_BULL"], 8, 0)).astype(int)
-    df["SHORT_SCORE"] = (np.where(df["close"] < df["VWAP"], 14, 0) + np.where(df["ST_DIR"] == -1, 14, 0) + np.where((df["close"] < df["EMA20"]) & (df["EMA20"] < df["EMA50"]), 14, np.where(df["close"] < df["EMA20"], 7, 0)) + np.where((df["MACD_DIF"] < df["MACD_DEA"]) & (df["MACD_HIST"] < 0), 12, np.where(df["MACD_DIF"] < df["MACD_DEA"], 6, 0)) + vp + ap + np.where((df["RSI"] <= 50) & (df["RSI"] > rsi_buy), 8, 0) + np.where(~df["K_TREND_UP"], 6, 0) + np.where((df["close"] < df["KR"]) & (df["KR_SLOPE"] < 0), 4, 0) + np.where(df["MSB_BEAR"], 8, 0)).astype(int)
+    vp = np.where(df["vol_display"] > df["VOL_MA5"] * vol_mult, 14.0, np.where(df["vol_display"] > df["VOL_MA5"], 7.0, 0.0))
+    rp_plus = np.where(df["K_RET_PLUS"] | df["K_RET_PLUS"].shift(1, fill_value=False), 12, 0)
+    rp_x = np.where(df["K_RET_X"] | df["K_RET_X"].shift(1, fill_value=False), 12, 0)
+
+    df["LONG_SCORE"] = np.clip(np.where(df["close"] > df["VWAP"], 15, 0) + np.where(df["ST_DIR"] == 1, 15, 0) + np.where(df["close"] > df["EMA20"], 12, 0) + np.where(df["MACD_DIF"] > df["MACD_DEA"], 12, 0) + vp + np.where((df["RSI"] >= 50) & (df["RSI"] < rsi_sell), 10, 0) + np.where(df["K_TREND_UP"], 10, 0) + np.where(df["MSB_BULL"], 10, 0) + rp_plus, 0, 100).astype(int)
+    df["SHORT_SCORE"] = np.clip(np.where(df["close"] < df["VWAP"], 15, 0) + np.where(df["ST_DIR"] == -1, 15, 0) + np.where(df["close"] < df["EMA20"], 12, 0) + np.where(df["MACD_DIF"] < df["MACD_DEA"], 12, 0) + vp + np.where((df["RSI"] <= 50) & (df["RSI"] > rsi_buy), 10, 0) + np.where(~df["K_TREND_UP"], 10, 0) + np.where(df["MSB_BEAR"], 10, 0) + rp_x, 0, 100).astype(int)
+
     to_l = lambda s: np.select([s >= 80, s >= 66, s >= 52, s >= 38], [5, 4, 3, 2], default=1)
     df["BUY_LVL"], df["SELL_LVL"] = to_l(df["LONG_SCORE"]), to_l(df["SHORT_SCORE"])
     rb, rs = (df["BUY_LVL"] >= min_lvl) & (df["close"] > df["open"]) & (df["LONG_SCORE"] > df["SHORT_SCORE"]), (df["SELL_LVL"] >= min_lvl) & (df["close"] < df["open"]) & (df["SHORT_SCORE"] > df["LONG_SCORE"])
@@ -160,11 +153,11 @@ def scan_realtime_swing_signals(syms, tf="15m", min_lvl=3):
         raw, mkt, tk = fetch_history_raw(s, tf, period="5d")
         if len(raw) < 20: continue
         df = compute_indicators(raw, mkt, tf, min_lvl=min_lvl); lat = df.iloc[-1]; bl, sl = int(lat["BUY_LVL"]), int(lat["SELL_LVL"])
-        k_tag = "Kalman多" if lat["K_TREND_UP"] else "Kalman空"
+        k_tag = ("Kalman多" if lat["K_TREND_UP"] else "Kalman空") + ("(+回踩)" if lat["K_RET_PLUS"] else ("(x回踩)" if lat["K_RET_X"] else ""))
         if bl >= min_lvl and lat["LONG_SCORE"] > lat["SHORT_SCORE"]: act, sc, z = f"🟡 買進 {bl}級", int(lat["LONG_SCORE"]), detect_zones(df.tail(60), "做多")
         elif sl >= min_lvl and lat["SHORT_SCORE"] > lat["LONG_SCORE"]: act, sc, z = f"⚪ 賣空 {sl}級", int(lat["SHORT_SCORE"]), detect_zones(df.tail(60), "賣空")
         else: continue
-        rows.append({"訊號": act, "代號": tk, "卡爾曼趨勢": k_tag, "報價": round(float(lat["close"]), 2), "POC": z["poc"], "總分": f"{sc}分", "操作價": z["pred_entry"], "停利": z["pred_target"], "停損": z["pred_stop"]})
+        rows.append({"訊號": act, "標的": format_sym_name(tk), "趨勢": k_tag, "報價": round(float(lat["close"]), 2), "情緒": int(lat["FEAR_GREED"]), "總分": f"{sc}分", "操作價": z["pred_entry"], "停利": z["pred_target"], "停損": z["pred_stop"]})
     return pd.DataFrame(rows)
 
 def run_weekly_ai_auto_backtest(start_d, end_d, mode="當沖", wk_cap=100000, disc=0.28, m_fee=20, min_sc=60):
@@ -202,6 +195,6 @@ def run_weekly_ai_auto_backtest(start_d, end_d, mode="當沖", wk_cap=100000, di
             ba, sa = (p1 if side=="做多" else p2) * sh, (p2 if side=="做多" else p1) * sh
             pnl = (sa - ba) - max(math.floor(ba*0.001425*disc), m_fee) - max(math.floor(sa*0.001425*disc), m_fee) - math.floor(sa*tax_r)
             day_pnl += pnl
-            logs.append({"週次": wk, "進場日": today, "出場日": sd, "模式": f"{mode}({side})", "標的": f"{tk}({'ETF' if cid.startswith('00') else '個股'})", "AI評分": f"{sc}分", "股數": sh, "進價": round(p1, 2), "出價": round(p2, 2), "淨損益": int(round(pnl)), "週餘額": int(round(cap + day_pnl))})
+            logs.append({"週次": wk, "進場日": today, "出場日": sd, "模式": f"{mode}({side})", "標的": f"{format_sym_name(tk)}({'ETF' if cid.startswith('00') else '個股'})", "AI評分": f"{sc}分", "股數": sh, "進價": round(p1, 2), "出價": round(p2, 2), "淨損益": int(round(pnl)), "週餘額": int(round(cap + day_pnl))})
         cap += day_pnl
     return pd.DataFrame(logs)
