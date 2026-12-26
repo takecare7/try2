@@ -41,7 +41,7 @@ def compute_kalman_trend_levels(df, short_len=50, long_len=150):
     return df, k_boxes[-12:]
 
 def compute_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=6):
-    c, h, l, o, v = df["close"].to_numpy(), df["high"].to_numpy(), df["low"].to_numpy(), df["open"].to_numpy(), df["volume"].to_numpy()
+    c, h, l, o = df["close"].to_numpy(), df["high"].to_numpy(), df["low"].to_numpy(), df["open"].to_numpy()
     n = len(df)
     chg = pd.Series(c).diff().fillna(0.0)
     mom_z = ((chg - chg.rolling(50, min_periods=5).mean()) / chg.rolling(50, min_periods=5).std().replace(0, np.nan)).fillna(0.0).to_numpy()
@@ -146,6 +146,54 @@ def detect_zones(pdf, side="做多", rr=2.5):
         ent = round(float(pdf.tail(5)["low"].min()) - atr*0.15, 2) if c <= vwap else round(min(vwap, poc), 2)
         stp = round(min(ent + atr*1.8, rt*1.008), 2); tgt = round(min(ent - max(stp - ent, atr)*rr, sb), 2)
     return {"pred_entry": ent, "pred_stop": stp, "pred_target": tgt, "poc": round(poc, 2)}
+
+def run_single_stock_backtest(df, market="TW", init_cap=100000, min_sc=60, side_mode="雙向", rr=2.5, disc=0.28):
+    """單一標的深度回測模型（Kalman趨勢 + 回踩訊號 + MSB + 恐懼貪婪過濾）"""
+    trades, cap, pos = [], float(init_cap), None
+    fee_r = 0.001425 * disc if market == "TW" else 0.0005
+    tax_r = 0.0015 if market == "TW" else 0.0
+
+    for i in range(20, len(df)):
+        r = df.iloc[i]
+        c, h, l, atr = float(r["close"]), float(r["high"]), float(r["low"]), float(r["ATR14"] if pd.notna(r["ATR14"]) else r["close"]*0.015)
+        if pos is not None:
+            exit_p, reason = None, ""
+            if pos["side"] == "做多":
+                if l <= pos["stop"]: exit_p, reason = pos["stop"], "觸及停損"
+                elif h >= pos["target"]: exit_p, reason = pos["target"], "達標停利"
+                elif not r["K_TREND_UP"] and r["SHORT_SCORE"] >= 55: exit_p, reason = c, "Kalman轉空"
+            else:
+                if h >= pos["stop"]: exit_p, reason = pos["stop"], "觸及停損"
+                elif l <= pos["target"]: exit_p, reason = pos["target"], "達標停利"
+                elif r["K_TREND_UP"] and r["LONG_SCORE"] >= 55: exit_p, reason = c, "Kalman轉多"
+
+            if exit_p is not None or i == len(df) - 1:
+                if exit_p is None: exit_p, reason = c, "期末平倉"
+                sh = pos["shares"]
+                ba = (pos["entry"] if pos["side"] == "做多" else exit_p) * sh
+                sa = (exit_p if pos["side"] == "做多" else pos["entry"]) * sh
+                pnl = (sa - ba) - (ba + sa) * fee_r - sa * tax_r
+                cap += pnl
+                trades.append({"進場時間": pos["time"], "出場時間": r["date"], "方向": pos["side"], "進場價": round(pos["entry"], 2), "出場價": round(exit_p, 2), "原因": reason, "淨損益": int(round(pnl)), "累計資金": int(round(cap))})
+                pos = None
+        else:
+            can_long = ("賣空" not in side_mode) and r["LONG_SCORE"] >= min_sc and r["K_TREND_UP"] and r["FEAR_GREED"] < 80
+            can_short = ("做多" not in side_mode) and r["SHORT_SCORE"] >= min_sc and (not r["K_TREND_UP"]) and r["FEAR_GREED"] > 20
+            if can_long or can_short:
+                sd = "做多" if can_long else "賣空"
+                sh = max(1, int((cap * 0.95) // c))
+                stp = round(c - atr * 1.8, 2) if sd == "做多" else round(c + atr * 1.8, 2)
+                tgt = round(c + atr * 1.8 * rr, 2) if sd == "做多" else round(c - atr * 1.8 * rr, 2)
+                pos = {"side": sd, "entry": c, "stop": stp, "target": tgt, "shares": sh, "time": r["date"]}
+
+    tdf = pd.DataFrame(trades)
+    if tdf.empty:
+        return tdf, {"總損益": 0, "報酬率": "0.0%", "勝率": "0.0%", "筆數": 0, "盈虧比": "0.0"}
+    wins = tdf[tdf["淨損益"] > 0]["淨損益"]
+    losses = tdf[tdf["淨損益"] <= 0]["淨損益"].abs()
+    pf = round(wins.sum() / losses.sum(), 2) if len(losses) > 0 and losses.sum() > 0 else 9.99
+    tot = int(tdf["淨損益"].sum())
+    return tdf, {"總損益": tot, "報酬率": f"{(tot/init_cap*100):+.1f}%", "勝率": f"{(len(wins)/len(tdf)*100):.1f}%", "筆數": len(tdf), "盈虧比": f"{pf}"}
 
 def scan_realtime_swing_signals(syms, tf="15m", min_lvl=3):
     rows = []
