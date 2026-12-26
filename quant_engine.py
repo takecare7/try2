@@ -1,149 +1,226 @@
-import pandas as pd, numpy as np
-from datetime import timedelta
-from quant_data import fetch_history_raw, format_sym_name
+from datetime import datetime, time, timedelta
+import numpy as np
+import pandas as pd
 
-def _kalman_1d(src, length, r=0.01, q=0.1):
-    n = len(src); est = np.zeros(n)
-    if n == 0: return est
-    est[0] = src[0]; err_est, err_meas, q_step = 1.0, r * max(1, int(length)), q / max(1, int(length))
-    for i in range(1, n):
-        pred = est[i - 1]; kg = err_est / (err_est + err_meas)
-        est[i] = pred + kg * (src[i] - pred); err_est = (1.0 - kg) * err_est + q_step
-    return est
 
-def compute_kalman_trend_levels(df, short_len=50, long_len=150):
-    c, h, l = df["close"].to_numpy(), df["high"].to_numpy(), df["low"].to_numpy(); n = len(df)
-    sk, lk = _kalman_1d(c, short_len), _kalman_1d(c, long_len); tup = sk > lk
-    pc = pd.Series(c).shift(1)
-    tr = pd.concat([df["high"] - df["low"], (df["high"] - pc).abs(), (df["low"] - pc).abs()], axis=1).max(axis=1)
-    atr_h = (tr.rolling(200, min_periods=1).mean() * 0.5).fillna(df["close"] * 0.005).to_numpy()
-    boxes, su, sd, rx, rp = [], np.zeros(n, dtype=bool), np.zeros(n, dtype=bool), np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
-    cb = None
-    for i in range(1, n):
-        if tup[i] and not tup[i-1]:
-            su[i], cb = True, {"x0": i, "x1": i, "top": float(l[i] + atr_h[i]), "bot": float(l[i]), "bull": True}; boxes.append(cb)
-        elif (not tup[i]) and tup[i-1]:
-            sd[i], cb = True, {"x0": i, "x1": i, "top": float(h[i]), "bot": float(h[i] - atr_h[i]), "bull": False}; boxes.append(cb)
-        elif cb is not None: cb["x1"] = i
-        if i >= 2 and cb is not None:
-            if (not cb["bull"]) and h[i] < cb["bot"] and h[i-1] >= cb["bot"]: rx[i-1] = True
-            if cb["bull"] and l[i] > cb["top"] and l[i-1] <= cb["top"]: rp[i-1] = True
-    df["K_SHORT"], df["K_LONG"], df["K_TREND_UP"] = sk, lk, tup
-    df["K_SIG_UP"], df["K_SIG_DN"], df["K_RET_X"], df["K_RET_PLUS"] = su, sd, rx, rp
-    return df, boxes[-12:]
+class QuantEngine:
 
-def compute_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=6):
-    c, h, l, o = df["close"].to_numpy(), df["high"].to_numpy(), df["low"].to_numpy(), df["open"].to_numpy(); n = len(df)
-    chg = pd.Series(c).diff().fillna(0.0)
-    mz = ((chg - chg.rolling(50, min_periods=5).mean()) / chg.rolling(50, min_periods=5).std().replace(0, np.nan)).fillna(0.0).to_numpy()
-    mb, ms = np.zeros(n, dtype=bool), np.zeros(n, dtype=bool); obs, lph, lpl, tot, mit = [], np.nan, np.nan, 0, 0
-    for i in range(pivot_len * 2, n):
-        p = i - pivot_len
-        if h[p] == np.max(h[p - pivot_len : i + 1]): lph = h[p]
-        if l[p] == np.min(l[p - pivot_len : i + 1]): lpl = l[p]
-        ib = (not np.isnan(lph)) and c[i] > lph and c[i-1] <= lph and mz[i] > msb_z
-        is_ = (not np.isnan(lpl)) and c[i] < lpl and c[i-1] >= lpl and mz[i] < -msb_z
-        if ib or is_:
-            if ib: mb[i], lph = True, np.nan
-            else: ms[i], lpl = True, np.nan
-            tot += 1; obi = max(0, i - 1)
-            for k in range(1, min(11, i)):
-                if (ib and c[i-k] < o[i-k]) or (is_ and c[i-k] > o[i-k]): obi = i - k; break
-            obs.append({"x0": obi, "x1": n - 1, "top": float(h[obi]), "bot": float(l[obi]), "bull": ib, "mit": False})
-        for ob in obs:
-            if not ob["mit"] and ((ob["bull"] and l[i] < ob["bot"]) or ((not ob["bull"]) and h[i] > ob["top"])):
-                ob["mit"], ob["x1"], mit = True, i, mit + 1
-    df["MSB_BULL"], df["MSB_BEAR"] = mb, ms
-    return df, obs[-max_obs:], (round((mit / tot) * 100, 1) if tot > 0 else 0.0)
+  def __init__(self):
+    # 記錄訊號冷卻時間，格式: {"2330_早盤半小時爆量起漲": datetime}
+    self.alert_cooldowns = {}
+    self.cooldown_minutes = 15
 
-def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_buy=25, bb_std=2.0, min_lvl=1, st_p=10, st_m=3.0, piv_len=7, msb_z=0.5, k_short=50, k_long=150):
-    df = df.copy(); df["vol_display"] = df["volume"] / 1000.0 if market == "TW" else df["volume"]
-    for n in [20, 50, 200]: df[f"EMA{n}"] = df["close"].ewm(span=n, adjust=False).mean()
-    df["MA20"], df["VOL_MA5"] = df["close"].rolling(20).mean(), df["vol_display"].rolling(5).mean()
-    pc = df["close"].shift(1)
-    tr = pd.concat([df["high"] - df["low"], (df["high"] - pc).abs(), (df["low"] - pc).abs()], axis=1).max(axis=1)
-    df["ATR14"] = tr.rolling(14, min_periods=1).mean()
-    hl2, ca = ((df["high"] + df["low"]) / 2.0).to_numpy(), df["close"].to_numpy()
-    atr_st = tr.ewm(alpha=1/st_p, adjust=False).mean().to_numpy()
-    ub, lb = hl2 + st_m * atr_st, hl2 - st_m * atr_st; stl, std = np.full(len(df), np.nan), np.ones(len(df), dtype=int)
-    for i in range(1, len(df)):
-        if ub[i] >= ub[i-1] and ca[i-1] <= ub[i-1]: ub[i] = ub[i-1]
-        if lb[i] <= lb[i-1] and ca[i-1] >= lb[i-1]: lb[i] = lb[i-1]
-        std[i] = (-1 if ca[i] < lb[i] else 1) if std[i-1] == 1 else (1 if ca[i] > ub[i] else -1)
-        stl[i] = lb[i] if std[i] == 1 else ub[i]
-    df["ST_DIR"], df["ST_UP"], df["ST_DN"] = std, np.where(std == 1, stl, np.nan), np.where(std == -1, stl, np.nan)
+  def _can_trigger_alert(self, stock_id: str, signal_type: str) -> bool:
+    """防洗版機制：同一檔股票的相同訊號在 15 分鐘內不重複觸發"""
+    key = f"{stock_id}_{signal_type}"
+    now = datetime.now()
+    if key in self.alert_cooldowns:
+      if now - self.alert_cooldowns[key] < timedelta(
+          minutes=self.cooldown_minutes
+      ):
+        return False
+    self.alert_cooldowns[key] = now
+    return True
 
-    tp = (df["high"] + df["low"] + df["close"]) / 3.0
-    sd = ((df["dt"] - timedelta(hours=12)).dt.date if market == "US" else df["dt"].dt.date) if tf_code != "1d" else df.index // 20
-    df["VWAP"] = ((tp * df["volume"]).groupby(sd).cumsum() / df["volume"].groupby(sd).cumsum().replace(0, np.nan)).fillna(tp)
-    df["BB_UPPER"], df["BB_LOWER"] = df["MA20"] + bb_std * df["close"].rolling(20).std(), df["MA20"] - bb_std * df["close"].rolling(20).std()
-    df["MACD_DIF"] = df["close"].ewm(span=12, adjust=False).mean() - df["close"].ewm(span=26, adjust=False).mean()
-    df["MACD_DEA"] = df["MACD_DIF"].ewm(span=9, adjust=False).mean(); df["MACD_HIST"] = (df["MACD_DIF"] - df["MACD_DEA"]) * 2
-    df["MACD_GOLD"] = (df["MACD_DIF"] > df["MACD_DEA"]) & (df["MACD_DIF"].shift(1) <= df["MACD_DEA"].shift(1))
-    df["MACD_DEAD"] = (df["MACD_DIF"] < df["MACD_DEA"]) & (df["MACD_DIF"].shift(1) >= df["MACD_DEA"].shift(1))
-    d = df["close"].diff()
-    df["RSI"] = (100 - (100 / (1 + (d.clip(lower=0).rolling(14).mean() / (-d.clip(upper=0)).rolling(14).mean().replace(0, np.nan))))).fillna(50.0)
-    df["FEAR_GREED"] = (df["RSI"] * 0.45 + ((df["close"] - df["EMA50"]) / df["EMA50"].replace(0, np.nan) * 500 + 50).clip(0, 100).fillna(50) * 0.35 + (100 - (df["ATR14"] / df["close"]).rolling(50, min_periods=5).rank(pct=True).fillna(0.5) * 100) * 0.20).clip(0, 100).round(1)
+  def calculate_vwap(self, df: pd.DataFrame) -> pd.Series:
+    """計算當日即時成交均價 (VWAP)"""
+    typical_price = (df["High"] + df["Low"] + df["Close"]) / 3
+    cum_vol = df["Volume"].cumsum()
+    # 避免除以零
+    cum_vol = cum_vol.replace(0, np.nan)
+    vwap = (typical_price * df["Volume"]).cumsum() / cum_vol
+    return vwap.bfill()
 
-    sub = df.tail(120); lo, hi = float(sub["low"].min()), float(sub["high"].max())
-    edges = np.linspace(lo, hi, 25) if hi > lo else np.linspace(lo - 1, hi + 1, 25)
-    idx = np.clip(np.digitize(((sub["high"] + sub["low"] + sub["close"]) / 3.0).to_numpy(), edges) - 1, 0, 23)
-    best = int(np.argmax(np.bincount(idx, weights=sub["volume"].to_numpy(), minlength=24)))
-    df["POC"] = round(float((edges[best] + edges[best + 1]) / 2.0), 2)
+  def calculate_kalman_levels(
+      self, df: pd.DataFrame, process_noise=0.01, measurement_noise=0.1
+  ) -> pd.Series:
+    """計算簡化版 Kalman Filter 趨勢線 (供日K或分K趨勢過濾)"""
+    prices = df["Close"].values
+    n = len(prices)
+    kalman = np.zeros(n)
+    if n == 0:
+      return pd.Series(kalman, index=df.index)
 
-    df, _, _ = compute_luxalgo_msb_ob(df, piv_len, msb_z); df, _ = compute_kalman_trend_levels(df, k_short, k_long)
-    vp = np.where(df["vol_display"] > df["VOL_MA5"] * vol_mult, 14.0, np.where(df["vol_display"] > df["VOL_MA5"], 8.0, 0.0))
-    rp = np.where(df["K_RET_PLUS"] | df["K_RET_PLUS"].shift(1, fill_value=False), 14, 0)
-    rx = np.where(df["K_RET_X"] | df["K_RET_X"].shift(1, fill_value=False), 14, 0)
+    est = prices[0]
+    err_est = 1.0
+    for i in range(n):
+      pred = est
+      err_pred = err_est + process_noise
+      gain = err_pred / (err_pred + measurement_noise)
+      est = pred + gain * (prices[i] - pred)
+      err_est = (1 - gain) * err_pred
+      kalman[i] = est
+    return pd.Series(kalman, index=df.index)
 
-    df["LONG_SCORE"] = np.clip(np.where(df["close"] >= df["VWAP"], 16, 0) + np.where(df["ST_DIR"] == 1, 16, 0) + np.where(df["close"] > df["EMA20"], 14, 0) + np.where(df["MACD_DIF"] >= df["MACD_DEA"], 12, 0) + vp + np.where((df["RSI"] >= 48) & (df["RSI"] < rsi_sell), 10, 0) + np.where(df["K_TREND_UP"], 14, 0) + np.where(df["MSB_BULL"], 10, 0) + rp, 0, 100).astype(int)
-    df["SHORT_SCORE"] = np.clip(np.where(df["close"] <= df["VWAP"], 16, 0) + np.where(df["ST_DIR"] == -1, 16, 0) + np.where(df["close"] < df["EMA20"], 14, 0) + np.where(df["MACD_DIF"] <= df["MACD_DEA"], 12, 0) + vp + np.where((df["RSI"] <= 52) & (df["RSI"] > rsi_buy), 10, 0) + np.where(~df["K_TREND_UP"], 14, 0) + np.where(df["MSB_BEAR"], 10, 0) + rx, 0, 100).astype(int)
+  def scan_realtime_intraday_signals(
+      self,
+      stock_id: str,
+      stock_name: str,
+      df_1m: pd.DataFrame,
+      prev_day_vol: float,
+      current_time: time = None,
+  ) -> list:
+    """盤中即時監控主引擎 (開盤半小時、1小時內大量進出點偵測)
 
-    to_l = lambda s: np.select([s >= 80, s >= 66, s >= 52, s >= 38], [5, 4, 3, 2], default=1)
-    df["BUY_LVL"], df["SELL_LVL"] = to_l(df["LONG_SCORE"]), to_l(df["SHORT_SCORE"])
-    rb, rs = (df["BUY_LVL"] >= min_lvl) & (df["close"] > df["open"]) & (df["LONG_SCORE"] > df["SHORT_SCORE"]), (df["SELL_LVL"] >= min_lvl) & (df["close"] < df["open"]) & (df["SHORT_SCORE"] > df["LONG_SCORE"])
-    sb, ss, li, lt = np.zeros(len(df), dtype=bool), np.zeros(len(df), dtype=bool), -99, ""
-    for i in range(len(df)):
-        if i - li < 4: continue
-        if rb.iloc[i] and lt != "B": sb[i], li, lt = True, i, "B"
-        elif rs.iloc[i] and lt != "S": ss[i], li, lt = True, i, "S"
-    df["STAR_BUY"], df["STAR_SELL"] = sb, ss
-    return df
+    :param stock_id: 股票代號
+    :param stock_name: 股票名稱
+    :param df_1m: 當日 1 分鐘 K 線 DataFrame (需含 Open, High, Low, Close, Volume，單位：張)
+    :param prev_day_vol: 昨日總成交量 (張)
+    :param current_time: 當前時間 (測試回測時可手動傳入，實盤預設抓系統時間)
+    :return: 觸發的提醒訊息列表 (list of dict)
+    """
+    alerts = []
 
-def analyze_full_strategy_consensus(pdf, obs, rr=1.25):
-    lat = pdf.iloc[-1]; c = float(lat["close"]); atr = float(lat["ATR14"] if pd.notna(lat["ATR14"]) and lat["ATR14"] > 0 else c * 0.015)
-    poc, vwap = float(lat.get("POC", c)), float(lat["VWAP"])
-    bob, sob = [o for o in obs if o["bull"] and not o["mit"]], [o for o in obs if (not o["bull"]) and not o["mit"]]
-    votes = [("Kalman", 1 if lat["K_TREND_UP"] else -1), ("Supertrend", 1 if lat["ST_DIR"] == 1 else -1), ("EMA均線", 1 if (c > lat["EMA20"] and lat["EMA20"] >= lat["EMA50"]) else (-1 if (c < lat["EMA20"] and lat["EMA20"] <= lat["EMA50"]) else 0)), ("VWAP", 1 if c >= vwap else -1), ("MACD", 1 if lat["MACD_HIST"] >= 0 else -1), ("訂單塊", 1 if len(bob) > len(sob) else (-1 if len(sob) > len(bob) else 0))]
-    bc, sc = sum(1 for _, v in votes if v == 1), sum(1 for _, v in votes if v == -1)
-    lsc, ssc = int(lat["LONG_SCORE"]), int(lat["SHORT_SCORE"])
-    if bc >= 4 and lsc >= ssc:
-        reg, act = "🟢 強勢多頭共振", "建議偏多操作"
-        ent = round(max(bob[-1]["top"] if bob else min(vwap, poc), min(c, (vwap + lat["EMA20"]) / 2.0)), 2)
-        if abs(ent - c) > atr * 1.2: ent = round(c - atr * 0.25, 2)
-        stp = round(ent - atr * 1.5, 2); tp1 = round(ent + (ent - stp) * rr, 2); tp2 = round(ent + (ent - stp) * (rr + 0.8), 2)
-    elif sc >= 4 and ssc > lsc:
-        reg, act = "🔴 強勢空頭共振", "建議偏空操作"
-        ent = round(min(sob[-1]["bot"] if sob else max(vwap, poc), max(c, (vwap + lat["EMA20"]) / 2.0)), 2)
-        if abs(ent - c) > atr * 1.2: ent = round(c + atr * 0.25, 2)
-        stp = round(ent + atr * 1.5, 2); tp1 = round(ent - (stp - ent) * rr, 2); tp2 = round(ent - (stp - ent) * (rr + 0.8), 2)
-    else:
-        reg, act = "🟡 震盪整理", "區間高出低進"
-        ent = round(min(vwap, poc), 2) if lsc >= ssc else round(max(vwap, poc), 2)
-        stp = round(ent - atr * 1.3, 2) if lsc >= ssc else round(ent + atr * 1.3, 2)
-        tp1 = round(ent + atr * 1.5, 2) if lsc >= ssc else round(ent - atr * 1.5, 2)
-        tp2 = round(float(pdf.tail(40)["high"].max()), 2) if lsc >= ssc else round(float(pdf.tail(40)["low"].min()), 2)
-    return {"regime": reg, "action": act, "bull_cnt": bc, "bear_cnt": sc, "pred_entry": ent, "pred_stop": stp, "pred_target": tp1, "pred_tp2": tp2, "poc": round(poc, 2), "detail": "｜".join([f"{k}:{'多' if v==1 else ('空' if v==-1 else '平')}" for k, v in votes])}
+    # 1. 基礎資料與流動性防呆過濾
+    if df_1m is None or len(df_1m) < 6:
+      return alerts  # 09:05 前不發訊號，過濾集合競價雜訊
 
-def scan_realtime_swing_signals(syms, tf="15m", min_lvl=3):
-    rows = []
-    for s in syms:
-        raw, mkt, tk = fetch_history_raw(s, tf, period="5d")
-        if len(raw) < 20: continue
-        df = compute_indicators(raw, mkt, tf, min_lvl=min_lvl); lat = df.iloc[-1]; bl, sl = int(lat["BUY_LVL"]), int(lat["SELL_LVL"])
-        z = analyze_full_strategy_consensus(df.tail(60), [])
-        if bl >= min_lvl and lat["LONG_SCORE"] > lat["SHORT_SCORE"]: act, sc = f"🟡 買進 {bl}級", int(lat["LONG_SCORE"])
-        elif sl >= min_lvl and lat["SHORT_SCORE"] > lat["LONG_SCORE"]: act, sc = f"⚪ 賣空 {sl}級", int(lat["SHORT_SCORE"])
-        else: continue
-        rows.append({"訊號": act, "標的": format_sym_name(tk), "綜合研判": z["regime"], "報價": round(float(lat["close"]), 2), "情緒": int(lat["FEAR_GREED"]), "總分": f"{sc}分", "建議進場": z["pred_entry"], "停利": z["pred_target"], "停損": z["pred_stop"]})
-    return pd.DataFrame(rows)
+    if prev_day_vol < 1500:
+      return alerts  # 排除昨日成交量低於 1,500 張的冷門股
+
+    current_price = float(df_1m["Close"].iloc[-1])
+    if not (15.0 <= current_price <= 1000.0):
+      return alerts  # 排除低於15元(跳動過大)或高於1000元(單張本金過高)標的
+
+    now_t = current_time if current_time is not None else datetime.now().time()
+
+    # 2. 計算盤中關鍵數據
+    df_1m = df_1m.copy()
+    df_1m["VWAP"] = self.calculate_vwap(df_1m)
+    vwap = float(df_1m["VWAP"].iloc[-1])
+    cum_vol = float(df_1m["Volume"].sum())
+    vol_ratio = cum_vol / prev_day_vol if prev_day_vol > 0 else 0
+
+    # 開盤前 5 分鐘 (09:00 ~ 09:05) 高低點基準
+    first_5m_high = float(df_1m["High"].iloc[:5].max())
+    first_5m_low = float(df_1m["Low"].iloc[:5].min())
+    open_price = float(df_1m["Open"].iloc[0])
+
+    # 單分鐘最新成交金額 (台幣：股價 * 張數 * 1000)
+    latest_vol = float(df_1m["Volume"].iloc[-1])
+    latest_amount = current_price * latest_vol * 1000
+    gain_pct = (
+        (current_price - open_price) / open_price if open_price > 0 else 0
+    )
+
+    # ==========================================
+    # 訊號 A：開盤半小時內 (09:05 ~ 09:30) 爆量突破/跌破
+    # ==========================================
+    if time(9, 5) <= now_t <= time(9, 30):
+      # A1. 早盤爆量起漲 (做多進場點)
+      if (
+          vol_ratio >= 0.40
+          and current_price > first_5m_high
+          and current_price > vwap
+      ):
+        sig_name = "早盤半小時爆量起漲"
+        if self._can_trigger_alert(stock_id, sig_name):
+          alerts.append({
+              "time": now_t.strftime("%H:%M:%S"),
+              "stock_id": stock_id,
+              "stock_name": stock_name,
+              "type": "BUY",
+              "signal": sig_name,
+              "price": current_price,
+              "vwap": round(vwap, 2),
+              "msg": (
+                  f"🔥 [{sig_name}] {stock_id} {stock_name} 現價:{current_price} |"
+                  f" 累積量已達昨量 {vol_ratio:.1%}，突破早盤高點({first_5m_high})並站穩均價線！"
+              ),
+          })
+
+      # A2. 早盤帶量下殺 (做空/停損點)
+      elif (
+          vol_ratio >= 0.40
+          and current_price < first_5m_low
+          and current_price < vwap
+      ):
+        sig_name = "早盤半小時帶量下殺"
+        if self._can_trigger_alert(stock_id, sig_name):
+          alerts.append({
+              "time": now_t.strftime("%H:%M:%S"),
+              "stock_id": stock_id,
+              "stock_name": stock_name,
+              "type": "SELL",
+              "signal": sig_name,
+              "price": current_price,
+              "vwap": round(vwap, 2),
+              "msg": (
+                  f"❄️ [{sig_name}] {stock_id} {stock_name} 現價:{current_price} |"
+                  f" 累積量已達昨量 {vol_ratio:.1%}，跌破早盤低點({first_5m_low})且壓在均價線下！"
+              ),
+          })
+
+    # ==========================================
+    # 訊號 B：開盤 1 小時內 (09:05 ~ 10:00) 主力大單連續敲進/倒貨
+    # ==========================================
+    if time(9, 5) <= now_t <= time(10, 0):
+      # 單分鐘成交金額 >= 1,500 萬台幣 (代表連續多筆 500 萬以上大單敲進)
+      if latest_amount >= 15_000_000:
+        is_bullish = current_price >= vwap and current_price >= float(
+            df_1m["Open"].iloc[-1]
+        )
+        sig_name = "主力大單急拉買進" if is_bullish else "主力大單急殺倒貨"
+        if self._can_trigger_alert(stock_id, sig_name):
+          alerts.append({
+              "time": now_t.strftime("%H:%M:%S"),
+              "stock_id": stock_id,
+              "stock_name": stock_name,
+              "type": "BUY" if is_bullish else "SELL",
+              "signal": sig_name,
+              "price": current_price,
+              "vwap": round(vwap, 2),
+              "msg": (
+                  f"⚡ [{sig_name}] {stock_id} {stock_name} 單分鐘爆出"
+                  f" {latest_amount/10000:.0f} 萬大單，現價:{current_price} (VWAP:{vwap:.2f})"
+              ),
+          })
+
+    # ==========================================
+    # 訊號 C：全時段高檔爆量轉弱 (停利/出場警告)
+    # ==========================================
+    if gain_pct >= 0.05 and current_price < vwap:
+      sig_name = "高檔跌破均價出場警告"
+      if self._can_trigger_alert(stock_id, sig_name):
+        alerts.append({
+            "time": now_t.strftime("%H:%M:%S"),
+            "stock_id": stock_id,
+            "stock_name": stock_name,
+            "type": "EXIT",
+            "signal": sig_name,
+            "price": current_price,
+            "vwap": round(vwap, 2),
+            "msg": (
+                f"⚠️ [{sig_name}] {stock_id} {stock_name} 漲幅逾 {gain_pct:.1%}"
+                f" 但跌破均價線({vwap:.2f})，慎防隔日沖主力倒貨！"
+            ),
+        })
+
+    # ==========================================
+    # 訊號 D：10:00 後量縮回測 VWAP 不破 (二次安全上車點)
+    # ==========================================
+    if now_t > time(10, 0) and gain_pct >= 0.02:
+      avg_vol_1m = df_1m["Volume"].mean()
+      # 股價貼近 VWAP (誤差 0.5% 內) 且當前量縮至早盤均量的 35% 以下，且收紅K
+      near_vwap = abs(current_price - vwap) / vwap <= 0.005
+      is_shrink_vol = latest_vol <= (avg_vol_1m * 0.35)
+      is_green_k = current_price > float(df_1m["Open"].iloc[-1])
+
+      if near_vwap and is_shrink_vol and is_green_k:
+        sig_name = "量縮回測均價二次進場"
+        if self._can_trigger_alert(stock_id, sig_name):
+          alerts.append({
+              "time": now_t.strftime("%H:%M:%S"),
+              "stock_id": stock_id,
+              "stock_name": stock_name,
+              "type": "BUY",
+              "signal": sig_name,
+              "price": current_price,
+              "vwap": round(vwap, 2),
+              "msg": (
+                  f"🎯 [{sig_name}] {stock_id} {stock_name} 量縮回測 VWAP({vwap:.2f})"
+                  f" 獲支撐轉紅，現價:{current_price}"
+              ),
+          })
+
+    return alerts
