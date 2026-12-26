@@ -1,8 +1,43 @@
 import pandas as pd, numpy as np, math
 from datetime import datetime, timedelta
-from quant_data import fetch_history_raw
+from quant_data import fetch_history_raw, fetch_twse_all_liquid
 
-def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_buy=25, bb_std=2.0, min_lvl=1, st_p=10, st_m=3.0, k_type="Laplace", k_bw=14, k_dev=2.0):
+def compute_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=8):
+    """LuxAlgo Market Structure Break (MSB) & Order Block (OB) 機率模型"""
+    c, h, l, o, v = df["close"].to_numpy(), df["high"].to_numpy(), df["low"].to_numpy(), df["open"].to_numpy(), df["volume"].to_numpy()
+    n = len(df)
+    chg = pd.Series(c).diff().fillna(0.0)
+    mom_z = ((chg - chg.rolling(50, min_periods=5).mean()) / chg.rolling(50, min_periods=5).std().replace(0, np.nan)).fillna(0.0).to_numpy()
+    vol_pct = pd.Series(v).rolling(100, min_periods=5).rank(pct=True).fillna(0.5).to_numpy() * 100.0
+    
+    msb_bull, msb_bear = np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
+    obs, last_ph, last_pl, tot_obs, tot_mit = [], np.nan, np.nan, 0, 0
+    for i in range(pivot_len * 2, n):
+        p_idx = i - pivot_len
+        if h[p_idx] == np.max(h[p_idx - pivot_len : i + 1]): last_ph = h[p_idx]
+        if l[p_idx] == np.min(l[p_idx - pivot_len : i + 1]): last_pl = l[p_idx]
+        
+        is_b = (not np.isnan(last_ph)) and c[i] > last_ph and c[i-1] <= last_ph and mom_z[i] > msb_z
+        is_s = (not np.isnan(last_pl)) and c[i] < last_pl and c[i-1] >= last_pl and mom_z[i] < -msb_z
+        if is_b or is_s:
+            if is_b: msb_bull[i], last_ph = True, np.nan
+            else: msb_bear[i], last_pl = True, np.nan
+            tot_obs += 1
+            ob_i = max(0, i - 1)
+            for k in range(1, min(11, i)):
+                if (is_b and c[i-k] < o[i-k]) or (is_s and c[i-k] > o[i-k]): ob_i = i - k; break
+            sc = min(100.0, abs(mom_z[i]) * 20.0 + vol_pct[i] * 0.5)
+            obs.append({"x0": ob_i, "x1": n - 1, "top": float(h[ob_i]), "bot": float(l[ob_i]), "poc": round((h[ob_i]+l[ob_i])/2, 2), "bull": is_b, "score": round(sc, 0), "hpz": sc > 80, "mit": False})
+            
+        for ob in obs:
+            if not ob["mit"]:
+                if (ob["bull"] and l[i] < ob["bot"]) or ((not ob["bull"]) and h[i] > ob["top"]):
+                    ob["mit"], ob["x1"], tot_mit = True, i, tot_mit + 1
+    df["MSB_BULL"], df["MSB_BEAR"], df["MOM_Z"] = msb_bull, msb_bear, mom_z
+    eff = round((tot_mit / tot_obs) * 100, 1) if tot_obs > 0 else 0.0
+    return df, obs[-max_obs:], eff
+
+def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_buy=25, bb_std=2.0, min_lvl=1, st_p=10, st_m=3.0, k_type="Laplace", k_bw=14, k_dev=2.0, piv_len=7, msb_z=0.5):
     df = df.copy()
     df["vol_display"] = df["volume"] / 1000.0 if market == "TW" else df["volume"]
     for n in [5, 10, 20]: df[f"MA{n}"] = df["close"].rolling(n).mean()
@@ -52,13 +87,14 @@ def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_
     sub = df.tail(120); lo, hi = float(sub["low"].min()), float(sub["high"].max())
     edges = np.linspace(lo, hi, 25) if hi > lo else np.linspace(lo - 1, hi + 1, 25)
     idx = np.clip(np.digitize(((sub["high"] + sub["low"] + sub["close"]) / 3.0).to_numpy(), edges) - 1, 0, 23)
-    poc = round(float((edges[int(np.argmax(np.bincount(idx, weights=sub["volume"].to_numpy(), minlength=24)))] + edges[int(np.argmax(np.bincount(idx, weights=sub["volume"].to_numpy(), minlength=24))) + 1]) / 2.0), 2)
-    df["POC"] = poc
+    best = int(np.argmax(np.bincount(idx, weights=sub["volume"].to_numpy(), minlength=24)))
+    poc = round(float((edges[best] + edges[best + 1]) / 2.0), 2); df["POC"] = poc
 
-    vp = np.where(df["vol_display"] > df["VOL_MA5"] * 1.3, 12.0, np.where(df["vol_display"] > df["VOL_MA5"], 6.0, 0.0))
+    df, _, _ = compute_luxalgo_msb_ob(df, piv_len, msb_z)
+    vp = np.where(df["vol_display"] > df["VOL_MA5"] * vol_mult, 12.0, np.where(df["vol_display"] > df["VOL_MA5"], 6.0, 0.0))
     ap = np.where(df["ADX"] >= 25, 12.0, np.where(df["ADX"] >= 20, 7.0, 0.0))
-    df["LONG_SCORE"] = (np.where(df["close"] > df["VWAP"], 14, 0) + np.where(df["ST_DIR"] == 1, 14, 0) + np.where((df["close"] > df["EMA20"]) & (df["EMA20"] > df["EMA50"]), 14, np.where(df["close"] > df["EMA20"], 7, 0)) + np.where((df["MACD_DIF"] > df["MACD_DEA"]) & (df["MACD_HIST"] > 0), 12, np.where(df["MACD_DIF"] > df["MACD_DEA"], 6, 0)) + vp + ap + np.where((df["RSI"] >= 50) & (df["RSI"] < rsi_sell), 8, 0) + np.where(df["K"] > df["D"], 4, 0) + np.where((df["close"] > df["KR"]) & (df["KR_SLOPE"] > 0), 6, 0) + np.where(df["close"] >= poc, 4, 0)).astype(int)
-    df["SHORT_SCORE"] = (np.where(df["close"] < df["VWAP"], 14, 0) + np.where(df["ST_DIR"] == -1, 14, 0) + np.where((df["close"] < df["EMA20"]) & (df["EMA20"] < df["EMA50"]), 14, np.where(df["close"] < df["EMA20"], 7, 0)) + np.where((df["MACD_DIF"] < df["MACD_DEA"]) & (df["MACD_HIST"] < 0), 12, np.where(df["MACD_DIF"] < df["MACD_DEA"], 6, 0)) + vp + ap + np.where((df["RSI"] <= 50) & (df["RSI"] > rsi_buy), 8, 0) + np.where(df["K"] < df["D"], 4, 0) + np.where((df["close"] < df["KR"]) & (df["KR_SLOPE"] < 0), 6, 0) + np.where(df["close"] <= poc, 4, 0)).astype(int)
+    df["LONG_SCORE"] = (np.where(df["close"] > df["VWAP"], 14, 0) + np.where(df["ST_DIR"] == 1, 14, 0) + np.where((df["close"] > df["EMA20"]) & (df["EMA20"] > df["EMA50"]), 14, np.where(df["close"] > df["EMA20"], 7, 0)) + np.where((df["MACD_DIF"] > df["MACD_DEA"]) & (df["MACD_HIST"] > 0), 12, np.where(df["MACD_DIF"] > df["MACD_DEA"], 6, 0)) + vp + ap + np.where((df["RSI"] >= 50) & (df["RSI"] < rsi_sell), 8, 0) + np.where(df["K"] > df["D"], 4, 0) + np.where((df["close"] > df["KR"]) & (df["KR_SLOPE"] > 0), 6, 0) + np.where(df["MSB_BULL"], 8, 0)).astype(int)
+    df["SHORT_SCORE"] = (np.where(df["close"] < df["VWAP"], 14, 0) + np.where(df["ST_DIR"] == -1, 14, 0) + np.where((df["close"] < df["EMA20"]) & (df["EMA20"] < df["EMA50"]), 14, np.where(df["close"] < df["EMA20"], 7, 0)) + np.where((df["MACD_DIF"] < df["MACD_DEA"]) & (df["MACD_HIST"] < 0), 12, np.where(df["MACD_DIF"] < df["MACD_DEA"], 6, 0)) + vp + ap + np.where((df["RSI"] <= 50) & (df["RSI"] > rsi_buy), 8, 0) + np.where(df["K"] < df["D"], 4, 0) + np.where((df["close"] < df["KR"]) & (df["KR_SLOPE"] < 0), 6, 0) + np.where(df["MSB_BEAR"], 8, 0)).astype(int)
     to_l = lambda s: np.select([s >= 80, s >= 66, s >= 52, s >= 38], [5, 4, 3, 2], default=1)
     df["BUY_LVL"], df["SELL_LVL"] = to_l(df["LONG_SCORE"]), to_l(df["SHORT_SCORE"])
     rb, rs = (df["BUY_LVL"] >= min_lvl) & (df["close"] > df["open"]) & (df["LONG_SCORE"] > df["SHORT_SCORE"]), (df["SELL_LVL"] >= min_lvl) & (df["close"] < df["open"]) & (df["SHORT_SCORE"] > df["LONG_SCORE"])
@@ -87,13 +123,16 @@ def scan_realtime_swing_signals(syms, tf="15m", min_lvl=3):
         raw, mkt, tk = fetch_history_raw(s, tf, period="5d")
         if len(raw) < 20: continue
         df = compute_indicators(raw, mkt, tf, min_lvl=min_lvl); lat = df.iloc[-1]; bl, sl = int(lat["BUY_LVL"]), int(lat["SELL_LVL"])
+        msb_tag = "🔥MSB突破" if (lat["MSB_BULL"] or lat["MSB_BEAR"]) else ("多頭結構" if lat["ST_DIR"]==1 else "空頭結構")
         if bl >= min_lvl and lat["LONG_SCORE"] > lat["SHORT_SCORE"]: act, sc, z = f"🟡 買進 {bl}級", int(lat["LONG_SCORE"]), detect_zones(df.tail(60), "做多")
         elif sl >= min_lvl and lat["SHORT_SCORE"] > lat["LONG_SCORE"]: act, sc, z = f"⚪ 賣空 {sl}級", int(lat["SHORT_SCORE"]), detect_zones(df.tail(60), "賣空")
         else: continue
-        rows.append({"訊號": act, "代號": tk, "市場": "🇹🇼台" if mkt=="TW" else "🇺🇸美", "報價": round(float(lat["close"]), 2), "ST": "多" if lat["ST_DIR"]==1 else "空", "POC": z["poc"], "總分": f"{sc}分", "操作價": z["pred_entry"], "停利": z["pred_target"], "停損": z["pred_stop"]})
+        rows.append({"訊號": act, "代號": tk, "結構": msb_tag, "報價": round(float(lat["close"]), 2), "POC": z["poc"], "總分": f"{sc}分", "操作價": z["pred_entry"], "停利": z["pred_target"], "停損": z["pred_stop"]})
     return pd.DataFrame(rows)
 
-def run_weekly_100k_backtest(syms, start_d, end_d, mode="當沖", wk_cap=100000, disc=0.28, m_fee=20, min_sc=60):
+def run_weekly_ai_auto_backtest(start_d, end_d, mode="當沖", wk_cap=100000, disc=0.28, m_fee=20, min_sc=60):
+    """全市場 AI 自動海選與每週 10 萬資金池模擬（無需指定清單，自動挑出符合資金條件之個股與ETF）"""
+    syms = fetch_twse_all_liquid(max_price=(wk_cap / 1000.0) * 0.95, top_n=35)
     is_dt = ("當沖" in mode); data_map = {}
     for s in syms:
         raw, mkt, tk = fetch_history_raw(s, "1d", start_d, end_d)
@@ -111,77 +150,22 @@ def run_weekly_100k_backtest(syms, start_d, end_d, mode="當沖", wk_cap=100000,
         for tk, df in data_map.items():
             if today in df.index and (is_dt or tmr in df.index):
                 r, pr = df.loc[today], df.iloc[df.index.get_loc(today) - 1]
+                if pr["close"] * 1000 > cap: continue  # 嚴格檢查1張不超過當前週餘額
                 if int(pr["LONG_SCORE"]) >= min_sc and pr["ST_DIR"] == 1: cands.append((tk, "做多", int(pr["LONG_SCORE"]), r, df.loc[tmr] if tmr in df.index else r))
                 elif int(pr["SHORT_SCORE"]) >= min_sc and pr["ST_DIR"] == -1: cands.append((tk, "賣空", int(pr["SHORT_SCORE"]), r, df.loc[tmr] if tmr in df.index else r))
         cands.sort(key=lambda x: x[2], reverse=True); picks = cands[:2]
-        if not picks or cap < 5000: continue
+        if not picks or cap < 10000: continue
         alloc, day_pnl = min(cap / len(picks), wk_cap * 0.5), 0.0
         for tk, side, sc, r, nr in picks:
             p1, p2, sd = float(r["open"] if is_dt else r["close"]), float(r["close"] if is_dt else nr["open"]), (today if is_dt else tmr)
-            sh = int(alloc // p1)
+            lots = int(alloc // (p1 * 1000))
+            sh = lots * 1000 if lots >= 1 else int(alloc // p1)
             if sh <= 0: continue
             cid = tk.replace(".TW", "").replace(".TWO", "")
             tax_r = 0.001 if cid.startswith("00") else (0.0015 if is_dt else 0.003)
             ba, sa = (p1 if side=="做多" else p2) * sh, (p2 if side=="做多" else p1) * sh
             pnl = (sa - ba) - max(math.floor(ba*0.001425*disc), m_fee) - max(math.floor(sa*0.001425*disc), m_fee) - math.floor(sa*tax_r)
             day_pnl += pnl
-            logs.append({"週次": wk, "進場日": today, "出場日": sd, "模式": f"{mode}({side})", "標的": f"{tk}({'ETF' if cid.startswith('00') else '個股'})", "評分": f"{sc}分", "股數": sh, "進價": round(p1, 2), "出價": round(p2, 2), "淨損益": int(round(pnl)), "週餘額": int(round(cap + day_pnl))})
+            logs.append({"週次": wk, "進場日": today, "出場日": sd, "模式": f"{mode}({side})", "標的": f"{tk}({'ETF' if cid.startswith('00') else '個股'})", "AI評分": f"{sc}分", "股數": sh, "進價": round(p1, 2), "出價": round(p2, 2), "淨損益": int(round(pnl)), "週餘額": int(round(cap + day_pnl))})
         cap += day_pnl
     return pd.DataFrame(logs)
-
-def run_backtest_single(sym, d_str, side, strat, lots, us_usd, disc, m_fee, min_sc, min_adx, be_pct, tp_pct, atr_tr, d_filt, g_hr, max_t):
-    is_l, is_pb = ("做多" in side), ("回踩" in strat); stag = "🟡做多" if is_l else "⚪賣空"; tdt = datetime.strptime(d_str, "%Y-%m-%d")
-    df_all, mkt, tk = fetch_history_raw(sym, "5m", (tdt - timedelta(days=7)).strftime("%Y-%m-%d"), (tdt + timedelta(days=3)).strftime("%Y-%m-%d"))
-    mlbl = "🇹🇼台" if mkt == "TW" else "🇺🇸美"
-    if df_all.empty: return {"代號": tk, "市場": mlbl, "方向": stag, "級數": "-", "交易次數": 0, "淨損益金額": 0, "報酬(%)": 0.0, "出場原因": "❌無資料", "進出明細": "-"}
-    df_all = compute_indicators(df_all, mkt, "5m")
-    if mkt == "TW": prv, day = df_all[df_all["date"] < d_str], df_all[df_all["date"].str.startswith(d_str)].reset_index(drop=True)
-    else: st_t, ed_t = tdt + timedelta(hours=20), tdt + timedelta(days=1, hours=6); prv, day = df_all[df_all["dt"] < st_t], df_all[(df_all["dt"] >= st_t) & (df_all["dt"] <= ed_t)].reset_index(drop=True)
-    if len(day) < 6: return {"代號": tk, "市場": mlbl, "方向": stag, "級數": "-", "交易次數": 0, "淨損益金額": 0, "報酬(%)": 0.0, "出場原因": "💤休市", "進出明細": "-"}
-    if d_filt and len(prv) >= 20:
-        dc, dma = float(prv["close"].iloc[-1]), float(prv["close"].tail(250).mean())
-        if (is_l and dc < dma*0.992) or (not is_l and dc > dma*1.008): return {"代號": tk, "市場": mlbl, "方向": stag, "級數": "-", "交易次數": 0, "淨損益金額": 0, "報酬(%)": 0.0, "出場原因": "🛡️日線逆勢擋下", "進出明細": "-"}
-    dop = float(day.iloc[0]["open"]); lt = max(1, int(lots)) if mkt == "TW" else max(1, int(us_usd // dop)); sh = lt * 1000 if mkt == "TW" else lt
-    tp = (day["high"] + day["low"] + day["close"]) / 3.0
-    day["ivwap"] = ((tp * day["volume"]).cumsum() / day["volume"].cumsum().replace(0, np.nan)).ffill(); day["vma3"] = day["volume"].rolling(3).mean().shift(1)
-    oh, ol = float(day.iloc[:3]["high"].max()), float(day.iloc[:3]["low"].min())
-    inp, ep, et, einf, sp, extp, bea, trds = False, 0.0, "", "", 0.0, 0.0, False, []
-    for i in range(3, len(day)):
-        r = day.iloc[i]; ts, p, op, hp, lp, v = r["date"][-5:], float(r["close"]), float(r["open"]), float(r["high"]), float(r["low"]), float(r["volume"])
-        vm3 = float(r["vma3"]) if pd.notna(r["vma3"]) else v; vwap, atr = float(r["ivwap"]), (float(r["ATR14"]) if pd.notna(r["ATR14"]) and r["ATR14"] > 0 else p*0.01)
-        in_w = (("09:15" <= ts <= "11:30") if g_hr else ("09:15" <= ts <= "13:15")) if mkt == "TW" else ((3 <= i <= 26) if g_hr else (3 <= i < len(day)-3))
-        eod = (i >= len(day)-2) or (mkt == "TW" and ts >= "13:25")
-        if not inp and in_w and len(trds) < max_t:
-            if is_l and r["ST_DIR"] == 1 and r["EMA20"] >= r["EMA50"] and p > vwap and p > op and int(r["LONG_SCORE"]) >= min_sc and r["ADX"] >= min_adx:
-                if (lp <= max(vwap, r["EMA20"])*1.003 and p > max(vwap, r["EMA20"])) if is_pb else (p > oh and v >= vm3*1.3):
-                    inp, ep, et, einf, extp, bea, sp = True, p, ts, f"{int(r['BUY_LVL'])}級({int(r['LONG_SCORE'])})", p, False, round(max(min(vwap, r["EMA20"])*0.994, p - atr*1.5, p*0.986), 2)
-            elif not is_l and r["ST_DIR"] == -1 and r["EMA20"] <= r["EMA50"] and p < vwap and p < op and int(r["SHORT_SCORE"]) >= min_sc and r["ADX"] >= min_adx:
-                if (hp >= min(vwap, r["EMA20"])*0.997 and p < min(vwap, r["EMA20"])) if is_pb else (p < ol and v >= vm3*1.3):
-                    inp, ep, et, einf, extp, bea, sp = True, p, ts, f"{int(r['SELL_LVL'])}級({int(r['SHORT_SCORE'])})", p, False, round(min(max(vwap, r["EMA20"])*1.006, p + atr*1.5, p*1.014), 2)
-        elif inp:
-            exp, exr = None, ""
-            if is_l:
-                tgt = round(ep * (1 + tp_pct/100.0), 2)
-                if lp <= sp: exp, exr = sp, ("🛡️鎖利保本" if bea else "🛑停損")
-                elif hp >= tgt: exp, exr = tgt, f"🎯停利+{tp_pct}%"
-                elif eod: exp, exr = p, "⏰尾盤平倉"
-                else:
-                    extp = max(extp, hp); g = (extp - ep)/ep*100
-                    if not bea and g >= be_pct: bea, sp = True, max(sp, round(ep*1.0035, 2))
-                    if atr_tr and g >= 1.5: sp = max(sp, round(extp - atr, 2))
-            else:
-                tgt = round(ep * (1 - tp_pct/100.0), 2)
-                if hp >= sp: exp, exr = sp, ("🛡️空單保本" if bea else "🛑空單停損")
-                elif lp <= tgt: exp, exr = tgt, f"🎯空停利+{tp_pct}%"
-                elif eod: exp, exr = p, "⏰尾盤回補"
-                else:
-                    extp = min(extp, lp); g = (ep - extp)/ep*100
-                    if not bea and g >= be_pct: bea, sp = True, min(sp, round(ep*0.9965, 2))
-                    if atr_tr and g >= 1.5: sp = min(sp, round(extp + atr, 2))
-            if exp is not None:
-                if mkt == "TW":
-                    ba, sa = (ep if is_l else exp)*sh, (exp if is_l else ep)*sh
-                    pnl = (sa - ba) - max(math.floor(ba*0.001425*disc), m_fee) - max(math.floor(sa*0.001425*disc), m_fee) - math.floor(sa*0.0015); cost = ep*sh
-                else: pnl = ((exp - ep) if is_l else (ep - exp))*sh*32.5; cost = ep*sh*32.5
-                trds.append({"in": f"{et}@{round(ep,2)}", "out": f"{ts}@{round(exp,2)}", "r": exr, "pnl": int(round(pnl)), "pct": round(pnl/cost*100, 2)}); inp = False
-    return {"代號": tk, "市場": mlbl, "方向": stag, "級數": einf if trds else "-", "交易次數": len(trds), "淨損益金額": int(round(sum(t["pnl"] for t in trds))), "報酬(%)": round(sum(t["pct"] for t in trds), 2), "出場原因": trds[-1]["r"] if trds else f"⚪未觸發(<{min_sc})", "進出明細": " ｜ ".join([f"{t['in']}->{t['out']}" for t in trds]) if trds else "-"}
