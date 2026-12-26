@@ -4,6 +4,52 @@ import pandas as pd
 
 
 # ==========================================
+# 0. 資料欄位自動正規化 (解決 yfinance MultiIndex / 小寫欄位 KeyError)
+# ==========================================
+def _normalize_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
+  """自動攤平 MultiIndex 並統一將欄位名稱標準化為 Open, High, Low, Close, Volume"""
+  if df is None or df.empty:
+    return df
+
+  df = df.copy()
+
+  # 若為 yfinance 常見的 MultiIndex (雙層表頭)，取第一層欄位名稱
+  if isinstance(df.columns, pd.MultiIndex):
+    df.columns = df.columns.get_level_values(0)
+
+  # 統一將常見大小寫或別名對應至標準欄位
+  col_map = {}
+  for c in df.columns:
+    c_str = str(c).strip().lower()
+    if c_str in ["open", "開盤", "開盤價"]:
+      col_map[c] = "Open"
+    elif c_str in ["high", "最高", "最高價"]:
+      col_map[c] = "High"
+    elif c_str in ["low", "最低", "最低價"]:
+      col_map[c] = "Low"
+    elif c_str in ["close", "adj close", "收盤", "收盤價"]:
+      if "Close" not in col_map.values():
+        col_map[c] = "Close"
+    elif c_str in ["volume", "vol", "成交量", "成交股數"]:
+      col_map[c] = "Volume"
+
+  df = df.rename(columns=col_map)
+
+  # 移除重複欄位（保留第一個）
+  df = df.loc[:, ~df.columns.duplicated()]
+
+  # 確保基礎數值欄位存在且為 float
+  for req in ["Open", "High", "Low", "Close"]:
+    if req in df.columns:
+      df[req] = pd.to_numeric(df[req], errors="coerce")
+
+  if "Volume" in df.columns:
+    df["Volume"] = pd.to_numeric(df["Volume"], errors="coerce").fillna(0)
+
+  return df
+
+
+# ==========================================
 # 1. 核心技術指標與策略計算 (完整支援 14 個動態參數)
 # ==========================================
 def compute_indicators(
@@ -25,18 +71,18 @@ def compute_indicators(
     **kwargs,
 ) -> pd.DataFrame:
   """計算動態參數技術指標：均線、RSI、布林通道、SuperTrend、Z-Score、MACD 與成交量均線"""
-  if df is None or df.empty:
+  df = _normalize_ohlcv(df)
+  if df is None or df.empty or "Close" not in df.columns:
     return df
 
-  df = df.copy()
   close = df["Close"]
-  high = df["High"]
-  low = df["Low"]
+  high = df["High"] if "High" in df.columns else close
+  low = df["Low"] if "Low" in df.columns else close
 
   # 1. 動態均線 (MA)
   df["MA5"] = close.rolling(5).mean()
   df["MA10"] = close.rolling(10).mean()
-  df["MA20"] = close.rolling(ml).mean()
+  df["MA20"] = close.rolling(int(ml)).mean()
   df["MA60"] = close.rolling(60).mean()
 
   # 2. 動態 RSI (rs: 週期, rb: 超買門檻)
@@ -72,11 +118,11 @@ def compute_indicators(
   atr = tr.rolling(int(stp)).mean().bfill()
 
   hl2 = (high + low) / 2
-  basic_upper = hl2 + float(stm) * atr
-  basic_lower = hl2 - float(stm) * atr
+  basic_upper = (hl2 + float(stm) * atr).copy()
+  basic_lower = (hl2 - float(stm) * atr).copy()
 
   supertrend = np.zeros(len(df))
-  direction = np.ones(len(df))  # 1: 多頭, -1: 空頭
+  direction = np.ones(len(df))
 
   for i in range(1, len(df)):
     if close.iloc[i] > basic_upper.iloc[i - 1]:
@@ -108,7 +154,12 @@ def compute_luxalgo_msb_ob(
     df: pd.DataFrame, swing_len: int = 5, *args, **kwargs
 ) -> dict:
   """計算結構突破 (MSB)、訂單塊 (Order Block) 與 Pivot 轉折高低點"""
-  if df is None or len(df) < swing_len * 2 + 1:
+  df = _normalize_ohlcv(df)
+  if (
+      df is None
+      or len(df) < swing_len * 2 + 1
+      or not all(k in df.columns for k in ["Open", "High", "Low", "Close"])
+  ):
     return {"pivots_high": [], "pivots_low": [], "obs": [], "msbs": []}
 
   highs = df["High"].values
@@ -188,10 +239,10 @@ def compute_kalman_trend_levels(
     **kwargs,
 ) -> pd.DataFrame:
   """計算 BigBeluga 風格 Kalman Trend Levels 趨勢線與動態支撐壓力"""
-  if df is None or df.empty:
+  df = _normalize_ohlcv(df)
+  if df is None or df.empty or "Close" not in df.columns:
     return df
 
-  df = df.copy()
   prices = df["Close"].values
   n = len(prices)
   kalman = np.zeros(n)
@@ -218,7 +269,8 @@ def analyze_full_strategy_consensus(
     df: pd.DataFrame, struct_data: dict = None, *args, **kwargs
 ) -> dict:
   """整合均線、Kalman趨勢、RSI、Z-Score與MSB結構的多空共識評分"""
-  if df is None or len(df) < 20:
+  df = _normalize_ohlcv(df)
+  if df is None or len(df) < 20 or "Close" not in df.columns:
     return {"score": 50, "signal": "資料不足", "reasons": []}
 
   latest = df.iloc[-1]
@@ -290,8 +342,9 @@ def scan_realtime_swing_signals(
     stock_id: str, stock_name: str, df: pd.DataFrame, *args, **kwargs
 ) -> list:
   """波段籌碼與技術面雷達掃描 (供全市場波段監控呼叫)"""
+  df = _normalize_ohlcv(df)
   alerts = []
-  if df is None or len(df) < 20:
+  if df is None or len(df) < 20 or "Close" not in df.columns:
     return alerts
 
   latest = df.iloc[-1]
@@ -363,8 +416,9 @@ class QuantEngine:
       current_time: time = None,
   ) -> list:
     alerts = []
+    df_1m = _normalize_ohlcv(df_1m)
 
-    if df_1m is None or len(df_1m) < 6:
+    if df_1m is None or len(df_1m) < 6 or "Close" not in df_1m.columns:
       return alerts
 
     if prev_day_vol < 1500:
@@ -376,7 +430,6 @@ class QuantEngine:
 
     now_t = current_time if current_time is not None else datetime.now().time()
 
-    df_1m = df_1m.copy()
     df_1m["VWAP"] = self.calculate_vwap(df_1m)
     vwap = float(df_1m["VWAP"].iloc[-1])
     cum_vol = float(df_1m["Volume"].sum())
