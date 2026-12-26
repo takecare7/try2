@@ -3,112 +3,94 @@ from datetime import timedelta
 from quant_data import fetch_history_raw, format_sym_name
 
 def _kalman_1d(src, length, r=0.01, q=0.1):
-    n = len(src)
-    est = np.zeros(n)
+    n = len(src); est = np.zeros(n)
     if n == 0: return est
-    est[0] = src[0]
-    err_est, err_meas, q_step = 1.0, r * max(1, int(length)), q / max(1, int(length))
+    est[0] = src[0]; err_est, err_meas, q_step = 1.0, r * max(1, int(length)), q / max(1, int(length))
     for i in range(1, n):
-        pred = est[i - 1]
-        kg = err_est / (err_est + err_meas)
-        est[i] = pred + kg * (src[i] - pred)
-        err_est = (1.0 - kg) * err_est + q_step
+        pred = est[i - 1]; kg = err_est / (err_est + err_meas)
+        est[i] = pred + kg * (src[i] - pred); err_est = (1.0 - kg) * err_est + q_step
     return est
 
 def compute_kalman_trend_levels(df, short_len=50, long_len=150):
-    c, h, l = df["close"].to_numpy(), df["high"].to_numpy(), df["low"].to_numpy()
-    n = len(df)
-    sk, lk = _kalman_1d(c, short_len), _kalman_1d(c, long_len)
-    tup = sk > lk
+    c, h, l = df["close"].to_numpy(), df["high"].to_numpy(), df["low"].to_numpy(); n = len(df)
+    sk, lk = _kalman_1d(c, short_len), _kalman_1d(c, long_len); tup = sk > lk
     pc = pd.Series(c).shift(1)
     tr = pd.concat([df["high"] - df["low"], (df["high"] - pc).abs(), (df["low"] - pc).abs()], axis=1).max(axis=1)
-    atr_half = (tr.rolling(200, min_periods=1).mean() * 0.5).fillna(df["close"] * 0.005).to_numpy()
-    k_boxes, sig_up, sig_dn, ret_x, ret_plus = [], np.zeros(n, dtype=bool), np.zeros(n, dtype=bool), np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
-    cur_box = None
+    atr_h = (tr.rolling(200, min_periods=1).mean() * 0.5).fillna(df["close"] * 0.005).to_numpy()
+    boxes, su, sd, rx, rp = [], np.zeros(n, dtype=bool), np.zeros(n, dtype=bool), np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
+    cb = None
     for i in range(1, n):
         if tup[i] and not tup[i-1]:
-            sig_up[i], cur_box = True, {"x0": i, "x1": i, "top": float(l[i] + atr_half[i]), "bot": float(l[i]), "bull": True}
-            k_boxes.append(cur_box)
+            su[i], cb = True, {"x0": i, "x1": i, "top": float(l[i] + atr_h[i]), "bot": float(l[i]), "bull": True}; boxes.append(cb)
         elif (not tup[i]) and tup[i-1]:
-            sig_dn[i], cur_box = True, {"x0": i, "x1": i, "top": float(h[i]), "bot": float(h[i] - atr_half[i]), "bull": False}
-            k_boxes.append(cur_box)
-        elif cur_box is not None: cur_box["x1"] = i
-        if i >= 2 and cur_box is not None:
-            if (not cur_box["bull"]) and h[i] < cur_box["bot"] and h[i-1] >= cur_box["bot"]: ret_x[i-1] = True
-            if cur_box["bull"] and l[i] > cur_box["top"] and l[i-1] <= cur_box["top"]: ret_plus[i-1] = True
+            sd[i], cb = True, {"x0": i, "x1": i, "top": float(h[i]), "bot": float(h[i] - atr_h[i]), "bull": False}; boxes.append(cb)
+        elif cb is not None: cb["x1"] = i
+        if i >= 2 and cb is not None:
+            if (not cb["bull"]) and h[i] < cb["bot"] and h[i-1] >= cb["bot"]: rx[i-1] = True
+            if cb["bull"] and l[i] > cb["top"] and l[i-1] <= cb["top"]: rp[i-1] = True
     df["K_SHORT"], df["K_LONG"], df["K_TREND_UP"] = sk, lk, tup
-    df["K_SIG_UP"], df["K_SIG_DN"], df["K_RET_X"], df["K_RET_PLUS"] = sig_up, sig_dn, ret_x, ret_plus
-    return df, k_boxes[-12:]
+    df["K_SIG_UP"], df["K_SIG_DN"], df["K_RET_X"], df["K_RET_PLUS"] = su, sd, rx, rp
+    return df, boxes[-12:]
 
 def compute_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=6):
-    c, h, l, o = df["close"].to_numpy(), df["high"].to_numpy(), df["low"].to_numpy(), df["open"].to_numpy()
-    n = len(df)
+    c, h, l, o = df["close"].to_numpy(), df["high"].to_numpy(), df["low"].to_numpy(), df["open"].to_numpy(); n = len(df)
     chg = pd.Series(c).diff().fillna(0.0)
-    mom_z = ((chg - chg.rolling(50, min_periods=5).mean()) / chg.rolling(50, min_periods=5).std().replace(0, np.nan)).fillna(0.0).to_numpy()
-    msb_bull, msb_bear = np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
-    obs, last_ph, last_pl, tot_obs, tot_mit = [], np.nan, np.nan, 0, 0
+    mz = ((chg - chg.rolling(50, min_periods=5).mean()) / chg.rolling(50, min_periods=5).std().replace(0, np.nan)).fillna(0.0).to_numpy()
+    mb, ms = np.zeros(n, dtype=bool), np.zeros(n, dtype=bool); obs, lph, lpl, tot, mit = [], np.nan, np.nan, 0, 0
     for i in range(pivot_len * 2, n):
-        p_idx = i - pivot_len
-        if h[p_idx] == np.max(h[p_idx - pivot_len : i + 1]): last_ph = h[p_idx]
-        if l[p_idx] == np.min(l[p_idx - pivot_len : i + 1]): last_pl = l[p_idx]
-        is_b = (not np.isnan(last_ph)) and c[i] > last_ph and c[i-1] <= last_ph and mom_z[i] > msb_z
-        is_s = (not np.isnan(last_pl)) and c[i] < last_pl and c[i-1] >= last_pl and mom_z[i] < -msb_z
-        if is_b or is_s:
-            if is_b: msb_bull[i], last_ph = True, np.nan
-            else: msb_bear[i], last_pl = True, np.nan
-            tot_obs += 1
-            ob_i = max(0, i - 1)
+        p = i - pivot_len
+        if h[p] == np.max(h[p - pivot_len : i + 1]): lph = h[p]
+        if l[p] == np.min(l[p - pivot_len : i + 1]): lpl = l[p]
+        ib = (not np.isnan(lph)) and c[i] > lph and c[i-1] <= lph and mz[i] > msb_z
+        is_ = (not np.isnan(lpl)) and c[i] < lpl and c[i-1] >= lpl and mz[i] < -msb_z
+        if ib or is_:
+            if ib: mb[i], lph = True, np.nan
+            else: ms[i], lpl = True, np.nan
+            tot += 1; obi = max(0, i - 1)
             for k in range(1, min(11, i)):
-                if (is_b and c[i-k] < o[i-k]) or (is_s and c[i-k] > o[i-k]): ob_i = i - k; break
-            obs.append({"x0": ob_i, "x1": n - 1, "top": float(h[ob_i]), "bot": float(l[ob_i]), "bull": is_b, "mit": False})
+                if (ib and c[i-k] < o[i-k]) or (is_ and c[i-k] > o[i-k]): obi = i - k; break
+            obs.append({"x0": obi, "x1": n - 1, "top": float(h[obi]), "bot": float(l[obi]), "bull": ib, "mit": False})
         for ob in obs:
             if not ob["mit"] and ((ob["bull"] and l[i] < ob["bot"]) or ((not ob["bull"]) and h[i] > ob["top"])):
-                ob["mit"], ob["x1"], tot_mit = True, i, tot_mit + 1
-    df["MSB_BULL"], df["MSB_BEAR"] = msb_bull, msb_bear
-    return df, obs[-max_obs:], (round((tot_mit / tot_obs) * 100, 1) if tot_obs > 0 else 0.0)
+                ob["mit"], ob["x1"], mit = True, i, mit + 1
+    df["MSB_BULL"], df["MSB_BEAR"] = mb, ms
+    return df, obs[-max_obs:], (round((mit / tot) * 100, 1) if tot > 0 else 0.0)
 
 def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_buy=25, bb_std=2.0, min_lvl=1, st_p=10, st_m=3.0, k_type="Laplace", k_bw=14, k_dev=2.0, piv_len=7, msb_z=0.5, k_short=50, k_long=150):
-    df = df.copy()
-    df["vol_display"] = df["volume"] / 1000.0 if market == "TW" else df["volume"]
+    df = df.copy(); df["vol_display"] = df["volume"] / 1000.0 if market == "TW" else df["volume"]
     for n in [20, 50, 200]: df[f"EMA{n}"] = df["close"].ewm(span=n, adjust=False).mean()
     df["MA20"], df["VOL_MA5"] = df["close"].rolling(20).mean(), df["vol_display"].rolling(5).mean()
     pc = df["close"].shift(1)
     tr = pd.concat([df["high"] - df["low"], (df["high"] - pc).abs(), (df["low"] - pc).abs()], axis=1).max(axis=1)
     df["ATR14"] = tr.rolling(14, min_periods=1).mean()
-    hl2, c_arr = ((df["high"] + df["low"]) / 2.0).to_numpy(), df["close"].to_numpy()
+    hl2, ca = ((df["high"] + df["low"]) / 2.0).to_numpy(), df["close"].to_numpy()
     atr_st = tr.ewm(alpha=1/st_p, adjust=False).mean().to_numpy()
-    ub, lb = hl2 + st_m * atr_st, hl2 - st_m * atr_st
-    st_l, st_d = np.full(len(df), np.nan), np.ones(len(df), dtype=int)
+    ub, lb = hl2 + st_m * atr_st, hl2 - st_m * atr_st; stl, std = np.full(len(df), np.nan), np.ones(len(df), dtype=int)
     for i in range(1, len(df)):
-        if ub[i] >= ub[i-1] and c_arr[i-1] <= ub[i-1]: ub[i] = ub[i-1]
-        if lb[i] <= lb[i-1] and c_arr[i-1] >= lb[i-1]: lb[i] = lb[i-1]
-        st_d[i] = (-1 if c_arr[i] < lb[i] else 1) if st_d[i-1] == 1 else (1 if c_arr[i] > ub[i] else -1)
-        st_l[i] = lb[i] if st_d[i] == 1 else ub[i]
-    df["ST_DIR"], df["ST_UP"], df["ST_DN"] = st_d, np.where(st_d == 1, st_l, np.nan), np.where(st_d == -1, st_l, np.nan)
+        if ub[i] >= ub[i-1] and ca[i-1] <= ub[i-1]: ub[i] = ub[i-1]
+        if lb[i] <= lb[i-1] and ca[i-1] >= lb[i-1]: lb[i] = lb[i-1]
+        std[i] = (-1 if ca[i] < lb[i] else 1) if std[i-1] == 1 else (1 if ca[i] > ub[i] else -1)
+        stl[i] = lb[i] if std[i] == 1 else ub[i]
+    df["ST_DIR"], df["ST_UP"], df["ST_DN"] = std, np.where(std == 1, stl, np.nan), np.where(std == -1, stl, np.nan)
 
     bw = int(k_bw); j = (np.arange(bw, dtype=float) ** 2) / (bw ** 2)
-    w = np.exp(-(j**2)/2) if k_type=="Gaussian" else (np.where(j<=1, 0.75*(1-j**2), 0) if k_type=="Epanechnikov" else (1/(np.exp(j)+2+np.exp(-j)) if k_type=="Logistic" else (1/(np.pi*(1+j**2)) if k_type=="Cauchy" else 0.5*np.exp(-np.abs(j)))))
+    w = np.exp(-(j**2)/2) if k_type=="Gaussian" else (np.where(j<=1, 0.75*(1-j**2), 0) if k_type=="Epanechnikov" else 0.5*np.exp(-np.abs(j)))
     w /= np.sum(w); kr = np.full(len(df), np.nan)
-    for t in range(bw - 1, len(df)): kr[t] = np.dot(c_arr[t - bw + 1:t + 1][::-1], w)
-    df["KR"] = pd.Series(kr, index=df.index).bfill()
-    df["KR_SLOPE"] = df["KR"].diff().fillna(0.0)
+    for t in range(bw - 1, len(df)): kr[t] = np.dot(ca[t - bw + 1:t + 1][::-1], w)
+    df["KR"] = pd.Series(kr, index=df.index).bfill(); df["KR_SLOPE"] = df["KR"].diff().fillna(0.0)
     df["KR_BULL"], df["KR_BEAR"] = np.where(df["KR_SLOPE"] >= 0, df["KR"], np.nan), np.where(df["KR_SLOPE"] < 0, df["KR"], np.nan)
 
     tp = (df["high"] + df["low"] + df["close"]) / 3.0
-    s_day = ((df["dt"] - timedelta(hours=12)).dt.date if market == "US" else df["dt"].dt.date) if tf_code != "1d" else df.index // 20
-    df["VWAP"] = ((tp * df["volume"]).groupby(s_day).cumsum() / df["volume"].groupby(s_day).cumsum().replace(0, np.nan)).fillna(tp)
+    sd = ((df["dt"] - timedelta(hours=12)).dt.date if market == "US" else df["dt"].dt.date) if tf_code != "1d" else df.index // 20
+    df["VWAP"] = ((tp * df["volume"]).groupby(sd).cumsum() / df["volume"].groupby(sd).cumsum().replace(0, np.nan)).fillna(tp)
     df["BB_UPPER"], df["BB_LOWER"] = df["MA20"] + bb_std * df["close"].rolling(20).std(), df["MA20"] - bb_std * df["close"].rolling(20).std()
     df["MACD_DIF"] = df["close"].ewm(span=12, adjust=False).mean() - df["close"].ewm(span=26, adjust=False).mean()
-    df["MACD_DEA"] = df["MACD_DIF"].ewm(span=9, adjust=False).mean()
-    df["MACD_HIST"] = (df["MACD_DIF"] - df["MACD_DEA"]) * 2
+    df["MACD_DEA"] = df["MACD_DIF"].ewm(span=9, adjust=False).mean(); df["MACD_HIST"] = (df["MACD_DIF"] - df["MACD_DEA"]) * 2
     df["MACD_GOLD"] = (df["MACD_DIF"] > df["MACD_DEA"]) & (df["MACD_DIF"].shift(1) <= df["MACD_DEA"].shift(1))
     df["MACD_DEAD"] = (df["MACD_DIF"] < df["MACD_DEA"]) & (df["MACD_DIF"].shift(1) >= df["MACD_DEA"].shift(1))
     d = df["close"].diff()
     df["RSI"] = (100 - (100 / (1 + (d.clip(lower=0).rolling(14).mean() / (-d.clip(upper=0)).rolling(14).mean().replace(0, np.nan))))).fillna(50.0)
-
-    ma_bias = ((df["close"] - df["EMA50"]) / df["EMA50"].replace(0, np.nan) * 500 + 50).clip(0, 100).fillna(50)
-    vol_rank = (100 - (df["ATR14"] / df["close"]).rolling(50, min_periods=5).rank(pct=True).fillna(0.5) * 100)
-    df["FEAR_GREED"] = (df["RSI"] * 0.45 + ma_bias * 0.35 + vol_rank * 0.20).clip(0, 100).round(1)
+    df["FEAR_GREED"] = (df["RSI"] * 0.45 + ((df["close"] - df["EMA50"]) / df["EMA50"].replace(0, np.nan) * 500 + 50).clip(0, 100).fillna(50) * 0.35 + (100 - (df["ATR14"] / df["close"]).rolling(50, min_periods=5).rank(pct=True).fillna(0.5) * 100) * 0.20).clip(0, 100).round(1)
 
     sub = df.tail(120); lo, hi = float(sub["low"].min()), float(sub["high"].max())
     edges = np.linspace(lo, hi, 25) if hi > lo else np.linspace(lo - 1, hi + 1, 25)
@@ -116,14 +98,13 @@ def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_
     best = int(np.argmax(np.bincount(idx, weights=sub["volume"].to_numpy(), minlength=24)))
     df["POC"] = round(float((edges[best] + edges[best + 1]) / 2.0), 2)
 
-    df, _, _ = compute_luxalgo_msb_ob(df, piv_len, msb_z)
-    df, _ = compute_kalman_trend_levels(df, k_short, k_long)
-    vp = np.where(df["vol_display"] > df["VOL_MA5"] * vol_mult, 14.0, np.where(df["vol_display"] > df["VOL_MA5"], 7.0, 0.0))
-    rp_plus = np.where(df["K_RET_PLUS"] | df["K_RET_PLUS"].shift(1, fill_value=False), 12, 0)
-    rp_x = np.where(df["K_RET_X"] | df["K_RET_X"].shift(1, fill_value=False), 12, 0)
+    df, _, _ = compute_luxalgo_msb_ob(df, piv_len, msb_z); df, _ = compute_kalman_trend_levels(df, k_short, k_long)
+    vp = np.where(df["vol_display"] > df["VOL_MA5"] * vol_mult, 14.0, np.where(df["vol_display"] > df["VOL_MA5"], 8.0, 0.0))
+    rp = np.where(df["K_RET_PLUS"] | df["K_RET_PLUS"].shift(1, fill_value=False), 14, 0)
+    rx = np.where(df["K_RET_X"] | df["K_RET_X"].shift(1, fill_value=False), 14, 0)
 
-    df["LONG_SCORE"] = np.clip(np.where(df["close"] > df["VWAP"], 15, 0) + np.where(df["ST_DIR"] == 1, 15, 0) + np.where(df["close"] > df["EMA20"], 12, 0) + np.where(df["MACD_DIF"] > df["MACD_DEA"], 12, 0) + vp + np.where((df["RSI"] >= 50) & (df["RSI"] < rsi_sell), 10, 0) + np.where(df["K_TREND_UP"], 10, 0) + np.where(df["MSB_BULL"], 10, 0) + rp_plus, 0, 100).astype(int)
-    df["SHORT_SCORE"] = np.clip(np.where(df["close"] < df["VWAP"], 15, 0) + np.where(df["ST_DIR"] == -1, 15, 0) + np.where(df["close"] < df["EMA20"], 12, 0) + np.where(df["MACD_DIF"] < df["MACD_DEA"], 12, 0) + vp + np.where((df["RSI"] <= 50) & (df["RSI"] > rsi_buy), 10, 0) + np.where(~df["K_TREND_UP"], 10, 0) + np.where(df["MSB_BEAR"], 10, 0) + rp_x, 0, 100).astype(int)
+    df["LONG_SCORE"] = np.clip(np.where(df["close"] >= df["VWAP"], 16, 0) + np.where(df["ST_DIR"] == 1, 16, 0) + np.where(df["close"] > df["EMA20"], 14, 0) + np.where(df["MACD_DIF"] >= df["MACD_DEA"], 12, 0) + vp + np.where((df["RSI"] >= 48) & (df["RSI"] < rsi_sell), 10, 0) + np.where(df["K_TREND_UP"], 14, 0) + np.where(df["MSB_BULL"], 10, 0) + rp, 0, 100).astype(int)
+    df["SHORT_SCORE"] = np.clip(np.where(df["close"] <= df["VWAP"], 16, 0) + np.where(df["ST_DIR"] == -1, 16, 0) + np.where(df["close"] < df["EMA20"], 14, 0) + np.where(df["MACD_DIF"] <= df["MACD_DEA"], 12, 0) + vp + np.where((df["RSI"] <= 52) & (df["RSI"] > rsi_buy), 10, 0) + np.where(~df["K_TREND_UP"], 14, 0) + np.where(df["MSB_BEAR"], 10, 0) + rx, 0, 100).astype(int)
 
     to_l = lambda s: np.select([s >= 80, s >= 66, s >= 52, s >= 38], [5, 4, 3, 2], default=1)
     df["BUY_LVL"], df["SELL_LVL"] = to_l(df["LONG_SCORE"]), to_l(df["SHORT_SCORE"])
@@ -136,16 +117,30 @@ def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_
     df["STAR_BUY"], df["STAR_SELL"] = sb, ss
     return df
 
-def detect_zones(pdf, side="做多", rr=2.5):
-    lat = pdf.iloc[-1]; c, atr, poc, vwap = lat["close"], (lat["ATR14"] if pd.notna(lat["ATR14"]) and lat["ATR14"] > 0 else lat["close"]*0.012), float(lat.get("POC", lat["close"])), lat["VWAP"]
-    rt, sb = float(pdf.tail(50)["high"].max()), float(pdf.tail(25)["low"].min())
-    if "做多" in side:
-        ent = round(float(pdf.tail(5)["high"].max()) + atr*0.15, 2) if c >= vwap else round(max(vwap, poc), 2)
-        stp = round(max(ent - atr*1.8, sb*0.992), 2); tgt = round(max(ent + max(ent - stp, atr)*rr, rt), 2)
+def analyze_full_strategy_consensus(pdf, obs, rr=1.25):
+    lat = pdf.iloc[-1]; c = float(lat["close"]); atr = float(lat["ATR14"] if pd.notna(lat["ATR14"]) and lat["ATR14"] > 0 else c * 0.015)
+    poc, vwap = float(lat.get("POC", c)), float(lat["VWAP"])
+    bob, sob = [o for o in obs if o["bull"] and not o["mit"]], [o for o in obs if (not o["bull"]) and not o["mit"]]
+    votes = [("Kalman", 1 if lat["K_TREND_UP"] else -1), ("Supertrend", 1 if lat["ST_DIR"] == 1 else -1), ("EMA均線", 1 if (c > lat["EMA20"] and lat["EMA20"] >= lat["EMA50"]) else (-1 if (c < lat["EMA20"] and lat["EMA20"] <= lat["EMA50"]) else 0)), ("VWAP", 1 if c >= vwap else -1), ("MACD", 1 if lat["MACD_HIST"] >= 0 else -1), ("訂單塊", 1 if len(bob) > len(sob) else (-1 if len(sob) > len(bob) else 0))]
+    bc, sc = sum(1 for _, v in votes if v == 1), sum(1 for _, v in votes if v == -1)
+    lsc, ssc = int(lat["LONG_SCORE"]), int(lat["SHORT_SCORE"])
+    if bc >= 4 and lsc >= ssc:
+        reg, act = "🟢 強勢多頭共振", "建議偏多操作"
+        ent = round(max(bob[-1]["top"] if bob else min(vwap, poc), min(c, (vwap + lat["EMA20"]) / 2.0)), 2)
+        if abs(ent - c) > atr * 1.2: ent = round(c - atr * 0.25, 2)
+        stp = round(ent - atr * 1.5, 2); tp1 = round(ent + (ent - stp) * rr, 2); tp2 = round(ent + (ent - stp) * (rr + 0.8), 2)
+    elif sc >= 4 and ssc > lsc:
+        reg, act = "🔴 強勢空頭共振", "建議偏空操作"
+        ent = round(min(sob[-1]["bot"] if sob else max(vwap, poc), max(c, (vwap + lat["EMA20"]) / 2.0)), 2)
+        if abs(ent - c) > atr * 1.2: ent = round(c + atr * 0.25, 2)
+        stp = round(ent + atr * 1.5, 2); tp1 = round(ent - (stp - ent) * rr, 2); tp2 = round(ent - (stp - ent) * (rr + 0.8), 2)
     else:
-        ent = round(float(pdf.tail(5)["low"].min()) - atr*0.15, 2) if c <= vwap else round(min(vwap, poc), 2)
-        stp = round(min(ent + atr*1.8, rt*1.008), 2); tgt = round(min(ent - max(stp - ent, atr)*rr, sb), 2)
-    return {"pred_entry": ent, "pred_stop": stp, "pred_target": tgt, "poc": round(poc, 2)}
+        reg, act = "🟡 震盪整理", "區間高出低進"
+        ent = round(min(vwap, poc), 2) if lsc >= ssc else round(max(vwap, poc), 2)
+        stp = round(ent - atr * 1.3, 2) if lsc >= ssc else round(ent + atr * 1.3, 2)
+        tp1 = round(ent + atr * 1.5, 2) if lsc >= ssc else round(ent - atr * 1.5, 2)
+        tp2 = round(float(pdf.tail(40)["high"].max()), 2) if lsc >= ssc else round(float(pdf.tail(40)["low"].min()), 2)
+    return {"regime": reg, "action": act, "bull_cnt": bc, "bear_cnt": sc, "pred_entry": ent, "pred_stop": stp, "pred_target": tp1, "pred_tp2": tp2, "poc": round(poc, 2), "detail": "｜".join([f"{k}:{'多' if v==1 else ('空' if v==-1 else '平')}" for k, v in votes])}
 
 def scan_realtime_swing_signals(syms, tf="15m", min_lvl=3):
     rows = []
@@ -153,9 +148,9 @@ def scan_realtime_swing_signals(syms, tf="15m", min_lvl=3):
         raw, mkt, tk = fetch_history_raw(s, tf, period="5d")
         if len(raw) < 20: continue
         df = compute_indicators(raw, mkt, tf, min_lvl=min_lvl); lat = df.iloc[-1]; bl, sl = int(lat["BUY_LVL"]), int(lat["SELL_LVL"])
-        k_tag = ("Kalman多" if lat["K_TREND_UP"] else "Kalman空") + ("(+回踩)" if lat["K_RET_PLUS"] else ("(x回踩)" if lat["K_RET_X"] else ""))
-        if bl >= min_lvl and lat["LONG_SCORE"] > lat["SHORT_SCORE"]: act, sc, z = f"🟡 買進 {bl}級", int(lat["LONG_SCORE"]), detect_zones(df.tail(60), "做多")
-        elif sl >= min_lvl and lat["SHORT_SCORE"] > lat["LONG_SCORE"]: act, sc, z = f"⚪ 賣空 {sl}級", int(lat["SHORT_SCORE"]), detect_zones(df.tail(60), "賣空")
+        z = analyze_full_strategy_consensus(df.tail(60), [])
+        if bl >= min_lvl and lat["LONG_SCORE"] > lat["SHORT_SCORE"]: act, sc = f"🟡 買進 {bl}級", int(lat["LONG_SCORE"])
+        elif sl >= min_lvl and lat["SHORT_SCORE"] > lat["LONG_SCORE"]: act, sc = f"⚪ 賣空 {sl}級", int(lat["SHORT_SCORE"])
         else: continue
-        rows.append({"訊號": act, "標的": format_sym_name(tk), "趨勢": k_tag, "報價": round(float(lat["close"]), 2), "情緒": int(lat["FEAR_GREED"]), "總分": f"{sc}分", "操作價": z["pred_entry"], "停利": z["pred_target"], "停損": z["pred_stop"]})
+        rows.append({"訊號": act, "標的": format_sym_name(tk), "綜合研判": z["regime"], "報價": round(float(lat["close"]), 2), "情緒": int(lat["FEAR_GREED"]), "總分": f"{sc}分", "建議進場": z["pred_entry"], "停利": z["pred_target"], "停損": z["pred_stop"]})
     return pd.DataFrame(rows)
