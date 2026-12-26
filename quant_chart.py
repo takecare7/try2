@@ -34,8 +34,7 @@ def build_tv_chart(pdf, obs, k_boxes, lv, cstyle, cfg):
         fig.add_hline(y=lv["pred_stop"], line_dash="dot", line_color="#f23645", annotation_text=f"損 {lv['pred_stop']}", row=1, col=1)
 
     if cfg["ema"]:
-        for e, cc in [("EMA20", "#ff9800"), ("EMA50", "#2962ff"), ("EMA200", "#9c27b0")]:
-            fig.add_trace(go.Scatter(x=pdf["date"], y=pdf[e], line=dict(color=cc, width=1.1), name=e), row=1, col=1)
+        for e, cc in [("EMA20", "#ff9800"), ("EMA50", "#2962ff"), ("EMA200", "#9c27b0")]: fig.add_trace(go.Scatter(x=pdf["date"], y=pdf[e], line=dict(color=cc, width=1.1), name=e), row=1, col=1)
     if cfg["vwap"]: fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["VWAP"], line=dict(color="#e65100", width=1.5), name="VWAP"), row=1, col=1)
     if cfg["poc"]: fig.add_hline(y=lv["poc"], line_dash="dashdot", line_color="#00acc1", annotation_text=f"POC {lv['poc']}", row=1, col=1)
     if cfg["kr"]:
@@ -59,11 +58,8 @@ def build_tv_chart(pdf, obs, k_boxes, lv, cstyle, cfg):
     fig.add_trace(go.Bar(x=pdf["date"], y=pdf["vol_display"], marker_color=[uc if c >= o else dc for c, o in zip(pdf["close"], pdf["open"])], name="量"), row=2, col=1)
     fig.add_trace(go.Bar(x=pdf["date"], y=pdf["MACD_HIST"], marker_color=[uc if h >= 0 else dc for h in pdf["MACD_HIST"]], name="MACD"), row=3, col=1)
     fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["FEAR_GREED"], line=dict(color="#7c3aed", width=1.6), fill="tozeroy", fillcolor="rgba(124,58,237,0.08)", name="恐懼貪婪"), row=4, col=1)
-    fig.add_hline(y=75, line_dash="dot", line_color="#f23645", row=4, col=1)
-    fig.add_hline(y=25, line_dash="dot", line_color="#089981", row=4, col=1)
-
-    fig.update_yaxes(range=[0, 100], title_text="情緒", row=4, col=1)
-    fig.update_yaxes(side="right", fixedrange=False)
+    fig.add_hline(y=75, line_dash="dot", line_color="#f23645", row=4, col=1); fig.add_hline(y=25, line_dash="dot", line_color="#089981", row=4, col=1)
+    fig.update_yaxes(range=[0, 100], title_text="情緒", row=4, col=1); fig.update_yaxes(side="right", fixedrange=False)
     fig.update_layout(height=620, template="plotly_white", xaxis_rangeslider_visible=False, dragmode="zoom", hovermode="x unified", legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0, font=dict(size=10)), margin=dict(l=5, r=45, t=35, b=5))
     fig.update_xaxes(type="category", nticks=6, showgrid=True, gridcolor="#f0f3fa", fixedrange=False)
     return fig
