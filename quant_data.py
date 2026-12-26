@@ -28,6 +28,21 @@ def format_sym_name(sym):
     nm = get_tw_name_map().get(cid, "")
     return f"{cid} {nm}".strip() if nm else str(sym)
 
+def fetch_weekly_hot_stocks(top_n=25):
+    """取得近一週台股成交量與活躍度前 25 檔熱門股清單（供下拉選單使用）"""
+    try:
+        df = pd.DataFrame(_get_json("https://twse.com.tw"))
+        df["Code"] = df["Code"].str.strip()
+        df = df[df["Code"].str.len().isin([4, 5, 6]) & ~df["Code"].str.startswith("91")].copy()
+        for c in ["TradeVolume", "ClosingPrice", "Change"]: df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
+        df = df[(df["ClosingPrice"] > 10) & (df["TradeVolume"] > 1000000)]
+        top = df.sort_values("TradeVolume", ascending=False).head(top_n)
+        res = [f"{r['Code'].strip()} {r['Name'].strip()}" for _, r in top.iterrows()]
+        if res: return res
+    except Exception:
+        pass
+    return ["2317 鴻海", "2603 長榮", "3231 緯創", "2303 聯電", "00919 群益台灣精選高息", "00878 國泰永續高股息", "0050 元大台灣50", "2330 台積電", "2454 聯發科", "2881 富邦金"]
+
 def fetch_twse_all_liquid(max_price=95.0, top_n=35):
     try:
         df = pd.DataFrame(_get_json("https://twse.com.tw"))
@@ -56,7 +71,7 @@ def fetch_twse_top25_raw(mode="volume"):
         out.columns = ["代號", "標的名稱", "現價", "漲跌幅(%)", "成交張數", "成交金額(億)"]
         return out.reset_index(drop=True), True, now
     except Exception:
-        return pd.DataFrame([{"代號": "2330", "標的名稱": "2330 台積電", "現價": 1480.0, "漲跌幅(%)": 1.72, "成交張數": 34200, "成交金額(億)": 506.16}]), False, now
+        return pd.DataFrame([{"代號": "2317", "標的名稱": "2317 鴻海", "現價": 180.0, "漲跌幅(%)": 1.5, "成交張數": 45000, "成交金額(億)": 81.0}]), False, now
 
 def fetch_prev_day_trading_top(top_n=25):
     try:
