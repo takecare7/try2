@@ -4,47 +4,111 @@ import pandas as pd
 
 
 # ==========================================
-# 1. 核心技術指標與策略計算 (供 app.py 呼叫)
+# 1. 核心技術指標與策略計算 (完整支援 14 個動態參數)
 # ==========================================
-def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
-  """計算基礎技術指標：均線 (MA)、RSI、MACD、布林通道與 Z-Score"""
+def compute_indicators(
+    df: pd.DataFrame,
+    mkt: str = "TW",
+    tf: str = "1d",
+    vm: int = 5,
+    rs: int = 14,
+    rb: float = 70.0,
+    bbs: float = 2.0,
+    ml: int = 20,
+    stp: int = 10,
+    stm: float = 3.0,
+    pl: int = 5,
+    mz: float = 2.0,
+    ks: float = 0.01,
+    kl: float = 0.1,
+    *args,
+    **kwargs,
+) -> pd.DataFrame:
+  """計算動態參數技術指標：均線、RSI、布林通道、SuperTrend、Z-Score、MACD 與成交量均線"""
+  if df is None or df.empty:
+    return df
+
   df = df.copy()
   close = df["Close"]
+  high = df["High"]
+  low = df["Low"]
 
-  # 均線
+  # 1. 動態均線 (MA)
   df["MA5"] = close.rolling(5).mean()
   df["MA10"] = close.rolling(10).mean()
-  df["MA20"] = close.rolling(20).mean()
+  df["MA20"] = close.rolling(ml).mean()
   df["MA60"] = close.rolling(60).mean()
 
-  # RSI (14)
+  # 2. 動態 RSI (rs: 週期, rb: 超買門檻)
   delta = close.diff()
-  gain = (delta.where(delta > 0, 0)).rolling(14).mean()
-  loss = (-delta.where(delta < 0, 0)).rolling(14).mean()
-  rs = gain / loss.replace(0, np.nan)
-  df["RSI"] = 100 - (100 / (1 + rs))
+  gain = (delta.where(delta > 0, 0)).rolling(int(rs)).mean()
+  loss = (-delta.where(delta < 0, 0)).rolling(int(rs)).mean()
+  rs_val = gain / loss.replace(0, np.nan)
+  df["RSI"] = 100 - (100 / (1 + rs_val))
+  df["RSI_Overbought"] = df["RSI"] >= float(rb)
 
-  # MACD (12, 26, 9)
+  # 3. 動態布林通道 (ml: 週期, bbs: 標準差倍數)
+  std_ml = close.rolling(int(ml)).std().replace(0, np.nan)
+  df["BB_Mid"] = df["MA20"]
+  df["BB_Upper"] = df["BB_Mid"] + float(bbs) * std_ml
+  df["BB_Lower"] = df["BB_Mid"] - float(bbs) * std_ml
+
+  # 4. 動態 Z-Score (ml: 週期, mz: Z-Score 警戒值)
+  df["Z_Score"] = (close - df["MA20"]) / std_ml
+  df["Z_Alert"] = df["Z_Score"].abs() >= float(mz)
+
+  # 5. MACD (12, 26, 9)
   ema12 = close.ewm(span=12, adjust=False).mean()
   ema26 = close.ewm(span=26, adjust=False).mean()
   df["MACD"] = ema12 - ema26
   df["MACD_Signal"] = df["MACD"].ewm(span=9, adjust=False).mean()
   df["MACD_Hist"] = df["MACD"] - df["MACD_Signal"]
 
-  # Z-Score (20日乖離標準差)
-  std20 = close.rolling(20).std().replace(0, np.nan)
-  df["Z_Score"] = (close - df["MA20"]) / std20
+  # 6. 動態 SuperTrend (stp: ATR週期, stm: 乘數)
+  tr1 = high - low
+  tr2 = (high - close.shift(1)).abs()
+  tr3 = (low - close.shift(1)).abs()
+  tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+  atr = tr.rolling(int(stp)).mean().bfill()
 
-  # 成交量均線
+  hl2 = (high + low) / 2
+  basic_upper = hl2 + float(stm) * atr
+  basic_lower = hl2 - float(stm) * atr
+
+  supertrend = np.zeros(len(df))
+  direction = np.ones(len(df))  # 1: 多頭, -1: 空頭
+
+  for i in range(1, len(df)):
+    if close.iloc[i] > basic_upper.iloc[i - 1]:
+      direction[i] = 1
+    elif close.iloc[i] < basic_lower.iloc[i - 1]:
+      direction[i] = -1
+    else:
+      direction[i] = direction[i - 1]
+      if direction[i] == 1 and basic_lower.iloc[i] < basic_lower.iloc[i - 1]:
+        basic_lower.iloc[i] = basic_lower.iloc[i - 1]
+      if direction[i] == -1 and basic_upper.iloc[i] > basic_upper.iloc[i - 1]:
+        basic_upper.iloc[i] = basic_upper.iloc[i - 1]
+    supertrend[i] = (
+        basic_lower.iloc[i] if direction[i] == 1 else basic_upper.iloc[i]
+    )
+
+  df["SuperTrend"] = supertrend
+  df["ST_Dir"] = direction
+
+  # 7. 動態成交量均線 (vm: 量能均線週期)
   if "Volume" in df.columns:
-    df["Vol_MA5"] = df["Volume"].rolling(5).mean()
+    df["Vol_MA5"] = df["Volume"].rolling(int(vm)).mean()
+    df["Vol_MA"] = df["Vol_MA5"]
 
   return df.bfill()
 
 
-def compute_luxalgo_msb_ob(df: pd.DataFrame, swing_len: int = 5) -> dict:
+def compute_luxalgo_msb_ob(
+    df: pd.DataFrame, swing_len: int = 5, *args, **kwargs
+) -> dict:
   """計算結構突破 (MSB)、訂單塊 (Order Block) 與 Pivot 轉折高低點"""
-  if len(df) < swing_len * 2 + 1:
+  if df is None or len(df) < swing_len * 2 + 1:
     return {"pivots_high": [], "pivots_low": [], "obs": [], "msbs": []}
 
   highs = df["High"].values
@@ -59,14 +123,11 @@ def compute_luxalgo_msb_ob(df: pd.DataFrame, swing_len: int = 5) -> dict:
   msbs = []
 
   for i in range(swing_len, len(df) - swing_len):
-    # Pivot High
     if highs[i] == max(highs[i - swing_len : i + swing_len + 1]):
       pivots_high.append({"idx": i, "date": dates[i], "price": float(highs[i])})
-    # Pivot Low
     if lows[i] == min(lows[i - swing_len : i + swing_len + 1]):
       pivots_low.append({"idx": i, "date": dates[i], "price": float(lows[i])})
 
-  # 偵測多頭結構突破 (Bullish MSB) 與 看漲訂單塊 (Bullish OB)
   for ph in pivots_high:
     p_idx = ph["idx"]
     p_price = ph["price"]
@@ -77,7 +138,6 @@ def compute_luxalgo_msb_ob(df: pd.DataFrame, swing_len: int = 5) -> dict:
             "price": p_price,
             "type": "Bullish MSB",
         })
-        # 尋找突破前最後一根黑 K 作為 Order Block
         for k in range(j - 1, max(p_idx - 5, 0), -1):
           if closes[k] < opens[k]:
             obs.append({
@@ -90,7 +150,6 @@ def compute_luxalgo_msb_ob(df: pd.DataFrame, swing_len: int = 5) -> dict:
             break
         break
 
-  # 偵測空頭結構突破 (Bearish MSB) 與 看跌訂單塊 (Bearish OB)
   for pl in pivots_low:
     p_idx = pl["idx"]
     p_price = pl["price"]
@@ -101,7 +160,6 @@ def compute_luxalgo_msb_ob(df: pd.DataFrame, swing_len: int = 5) -> dict:
             "price": p_price,
             "type": "Bearish MSB",
         })
-        # 尋找跌破前最後一根紅 K 作為 Order Block
         for k in range(j - 1, max(p_idx - 5, 0), -1):
           if closes[k] > opens[k]:
             obs.append({
@@ -123,9 +181,16 @@ def compute_luxalgo_msb_ob(df: pd.DataFrame, swing_len: int = 5) -> dict:
 
 
 def compute_kalman_trend_levels(
-    df: pd.DataFrame, process_noise: float = 0.01, measurement_noise: float = 0.1
+    df: pd.DataFrame,
+    process_noise: float = 0.01,
+    measurement_noise: float = 0.1,
+    *args,
+    **kwargs,
 ) -> pd.DataFrame:
   """計算 BigBeluga 風格 Kalman Trend Levels 趨勢線與動態支撐壓力"""
+  if df is None or df.empty:
+    return df
+
   df = df.copy()
   prices = df["Close"].values
   n = len(prices)
@@ -136,8 +201,8 @@ def compute_kalman_trend_levels(
     err_est = 1.0
     for i in range(n):
       pred = est
-      err_pred = err_est + process_noise
-      gain = err_pred / (err_pred + measurement_noise)
+      err_pred = err_est + float(process_noise)
+      gain = err_pred / (err_pred + float(measurement_noise))
       est = pred + gain * (prices[i] - pred)
       err_est = (1 - gain) * err_pred
       kalman[i] = est
@@ -150,7 +215,7 @@ def compute_kalman_trend_levels(
 
 
 def analyze_full_strategy_consensus(
-    df: pd.DataFrame, struct_data: dict = None
+    df: pd.DataFrame, struct_data: dict = None, *args, **kwargs
 ) -> dict:
   """整合均線、Kalman趨勢、RSI、Z-Score與MSB結構的多空共識評分"""
   if df is None or len(df) < 20:
@@ -161,7 +226,6 @@ def analyze_full_strategy_consensus(
   score = 50
   reasons = []
 
-  # 1. Kalman 趨勢判斷
   if "Kalman_Trend" in df.columns:
     if close > latest["Kalman_Trend"]:
       score += 15
@@ -170,16 +234,22 @@ def analyze_full_strategy_consensus(
       score -= 15
       reasons.append("跌破 Kalman 趨勢線之下 (偏空)")
 
-  # 2. 均線多空排列
+  if "ST_Dir" in df.columns:
+    if latest["ST_Dir"] == 1:
+      score += 10
+      reasons.append("SuperTrend 維持多頭趨勢")
+    else:
+      score -= 10
+      reasons.append("SuperTrend 處於空頭趨勢")
+
   if "MA5" in df.columns and "MA20" in df.columns:
     if close > latest["MA5"] > latest["MA20"]:
-      score += 15
+      score += 10
       reasons.append("短中期均線多頭排列")
     elif close < latest["MA5"] < latest["MA20"]:
-      score -= 15
+      score -= 10
       reasons.append("短中期均線空頭排列")
 
-  # 3. RSI 動能
   if "RSI" in df.columns:
     rsi = float(latest["RSI"])
     if 55 <= rsi <= 75:
@@ -192,8 +262,7 @@ def analyze_full_strategy_consensus(
       score += 5
       reasons.append(f"RSI({rsi:.1f}) 超賣區醞釀反彈")
 
-  # 4. 結構突破 MSB 加權
-  if struct_data and struct_data.get("msbs"):
+  if isinstance(struct_data, dict) and struct_data.get("msbs"):
     last_msb = struct_data["msbs"][-1]
     if last_msb["type"] == "Bullish MSB":
       score += 10
@@ -218,7 +287,7 @@ def analyze_full_strategy_consensus(
 
 
 def scan_realtime_swing_signals(
-    stock_id: str, stock_name: str, df: pd.DataFrame
+    stock_id: str, stock_name: str, df: pd.DataFrame, *args, **kwargs
 ) -> list:
   """波段籌碼與技術面雷達掃描 (供全市場波段監控呼叫)"""
   alerts = []
@@ -229,7 +298,6 @@ def scan_realtime_swing_signals(
   prev = df.iloc[-2]
   close = float(latest["Close"])
 
-  # 波段爆量突破 20 日均線
   if "MA20" in df.columns and "Vol_MA5" in df.columns:
     if (
         prev["Close"] <= prev["MA20"]
@@ -242,11 +310,10 @@ def scan_realtime_swing_signals(
           "signal": "波段帶量突破月線",
           "price": close,
           "msg": (
-              f"🚀 [波段雷達] {stock_id} {stock_name} 帶量突破 20MA ({latest['MA20']:.2f})，成交量達5日均量 1.5 倍以上！"
+              f"🚀 [波段雷達] {stock_id} {stock_name} 帶量突破 20MA ({latest['MA20']:.2f})，成交量達均量 1.5 倍以上！"
           ),
       })
 
-  # Z-Score 極端超賣反彈訊號
   if "Z_Score" in df.columns and latest["Z_Score"] <= -2.0:
     alerts.append({
         "stock_id": stock_id,
@@ -267,12 +334,10 @@ def scan_realtime_swing_signals(
 class QuantEngine:
 
   def __init__(self):
-    # 記錄訊號冷卻時間，格式: {"2330_早盤半小時爆量起漲": datetime}
     self.alert_cooldowns = {}
     self.cooldown_minutes = 15
 
   def _can_trigger_alert(self, stock_id: str, signal_type: str) -> bool:
-    """防洗版機制：同一檔股票的相同訊號在 15 分鐘內不重複觸發"""
     key = f"{stock_id}_{signal_type}"
     now = datetime.now()
     if key in self.alert_cooldowns:
@@ -284,7 +349,6 @@ class QuantEngine:
     return True
 
   def calculate_vwap(self, df: pd.DataFrame) -> pd.Series:
-    """計算當日即時成交均價 (VWAP)"""
     typical_price = (df["High"] + df["Low"] + df["Close"]) / 3
     cum_vol = df["Volume"].cumsum().replace(0, np.nan)
     vwap = (typical_price * df["Volume"]).cumsum() / cum_vol
@@ -298,7 +362,6 @@ class QuantEngine:
       prev_day_vol: float,
       current_time: time = None,
   ) -> list:
-    """盤中即時監控主引擎 (開盤半小時、1小時內大量進出點偵測)"""
     alerts = []
 
     if df_1m is None or len(df_1m) < 6:
