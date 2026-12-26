@@ -3,6 +3,267 @@ import numpy as np
 import pandas as pd
 
 
+# ==========================================
+# 1. 核心技術指標與策略計算 (供 app.py 呼叫)
+# ==========================================
+def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
+  """計算基礎技術指標：均線 (MA)、RSI、MACD、布林通道與 Z-Score"""
+  df = df.copy()
+  close = df["Close"]
+
+  # 均線
+  df["MA5"] = close.rolling(5).mean()
+  df["MA10"] = close.rolling(10).mean()
+  df["MA20"] = close.rolling(20).mean()
+  df["MA60"] = close.rolling(60).mean()
+
+  # RSI (14)
+  delta = close.diff()
+  gain = (delta.where(delta > 0, 0)).rolling(14).mean()
+  loss = (-delta.where(delta < 0, 0)).rolling(14).mean()
+  rs = gain / loss.replace(0, np.nan)
+  df["RSI"] = 100 - (100 / (1 + rs))
+
+  # MACD (12, 26, 9)
+  ema12 = close.ewm(span=12, adjust=False).mean()
+  ema26 = close.ewm(span=26, adjust=False).mean()
+  df["MACD"] = ema12 - ema26
+  df["MACD_Signal"] = df["MACD"].ewm(span=9, adjust=False).mean()
+  df["MACD_Hist"] = df["MACD"] - df["MACD_Signal"]
+
+  # Z-Score (20日乖離標準差)
+  std20 = close.rolling(20).std().replace(0, np.nan)
+  df["Z_Score"] = (close - df["MA20"]) / std20
+
+  # 成交量均線
+  if "Volume" in df.columns:
+    df["Vol_MA5"] = df["Volume"].rolling(5).mean()
+
+  return df.bfill()
+
+
+def compute_luxalgo_msb_ob(df: pd.DataFrame, swing_len: int = 5) -> dict:
+  """計算結構突破 (MSB)、訂單塊 (Order Block) 與 Pivot 轉折高低點"""
+  if len(df) < swing_len * 2 + 1:
+    return {"pivots_high": [], "pivots_low": [], "obs": [], "msbs": []}
+
+  highs = df["High"].values
+  lows = df["Low"].values
+  closes = df["Close"].values
+  opens = df["Open"].values
+  dates = df.index
+
+  pivots_high = []
+  pivots_low = []
+  obs = []
+  msbs = []
+
+  for i in range(swing_len, len(df) - swing_len):
+    # Pivot High
+    if highs[i] == max(highs[i - swing_len : i + swing_len + 1]):
+      pivots_high.append({"idx": i, "date": dates[i], "price": float(highs[i])})
+    # Pivot Low
+    if lows[i] == min(lows[i - swing_len : i + swing_len + 1]):
+      pivots_low.append({"idx": i, "date": dates[i], "price": float(lows[i])})
+
+  # 偵測多頭結構突破 (Bullish MSB) 與 看漲訂單塊 (Bullish OB)
+  for ph in pivots_high:
+    p_idx = ph["idx"]
+    p_price = ph["price"]
+    for j in range(p_idx + 1, len(df)):
+      if closes[j] > p_price:
+        msbs.append({
+            "date": dates[j],
+            "price": p_price,
+            "type": "Bullish MSB",
+        })
+        # 尋找突破前最後一根黑 K 作為 Order Block
+        for k in range(j - 1, max(p_idx - 5, 0), -1):
+          if closes[k] < opens[k]:
+            obs.append({
+                "start_date": dates[k],
+                "end_date": dates[-1],
+                "top": float(highs[k]),
+                "bottom": float(lows[k]),
+                "type": "Bullish OB",
+            })
+            break
+        break
+
+  # 偵測空頭結構突破 (Bearish MSB) 與 看跌訂單塊 (Bearish OB)
+  for pl in pivots_low:
+    p_idx = pl["idx"]
+    p_price = pl["price"]
+    for j in range(p_idx + 1, len(df)):
+      if closes[j] < p_price:
+        msbs.append({
+            "date": dates[j],
+            "price": p_price,
+            "type": "Bearish MSB",
+        })
+        # 尋找跌破前最後一根紅 K 作為 Order Block
+        for k in range(j - 1, max(p_idx - 5, 0), -1):
+          if closes[k] > opens[k]:
+            obs.append({
+                "start_date": dates[k],
+                "end_date": dates[-1],
+                "top": float(highs[k]),
+                "bottom": float(lows[k]),
+                "type": "Bearish OB",
+            })
+            break
+        break
+
+  return {
+      "pivots_high": pivots_high[-5:],
+      "pivots_low": pivots_low[-5:],
+      "obs": obs[-4:],
+      "msbs": msbs[-4:],
+  }
+
+
+def compute_kalman_trend_levels(
+    df: pd.DataFrame, process_noise: float = 0.01, measurement_noise: float = 0.1
+) -> pd.DataFrame:
+  """計算 BigBeluga 風格 Kalman Trend Levels 趨勢線與動態支撐壓力"""
+  df = df.copy()
+  prices = df["Close"].values
+  n = len(prices)
+  kalman = np.zeros(n)
+
+  if n > 0:
+    est = prices[0]
+    err_est = 1.0
+    for i in range(n):
+      pred = est
+      err_pred = err_est + process_noise
+      gain = err_pred / (err_pred + measurement_noise)
+      est = pred + gain * (prices[i] - pred)
+      err_est = (1 - gain) * err_pred
+      kalman[i] = est
+
+  df["Kalman_Trend"] = kalman
+  atr = (df["High"] - df["Low"]).rolling(14).mean().bfill()
+  df["Kalman_Upper"] = df["Kalman_Trend"] + 1.5 * atr
+  df["Kalman_Lower"] = df["Kalman_Trend"] - 1.5 * atr
+  return df
+
+
+def analyze_full_strategy_consensus(
+    df: pd.DataFrame, struct_data: dict = None
+) -> dict:
+  """整合均線、Kalman趨勢、RSI、Z-Score與MSB結構的多空共識評分"""
+  if df is None or len(df) < 20:
+    return {"score": 50, "signal": "資料不足", "reasons": []}
+
+  latest = df.iloc[-1]
+  close = float(latest["Close"])
+  score = 50
+  reasons = []
+
+  # 1. Kalman 趨勢判斷
+  if "Kalman_Trend" in df.columns:
+    if close > latest["Kalman_Trend"]:
+      score += 15
+      reasons.append("站穩 Kalman 趨勢線之上 (偏多)")
+    else:
+      score -= 15
+      reasons.append("跌破 Kalman 趨勢線之下 (偏空)")
+
+  # 2. 均線多空排列
+  if "MA5" in df.columns and "MA20" in df.columns:
+    if close > latest["MA5"] > latest["MA20"]:
+      score += 15
+      reasons.append("短中期均線多頭排列")
+    elif close < latest["MA5"] < latest["MA20"]:
+      score -= 15
+      reasons.append("短中期均線空頭排列")
+
+  # 3. RSI 動能
+  if "RSI" in df.columns:
+    rsi = float(latest["RSI"])
+    if 55 <= rsi <= 75:
+      score += 10
+      reasons.append(f"RSI({rsi:.1f}) 處於強勢多頭區間")
+    elif rsi > 80:
+      score -= 5
+      reasons.append(f"RSI({rsi:.1f}) 短線過熱留意拉回")
+    elif rsi < 30:
+      score += 5
+      reasons.append(f"RSI({rsi:.1f}) 超賣區醞釀反彈")
+
+  # 4. 結構突破 MSB 加權
+  if struct_data and struct_data.get("msbs"):
+    last_msb = struct_data["msbs"][-1]
+    if last_msb["type"] == "Bullish MSB":
+      score += 10
+      reasons.append("近期出現多頭結構突破 (Bullish MSB)")
+    else:
+      score -= 10
+      reasons.append("近期出現空頭結構跌破 (Bearish MSB)")
+
+  score = max(0, min(100, score))
+  if score >= 70:
+    signal = "強力做多"
+  elif score >= 55:
+    signal = "偏多操作"
+  elif score <= 30:
+    signal = "強力做空 / 避開"
+  elif score <= 45:
+    signal = "偏空觀望"
+  else:
+    signal = "區間震盪"
+
+  return {"score": score, "signal": signal, "reasons": reasons}
+
+
+def scan_realtime_swing_signals(
+    stock_id: str, stock_name: str, df: pd.DataFrame
+) -> list:
+  """波段籌碼與技術面雷達掃描 (供全市場波段監控呼叫)"""
+  alerts = []
+  if df is None or len(df) < 20:
+    return alerts
+
+  latest = df.iloc[-1]
+  prev = df.iloc[-2]
+  close = float(latest["Close"])
+
+  # 波段爆量突破 20 日均線
+  if "MA20" in df.columns and "Vol_MA5" in df.columns:
+    if (
+        prev["Close"] <= prev["MA20"]
+        and close > latest["MA20"]
+        and latest["Volume"] > latest["Vol_MA5"] * 1.5
+    ):
+      alerts.append({
+          "stock_id": stock_id,
+          "stock_name": stock_name,
+          "signal": "波段帶量突破月線",
+          "price": close,
+          "msg": (
+              f"🚀 [波段雷達] {stock_id} {stock_name} 帶量突破 20MA ({latest['MA20']:.2f})，成交量達5日均量 1.5 倍以上！"
+          ),
+      })
+
+  # Z-Score 極端超賣反彈訊號
+  if "Z_Score" in df.columns and latest["Z_Score"] <= -2.0:
+    alerts.append({
+        "stock_id": stock_id,
+        "stock_name": stock_name,
+        "signal": "負乖離過大波段佈局",
+        "price": close,
+        "msg": (
+            f"💎 [波段雷達] {stock_id} {stock_name} Z-Score 達 {latest['Z_Score']:.2f}，負乖離極端值出現低接機會！"
+        ),
+    })
+
+  return alerts
+
+
+# ==========================================
+# 2. 盤中開盤黃金 1 小時即時監控引擎
+# ==========================================
 class QuantEngine:
 
   def __init__(self):
@@ -25,32 +286,9 @@ class QuantEngine:
   def calculate_vwap(self, df: pd.DataFrame) -> pd.Series:
     """計算當日即時成交均價 (VWAP)"""
     typical_price = (df["High"] + df["Low"] + df["Close"]) / 3
-    cum_vol = df["Volume"].cumsum()
-    # 避免除以零
-    cum_vol = cum_vol.replace(0, np.nan)
+    cum_vol = df["Volume"].cumsum().replace(0, np.nan)
     vwap = (typical_price * df["Volume"]).cumsum() / cum_vol
     return vwap.bfill()
-
-  def calculate_kalman_levels(
-      self, df: pd.DataFrame, process_noise=0.01, measurement_noise=0.1
-  ) -> pd.Series:
-    """計算簡化版 Kalman Filter 趨勢線 (供日K或分K趨勢過濾)"""
-    prices = df["Close"].values
-    n = len(prices)
-    kalman = np.zeros(n)
-    if n == 0:
-      return pd.Series(kalman, index=df.index)
-
-    est = prices[0]
-    err_est = 1.0
-    for i in range(n):
-      pred = est
-      err_pred = err_est + process_noise
-      gain = err_pred / (err_pred + measurement_noise)
-      est = pred + gain * (prices[i] - pred)
-      err_est = (1 - gain) * err_pred
-      kalman[i] = est
-    return pd.Series(kalman, index=df.index)
 
   def scan_realtime_intraday_signals(
       self,
@@ -60,54 +298,39 @@ class QuantEngine:
       prev_day_vol: float,
       current_time: time = None,
   ) -> list:
-    """盤中即時監控主引擎 (開盤半小時、1小時內大量進出點偵測)
-
-    :param stock_id: 股票代號
-    :param stock_name: 股票名稱
-    :param df_1m: 當日 1 分鐘 K 線 DataFrame (需含 Open, High, Low, Close, Volume，單位：張)
-    :param prev_day_vol: 昨日總成交量 (張)
-    :param current_time: 當前時間 (測試回測時可手動傳入，實盤預設抓系統時間)
-    :return: 觸發的提醒訊息列表 (list of dict)
-    """
+    """盤中即時監控主引擎 (開盤半小時、1小時內大量進出點偵測)"""
     alerts = []
 
-    # 1. 基礎資料與流動性防呆過濾
     if df_1m is None or len(df_1m) < 6:
-      return alerts  # 09:05 前不發訊號，過濾集合競價雜訊
+      return alerts
 
     if prev_day_vol < 1500:
-      return alerts  # 排除昨日成交量低於 1,500 張的冷門股
+      return alerts
 
     current_price = float(df_1m["Close"].iloc[-1])
     if not (15.0 <= current_price <= 1000.0):
-      return alerts  # 排除低於15元(跳動過大)或高於1000元(單張本金過高)標的
+      return alerts
 
     now_t = current_time if current_time is not None else datetime.now().time()
 
-    # 2. 計算盤中關鍵數據
     df_1m = df_1m.copy()
     df_1m["VWAP"] = self.calculate_vwap(df_1m)
     vwap = float(df_1m["VWAP"].iloc[-1])
     cum_vol = float(df_1m["Volume"].sum())
     vol_ratio = cum_vol / prev_day_vol if prev_day_vol > 0 else 0
 
-    # 開盤前 5 分鐘 (09:00 ~ 09:05) 高低點基準
     first_5m_high = float(df_1m["High"].iloc[:5].max())
     first_5m_low = float(df_1m["Low"].iloc[:5].min())
     open_price = float(df_1m["Open"].iloc[0])
 
-    # 單分鐘最新成交金額 (台幣：股價 * 張數 * 1000)
     latest_vol = float(df_1m["Volume"].iloc[-1])
     latest_amount = current_price * latest_vol * 1000
     gain_pct = (
         (current_price - open_price) / open_price if open_price > 0 else 0
     )
 
-    # ==========================================
     # 訊號 A：開盤半小時內 (09:05 ~ 09:30) 爆量突破/跌破
-    # ==========================================
     if time(9, 5) <= now_t <= time(9, 30):
-      # A1. 早盤爆量起漲 (做多進場點)
       if (
           vol_ratio >= 0.40
           and current_price > first_5m_high
@@ -129,7 +352,6 @@ class QuantEngine:
               ),
           })
 
-      # A2. 早盤帶量下殺 (做空/停損點)
       elif (
           vol_ratio >= 0.40
           and current_price < first_5m_low
@@ -151,11 +373,8 @@ class QuantEngine:
               ),
           })
 
-    # ==========================================
     # 訊號 B：開盤 1 小時內 (09:05 ~ 10:00) 主力大單連續敲進/倒貨
-    # ==========================================
     if time(9, 5) <= now_t <= time(10, 0):
-      # 單分鐘成交金額 >= 1,500 萬台幣 (代表連續多筆 500 萬以上大單敲進)
       if latest_amount >= 15_000_000:
         is_bullish = current_price >= vwap and current_price >= float(
             df_1m["Open"].iloc[-1]
@@ -176,9 +395,7 @@ class QuantEngine:
               ),
           })
 
-    # ==========================================
     # 訊號 C：全時段高檔爆量轉弱 (停利/出場警告)
-    # ==========================================
     if gain_pct >= 0.05 and current_price < vwap:
       sig_name = "高檔跌破均價出場警告"
       if self._can_trigger_alert(stock_id, sig_name):
@@ -196,12 +413,9 @@ class QuantEngine:
             ),
         })
 
-    # ==========================================
     # 訊號 D：10:00 後量縮回測 VWAP 不破 (二次安全上車點)
-    # ==========================================
     if now_t > time(10, 0) and gain_pct >= 0.02:
       avg_vol_1m = df_1m["Volume"].mean()
-      # 股價貼近 VWAP (誤差 0.5% 內) 且當前量縮至早盤均量的 35% 以下，且收紅K
       near_vwap = abs(current_price - vwap) / vwap <= 0.005
       is_shrink_vol = latest_vol <= (avg_vol_1m * 0.35)
       is_green_k = current_price > float(df_1m["Open"].iloc[-1])
