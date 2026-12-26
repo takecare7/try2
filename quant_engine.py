@@ -1,171 +1,97 @@
-import pandas as pd, numpy as np, math
-from datetime import datetime, timedelta
-from quant_data import fetch_history_raw, fetch_twse_all_liquid
+import numpy as np
+import pandas as pd
 
-def compute_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=8):
-    """LuxAlgo Market Structure Break (MSB) & Order Block (OB) 機率模型"""
-    c, h, l, o, v = df["close"].to_numpy(), df["high"].to_numpy(), df["low"].to_numpy(), df["open"].to_numpy(), df["volume"].to_numpy()
-    n = len(df)
-    chg = pd.Series(c).diff().fillna(0.0)
-    mom_z = ((chg - chg.rolling(50, min_periods=5).mean()) / chg.rolling(50, min_periods=5).std().replace(0, np.nan)).fillna(0.0).to_numpy()
-    vol_pct = pd.Series(v).rolling(100, min_periods=5).rank(pct=True).fillna(0.5).to_numpy() * 100.0
-    
-    msb_bull, msb_bear = np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
-    obs, last_ph, last_pl, tot_obs, tot_mit = [], np.nan, np.nan, 0, 0
-    for i in range(pivot_len * 2, n):
-        p_idx = i - pivot_len
-        if h[p_idx] == np.max(h[p_idx - pivot_len : i + 1]): last_ph = h[p_idx]
-        if l[p_idx] == np.min(l[p_idx - pivot_len : i + 1]): last_pl = l[p_idx]
-        
-        is_b = (not np.isnan(last_ph)) and c[i] > last_ph and c[i-1] <= last_ph and mom_z[i] > msb_z
-        is_s = (not np.isnan(last_pl)) and c[i] < last_pl and c[i-1] >= last_pl and mom_z[i] < -msb_z
-        if is_b or is_s:
-            if is_b: msb_bull[i], last_ph = True, np.nan
-            else: msb_bear[i], last_pl = True, np.nan
-            tot_obs += 1
-            ob_i = max(0, i - 1)
-            for k in range(1, min(11, i)):
-                if (is_b and c[i-k] < o[i-k]) or (is_s and c[i-k] > o[i-k]): ob_i = i - k; break
-            sc = min(100.0, abs(mom_z[i]) * 20.0 + vol_pct[i] * 0.5)
-            obs.append({"x0": ob_i, "x1": n - 1, "top": float(h[ob_i]), "bot": float(l[ob_i]), "poc": round((h[ob_i]+l[ob_i])/2, 2), "bull": is_b, "score": round(sc, 0), "hpz": sc > 80, "mit": False})
-            
-        for ob in obs:
-            if not ob["mit"]:
-                if (ob["bull"] and l[i] < ob["bot"]) or ((not ob["bull"]) and h[i] > ob["top"]):
-                    ob["mit"], ob["x1"], tot_mit = True, i, tot_mit + 1
-    df["MSB_BULL"], df["MSB_BEAR"], df["MOM_Z"] = msb_bull, msb_bear, mom_z
-    eff = round((tot_mit / tot_obs) * 100, 1) if tot_obs > 0 else 0.0
-    return df, obs[-max_obs:], eff
+def calc_kalman(series, length=20):
+    n = len(series)
+    est = np.zeros(n)
+    err_est = 1.0
+    err_meas = length * 0.1
+    q = 0.01
+    est[0] = series.iloc[0]
+    for i in range(1, n):
+        pred = est[i - 1]
+        err_pred = err_est + q
+        kg = err_pred / (err_pred + err_meas)
+        est[i] = pred + kg * (series.iloc[i] - pred)
+        err_est = (1 - kg) * err_pred
+    return pd.Series(est, index=series.index)
 
-def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_buy=25, bb_std=2.0, min_lvl=1, st_p=10, st_m=3.0, k_type="Laplace", k_bw=14, k_dev=2.0, piv_len=7, msb_z=0.5):
+def add_indicators(df, kalman_len=20, pivot_len=5, z_len=20):
     df = df.copy()
-    df["vol_display"] = df["volume"] / 1000.0 if market == "TW" else df["volume"]
-    for n in [5, 10, 20]: df[f"MA{n}"] = df["close"].rolling(n).mean()
-    for n in [20, 50, 200]: df[f"EMA{n}"] = df["close"].ewm(span=n, adjust=False).mean()
-    df["VOL_MA5"] = df["vol_display"].rolling(5).mean()
-    pc = df["close"].shift(1)
-    tr = pd.concat([df["high"] - df["low"], (df["high"] - pc).abs(), (df["low"] - pc).abs()], axis=1).max(axis=1)
-    df["ATR14"] = tr.rolling(14, min_periods=1).mean()
-    hl2, c_arr = ((df["high"] + df["low"]) / 2.0).to_numpy(), df["close"].to_numpy()
-    atr_st = tr.ewm(alpha=1/st_p, adjust=False).mean().to_numpy()
-    ub, lb = hl2 + st_m * atr_st, hl2 - st_m * atr_st
-    st_l, st_d = np.full(len(df), np.nan), np.ones(len(df), dtype=int)
-    for i in range(1, len(df)):
-        if ub[i] >= ub[i-1] and c_arr[i-1] <= ub[i-1]: ub[i] = ub[i-1]
-        if lb[i] <= lb[i-1] and c_arr[i-1] >= lb[i-1]: lb[i] = lb[i-1]
-        st_d[i] = (-1 if c_arr[i] < lb[i] else 1) if st_d[i-1] == 1 else (1 if c_arr[i] > ub[i] else -1)
-        st_l[i] = lb[i] if st_d[i] == 1 else ub[i]
-    df["ST_DIR"], df["ST_UP"], df["ST_DN"] = st_d, np.where(st_d == 1, st_l, np.nan), np.where(st_d == -1, st_l, np.nan)
+    # 1. Kalman Trend Levels [BigBeluga 邏輯]
+    df['Kalman'] = calc_kalman(df['Close'], kalman_len)
+    df['Kalman_Trend'] = np.where(df['Close'] > df['Kalman'], 1, -1)
+    tr = np.maximum(df['High'] - df['Low'], np.maximum(abs(df['High'] - df['Close'].shift(1)), abs(df['Low'] - df['Close'].shift(1))))
+    atr = pd.Series(tr, index=df.index).rolling(14).mean().bfill()
+    df['Kalman_Upper'] = df['Kalman'] + atr * 1.5
+    df['Kalman_Lower'] = df['Kalman'] - atr * 1.5
 
-    bw = int(k_bw); j = (np.arange(bw, dtype=float) ** 2) / (bw ** 2)
-    w = np.exp(-(j**2)/2) if k_type=="Gaussian" else (np.where(j<=1, 0.75*(1-j**2), 0) if k_type=="Epanechnikov" else (1/(np.exp(j)+2+np.exp(-j)) if k_type=="Logistic" else (1/(np.pi*(1+j**2)) if k_type=="Cauchy" else 0.5*np.exp(-np.abs(j)))))
-    w /= np.sum(w); kr = np.full(len(df), np.nan)
-    for t in range(bw - 1, len(df)): kr[t] = np.dot(c_arr[t - bw + 1:t + 1][::-1], w)
-    df["KR"] = pd.Series(kr, index=df.index).bfill()
-    std = (df["close"] - df["KR"]).rolling(bw, min_periods=2).std().fillna(0.0) * float(k_dev)
-    df["KR_UP"], df["KR_DN"], df["KR_SLOPE"] = df["KR"] + std, df["KR"] - std, df["KR"].diff().fillna(0.0)
-    df["KR_BULL"], df["KR_BEAR"] = np.where(df["KR_SLOPE"] >= 0, df["KR"], np.nan), np.where(df["KR_SLOPE"] < 0, df["KR"], np.nan)
+    # 2. Pivot 支撐壓力
+    df['Pivot_High'] = df['High'].rolling(pivot_len * 2 + 1, center=True).max()
+    df['Pivot_Low'] = df['Low'].rolling(pivot_len * 2 + 1, center=True).min()
 
-    up, dn = df["high"].diff(), -df["low"].diff()
-    atr_s = tr.ewm(alpha=1/14, adjust=False).mean().replace(0, np.nan)
-    p_di = 100 * (pd.Series(np.where((up > dn) & (up > 0), up, 0.0), index=df.index).ewm(alpha=1/14, adjust=False).mean() / atr_s)
-    m_di = 100 * (pd.Series(np.where((dn > up) & (dn > 0), dn, 0.0), index=df.index).ewm(alpha=1/14, adjust=False).mean() / atr_s)
-    df["ADX"] = (100 * ((p_di - m_di).abs() / (p_di + m_di).replace(0, np.nan))).ewm(alpha=1/14, adjust=False).mean().fillna(20.0)
-    tp = (df["high"] + df["low"] + df["close"]) / 3.0
-    s_day = ((df["dt"] - timedelta(hours=12)).dt.date if market == "US" else df["dt"].dt.date) if tf_code != "1d" else df.index // 20
-    df["VWAP"] = ((tp * df["volume"]).groupby(s_day).cumsum() / df["volume"].groupby(s_day).cumsum().replace(0, np.nan)).fillna(tp)
-    df["BB_UPPER"], df["BB_LOWER"] = df["MA20"] + bb_std * df["close"].rolling(20).std(), df["MA20"] - bb_std * df["close"].rolling(20).std()
-    df["MACD_DIF"] = df["close"].ewm(span=12, adjust=False).mean() - df["close"].ewm(span=26, adjust=False).mean()
-    df["MACD_DEA"] = df["MACD_DIF"].ewm(span=9, adjust=False).mean()
-    df["MACD_HIST"] = (df["MACD_DIF"] - df["MACD_DEA"]) * 2
-    df["MACD_GOLD"] = (df["MACD_DIF"] > df["MACD_DEA"]) & (df["MACD_DIF"].shift(1) <= df["MACD_DEA"].shift(1))
-    df["MACD_DEAD"] = (df["MACD_DIF"] < df["MACD_DEA"]) & (df["MACD_DIF"].shift(1) >= df["MACD_DEA"].shift(1))
-    d = df["close"].diff()
-    df["RSI"] = (100 - (100 / (1 + (d.clip(lower=0).rolling(14).mean() / (-d.clip(upper=0)).rolling(14).mean().replace(0, np.nan))))).fillna(50.0)
-    rsv = ((df["close"] - df["low"].rolling(9).min()) / (df["high"].rolling(9).max() - df["low"].rolling(9).min()).replace(0, np.nan)) * 100
-    df["K"] = rsv.ewm(com=2, adjust=False).mean().fillna(50.0); df["D"] = df["K"].ewm(com=2, adjust=False).mean().fillna(50.0)
-    sub = df.tail(120); lo, hi = float(sub["low"].min()), float(sub["high"].max())
-    edges = np.linspace(lo, hi, 25) if hi > lo else np.linspace(lo - 1, hi + 1, 25)
-    idx = np.clip(np.digitize(((sub["high"] + sub["low"] + sub["close"]) / 3.0).to_numpy(), edges) - 1, 0, 23)
-    best = int(np.argmax(np.bincount(idx, weights=sub["volume"].to_numpy(), minlength=24)))
-    poc = round(float((edges[best] + edges[best + 1]) / 2.0), 2); df["POC"] = poc
+    # 3. Order Block (OB 訂單塊)
+    df['Bull_OB'] = np.where((df['Close'].shift(1) < df['Open'].shift(1)) & (df['Close'] > df['High'].shift(1)), df['Low'].shift(1), np.nan)
+    df['Bull_OB'] = df['Bull_OB'].ffill()
+    df['Bear_OB'] = np.where((df['Close'].shift(1) > df['Open'].shift(1)) & (df['Close'] < df['Low'].shift(1)), df['High'].shift(1), np.nan)
+    df['Bear_OB'] = df['Bear_OB'].ffill()
 
-    df, _, _ = compute_luxalgo_msb_ob(df, piv_len, msb_z)
-    vp = np.where(df["vol_display"] > df["VOL_MA5"] * vol_mult, 12.0, np.where(df["vol_display"] > df["VOL_MA5"], 6.0, 0.0))
-    ap = np.where(df["ADX"] >= 25, 12.0, np.where(df["ADX"] >= 20, 7.0, 0.0))
-    df["LONG_SCORE"] = (np.where(df["close"] > df["VWAP"], 14, 0) + np.where(df["ST_DIR"] == 1, 14, 0) + np.where((df["close"] > df["EMA20"]) & (df["EMA20"] > df["EMA50"]), 14, np.where(df["close"] > df["EMA20"], 7, 0)) + np.where((df["MACD_DIF"] > df["MACD_DEA"]) & (df["MACD_HIST"] > 0), 12, np.where(df["MACD_DIF"] > df["MACD_DEA"], 6, 0)) + vp + ap + np.where((df["RSI"] >= 50) & (df["RSI"] < rsi_sell), 8, 0) + np.where(df["K"] > df["D"], 4, 0) + np.where((df["close"] > df["KR"]) & (df["KR_SLOPE"] > 0), 6, 0) + np.where(df["MSB_BULL"], 8, 0)).astype(int)
-    df["SHORT_SCORE"] = (np.where(df["close"] < df["VWAP"], 14, 0) + np.where(df["ST_DIR"] == -1, 14, 0) + np.where((df["close"] < df["EMA20"]) & (df["EMA20"] < df["EMA50"]), 14, np.where(df["close"] < df["EMA20"], 7, 0)) + np.where((df["MACD_DIF"] < df["MACD_DEA"]) & (df["MACD_HIST"] < 0), 12, np.where(df["MACD_DIF"] < df["MACD_DEA"], 6, 0)) + vp + ap + np.where((df["RSI"] <= 50) & (df["RSI"] > rsi_buy), 8, 0) + np.where(df["K"] < df["D"], 4, 0) + np.where((df["close"] < df["KR"]) & (df["KR_SLOPE"] < 0), 6, 0) + np.where(df["MSB_BEAR"], 8, 0)).astype(int)
-    to_l = lambda s: np.select([s >= 80, s >= 66, s >= 52, s >= 38], [5, 4, 3, 2], default=1)
-    df["BUY_LVL"], df["SELL_LVL"] = to_l(df["LONG_SCORE"]), to_l(df["SHORT_SCORE"])
-    rb, rs = (df["BUY_LVL"] >= min_lvl) & (df["close"] > df["open"]) & (df["LONG_SCORE"] > df["SHORT_SCORE"]), (df["SELL_LVL"] >= min_lvl) & (df["close"] < df["open"]) & (df["SHORT_SCORE"] > df["LONG_SCORE"])
-    sb, ss, li, lt = np.zeros(len(df), dtype=bool), np.zeros(len(df), dtype=bool), -99, ""
-    for i in range(len(df)):
-        if i - li < 4: continue
-        if rb.iloc[i] and lt != "B": sb[i], li, lt = True, i, "B"
-        elif rs.iloc[i] and lt != "S": ss[i], li, lt = True, i, "S"
-    df["STAR_BUY"], df["STAR_SELL"] = sb, ss
+    # 4. Z-Score 動能偏離度
+    mean = df['Close'].rolling(z_len).mean()
+    std = df['Close'].rolling(z_len).std().replace(0, np.nan)
+    df['Z_Score'] = ((df['Close'] - mean) / std).fillna(0)
     return df
 
-def detect_zones(pdf, side="做多", rr=2.5):
-    lat = pdf.iloc[-1]; c, atr, poc, vwap = lat["close"], (lat["ATR14"] if pd.notna(lat["ATR14"]) and lat["ATR14"] > 0 else lat["close"]*0.012), float(lat.get("POC", lat["close"])), lat["VWAP"]
-    rt, sb = float(pdf.tail(50)["high"].max()), float(pdf.tail(25)["low"].min())
-    if "做多" in side:
-        ent = round(float(pdf.tail(5)["high"].max()) + atr*0.15, 2) if c >= vwap else round(max(vwap, poc), 2)
-        stp = round(max(ent - atr*1.8, sb*0.992), 2); tgt = round(max(ent + max(ent - stp, atr)*rr, rt), 2)
-    else:
-        ent = round(float(pdf.tail(5)["low"].min()) - atr*0.15, 2) if c <= vwap else round(min(vwap, poc), 2)
-        stp = round(min(ent + atr*1.8, rt*1.008), 2); tgt = round(min(ent - max(stp - ent, atr)*rr, sb), 2)
-    return {"res_top": round(rt, 2), "res_bottom": round(max(rt - atr*0.8, c*1.002), 2), "sup_top": round(min(sb + atr*0.8, c*0.998), 2), "sup_bottom": round(sb, 2), "pred_entry": ent, "pred_stop": stp, "pred_target": tgt, "poc": round(poc, 2)}
+def simulate_weekly_reset(df, mode="當沖", weekly_cap=100000):
+    """每週重置 10 萬台幣本金回測（含台股手續費與當沖減半證交稅）"""
+    if len(df) < 25:
+        return pd.DataFrame(), {}
+    df = add_indicators(df)
+    df['YearWeek'] = df.index.to_series().dt.strftime('%Y-%U')
+    fee_rate = 0.001425 * 0.6
+    tax_rate = 0.0015 if mode == "當沖" else 0.003
 
-def scan_realtime_swing_signals(syms, tf="15m", min_lvl=3):
-    rows = []
-    for s in syms:
-        raw, mkt, tk = fetch_history_raw(s, tf, period="5d")
-        if len(raw) < 20: continue
-        df = compute_indicators(raw, mkt, tf, min_lvl=min_lvl); lat = df.iloc[-1]; bl, sl = int(lat["BUY_LVL"]), int(lat["SELL_LVL"])
-        msb_tag = "🔥MSB突破" if (lat["MSB_BULL"] or lat["MSB_BEAR"]) else ("多頭結構" if lat["ST_DIR"]==1 else "空頭結構")
-        if bl >= min_lvl and lat["LONG_SCORE"] > lat["SHORT_SCORE"]: act, sc, z = f"🟡 買進 {bl}級", int(lat["LONG_SCORE"]), detect_zones(df.tail(60), "做多")
-        elif sl >= min_lvl and lat["SHORT_SCORE"] > lat["LONG_SCORE"]: act, sc, z = f"⚪ 賣空 {sl}級", int(lat["SHORT_SCORE"]), detect_zones(df.tail(60), "賣空")
-        else: continue
-        rows.append({"訊號": act, "代號": tk, "結構": msb_tag, "報價": round(float(lat["close"]), 2), "POC": z["poc"], "總分": f"{sc}分", "操作價": z["pred_entry"], "停利": z["pred_target"], "停損": z["pred_stop"]})
-    return pd.DataFrame(rows)
+    trades = []
+    curr_week = None
+    cash = weekly_cap
 
-def run_weekly_ai_auto_backtest(start_d, end_d, mode="當沖", wk_cap=100000, disc=0.28, m_fee=20, min_sc=60):
-    """全市場 AI 自動海選與每週 10 萬資金池模擬（無需指定清單，自動挑出符合資金條件之個股與ETF）"""
-    syms = fetch_twse_all_liquid(max_price=(wk_cap / 1000.0) * 0.95, top_n=35)
-    is_dt = ("當沖" in mode); data_map = {}
-    for s in syms:
-        raw, mkt, tk = fetch_history_raw(s, "1d", start_d, end_d)
-        if len(raw) >= 15 and mkt == "TW":
-            df = compute_indicators(raw, "TW", "1d")
-            df["d_str"], df["wk"] = df["dt"].dt.strftime("%Y-%m-%d"), df["dt"].apply(lambda x: f"{x.isocalendar()[0]}-W{x.isocalendar()[1]:02d}")
-            data_map[tk] = df.set_index("d_str")
-    all_dates = sorted(list(set(d for df in data_map.values() for d in df.index)))
-    logs, cur_wk, cap = [], None, float(wk_cap)
-    for i in range(1, len(all_dates) - 1):
-        today, tmr = all_dates[i], all_dates[i + 1]
-        wk = next(df.loc[today, "wk"] for df in data_map.values() if today in df.index)
-        if wk != cur_wk: cur_wk, cap = wk, float(wk_cap)
-        cands = []
-        for tk, df in data_map.items():
-            if today in df.index and (is_dt or tmr in df.index):
-                r, pr = df.loc[today], df.iloc[df.index.get_loc(today) - 1]
-                if pr["close"] * 1000 > cap: continue  # 嚴格檢查1張不超過當前週餘額
-                if int(pr["LONG_SCORE"]) >= min_sc and pr["ST_DIR"] == 1: cands.append((tk, "做多", int(pr["LONG_SCORE"]), r, df.loc[tmr] if tmr in df.index else r))
-                elif int(pr["SHORT_SCORE"]) >= min_sc and pr["ST_DIR"] == -1: cands.append((tk, "賣空", int(pr["SHORT_SCORE"]), r, df.loc[tmr] if tmr in df.index else r))
-        cands.sort(key=lambda x: x[2], reverse=True); picks = cands[:2]
-        if not picks or cap < 10000: continue
-        alloc, day_pnl = min(cap / len(picks), wk_cap * 0.5), 0.0
-        for tk, side, sc, r, nr in picks:
-            p1, p2, sd = float(r["open"] if is_dt else r["close"]), float(r["close"] if is_dt else nr["open"]), (today if is_dt else tmr)
-            lots = int(alloc // (p1 * 1000))
-            sh = lots * 1000 if lots >= 1 else int(alloc // p1)
-            if sh <= 0: continue
-            cid = tk.replace(".TW", "").replace(".TWO", "")
-            tax_r = 0.001 if cid.startswith("00") else (0.0015 if is_dt else 0.003)
-            ba, sa = (p1 if side=="做多" else p2) * sh, (p2 if side=="做多" else p1) * sh
-            pnl = (sa - ba) - max(math.floor(ba*0.001425*disc), m_fee) - max(math.floor(sa*0.001425*disc), m_fee) - math.floor(sa*tax_r)
-            day_pnl += pnl
-            logs.append({"週次": wk, "進場日": today, "出場日": sd, "模式": f"{mode}({side})", "標的": f"{tk}({'ETF' if cid.startswith('00') else '個股'})", "AI評分": f"{sc}分", "股數": sh, "進價": round(p1, 2), "出價": round(p2, 2), "淨損益": int(round(pnl)), "週餘額": int(round(cap + day_pnl))})
-        cap += day_pnl
-    return pd.DataFrame(logs)
+    for i in range(20, len(df) - 1):
+        row = df.iloc[i]
+        next_row = df.iloc[i + 1]
+        wk = row['YearWeek']
+        if wk != curr_week:
+            curr_week = wk
+            cash = weekly_cap  # 每週一重置 10 萬本金
+
+        # 進場條件：Kalman 多頭趨勢 + Z-Score > 0.5 + 站上支撐
+        if row['Kalman_Trend'] == 1 and row['Z_Score'] > 0.5 and row['Close'] > row['Bull_OB']:
+            entry_p = next_row['Open']
+            shares = int(cash // (entry_p * 1000)) * 1000
+            if shares == 0 and cash >= entry_p * 100:  # 支援零股交易（如高價股或 ETF）
+                shares = int(cash // entry_p)
+            if shares > 0:
+                exit_p = next_row['Close'] if mode == "當沖" else df.iloc[min(i + 2, len(df) - 1)]['Close']
+                cost = entry_p * shares * (1 + fee_rate)
+                rev = exit_p * shares * (1 - fee_rate - tax_rate)
+                pnl = rev - cost
+                cash += pnl
+                trades.append({
+                    "日期": next_row.name.strftime('%Y-%m-%d'),
+                    "週別": wk,
+                    "股數": shares,
+                    "進場價": round(entry_p, 2),
+                    "出場價": round(exit_p, 2),
+                    "單筆損益": round(pnl, 0),
+                    "當週餘額": round(cash, 0)
+                })
+
+    res_df = pd.DataFrame(trades)
+    if res_df.empty:
+        return res_df, {"總交易次數": 0, "勝率": "0%", "累積總損益": 0}
+    win_rate = (res_df['單筆損益'] > 0).mean() * 100
+    summary = {
+        "總交易次數": len(res_df),
+        "勝率": f"{win_rate:.1f}%",
+        "累積總損益": int(res_df['單筆損益'].sum())
+    }
+    return res_df, summary
