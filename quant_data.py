@@ -11,6 +11,20 @@ def _get_json(url):
     r.encoding = "utf-8"
     return r.json()
 
+def fetch_twse_all_liquid(max_price=95.0, top_n=40):
+    """全市場動態海選：自動抓出符合資金上限且成交量活絡的全部個股與ETF"""
+    try:
+        df = pd.DataFrame(_get_json("https://twse.com.tw"))
+        df["Code"] = df["Code"].str.strip()
+        df = df[df["Code"].str.len().isin([4, 5, 6]) & ~df["Code"].str.startswith("91")].copy()
+        for c in ["TradeVolume", "ClosingPrice", "Change"]: df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
+        # 篩選單張(1000股)不超過資金上限且成交量大於1500張的活躍標的
+        df = df[(df["ClosingPrice"] >= 10) & (df["ClosingPrice"] <= max_price) & (df["TradeVolume"] >= 1500000)].copy()
+        df = df.sort_values("TradeVolume", ascending=False).head(top_n)
+        return df["Code"].tolist()
+    except Exception:
+        return ["2603", "3231", "2317", "2303", "2881", "0050", "00632R", "00919", "00929", "00878"]
+
 def fetch_twse_top25_raw(mode="volume"):
     now = get_now_tw_str()
     try:
@@ -41,7 +55,6 @@ def fetch_prev_day_trading_top(top_n=25):
         df["代號"], df["名稱"] = df["Code"].str.strip(), df["Name"].str.strip()
         df["類型"] = np.where(df["代號"].str.startswith("00"), "ETF", "個股")
         top = df[df["當沖張數"] > 0].sort_values("當沖張數", ascending=False).head(top_n).copy()
-        
         flow_map = {}
         j_inst = _get_json(f"https://twse.com.tw{ad_d}&selectType=ALLBUT0999&response=json")
         if j_inst.get("stat") == "OK" and "data" in j_inst:
@@ -62,14 +75,14 @@ def fetch_swing_institutional_chips():
             j = _get_json(f"https://twse.com.tw{d_str}&selectType=ALLBUT0999&response=json")
             if j.get("stat") == "OK" and "data" in j:
                 df = pd.DataFrame(j["data"], columns=j["fields"])
-                df = df[df["證券代號"].str.strip().str.len() == 4].copy()
+                df = df[df["證券代號"].str.strip().str.len().isin([4, 5, 6])].copy()
                 to_l = lambda s: (pd.to_numeric(s.astype(str).str.replace(",", ""), errors="coerce").fillna(0) / 1000.0).round(0).astype(int)
                 df["外資(張)"], df["投信(張)"] = to_l(df.iloc[:, 4]), to_l(df.iloc[:, 10])
                 df["主力合計(張)"] = df["外資(張)"] + df["投信(張)"]
                 df["代號"], df["名稱"] = df["證券代號"].str.strip(), df["證券名稱"].str.strip()
                 cols = ["代號", "名稱", "投信(張)", "外資(張)", "主力合計(張)"]
-                buy = df[(df["投信(張)"] > 100) | (df["主力合計(張)"] > 1500)].sort_values(["投信(張)", "主力合計(張)"], ascending=False).head(15)[cols].reset_index(drop=True)
-                sell = df[(df["投信(張)"] < -100) | (df["主力合計(張)"] < -1500)].sort_values(["投信(張)", "主力合計(張)"], ascending=True).head(15)[cols].reset_index(drop=True)
+                buy = df[(df["投信(張)"] > 100) | (df["主力合計(張)"] > 1500)].sort_values(["投信(張)", "主力合計(張)"], ascending=False).head(20)[cols].reset_index(drop=True)
+                sell = df[(df["投信(張)"] < -100) | (df["主力合計(張)"] < -1500)].sort_values(["投信(張)", "主力合計(張)"], ascending=True).head(20)[cols].reset_index(drop=True)
                 return buy, sell, f"基準日：{j.get('date', d_str)}"
         return pd.DataFrame(), pd.DataFrame(), "無資料"
     except Exception: return pd.DataFrame(), pd.DataFrame(), "連線逾時"
