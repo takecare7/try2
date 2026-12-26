@@ -1,496 +1,150 @@
-from datetime import datetime, time, timedelta
-import numpy as np
-import pandas as pd
-from quant_data import normalize_df
+import pandas as pd, numpy as np
+from datetime import timedelta
+from quant_data import fetch_history_raw, format_sym_name
 
+def _kalman_1d(src, length, r=0.01, q=0.1):
+    n = len(src); est = np.zeros(n)
+    if n == 0: return est
+    est[0] = src[0]; err_est, err_meas, q_step = 1.0, r * max(1, int(length)), q / max(1, int(length))
+    for i in range(1, n):
+        pred = est[i - 1]; kg = err_est / (err_est + err_meas)
+        est[i] = pred + kg * (src[i] - pred); err_est = (1.0 - kg) * err_est + q_step
+    return est
 
-# ==========================================
-# 1. 動態技術指標計算 (全小寫欄位標準)
-# ==========================================
-def compute_indicators(
-    df: pd.DataFrame,
-    mkt: str = "TW",
-    tf: str = "1d",
-    vm: int = 5,
-    rs: int = 14,
-    rb: float = 70.0,
-    bbs: float = 2.0,
-    ml: int = 20,
-    stp: int = 10,
-    stm: float = 3.0,
-    pl: int = 5,
-    mz: float = 2.0,
-    ks: float = 0.01,
-    kl: float = 0.1,
-    *args,
-    **kwargs,
-) -> pd.DataFrame:
-  df = normalize_df(df)
-  if df is None or df.empty or "close" not in df.columns:
+def compute_kalman_trend_levels(df, short_len=50, long_len=150):
+    c, h, l = df["close"].to_numpy(), df["high"].to_numpy(), df["low"].to_numpy(); n = len(df)
+    sk, lk = _kalman_1d(c, short_len), _kalman_1d(c, long_len); tup = sk > lk
+    pc = pd.Series(c).shift(1)
+    tr = pd.concat([df["high"] - df["low"], (df["high"] - pc).abs(), (df["low"] - pc).abs()], axis=1).max(axis=1)
+    atr_h = (tr.rolling(200, min_periods=1).mean() * 0.5).fillna(df["close"] * 0.005).to_numpy()
+    boxes, su, sd, rx, rp = [], np.zeros(n, dtype=bool), np.zeros(n, dtype=bool), np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
+    cb = None
+    for i in range(1, n):
+        if tup[i] and not tup[i-1]:
+            su[i], cb = True, {"x0": i, "x1": i, "top": float(l[i] + atr_h[i]), "bot": float(l[i]), "bull": True}; boxes.append(cb)
+        elif (not tup[i]) and tup[i-1]:
+            sd[i], cb = True, {"x0": i, "x1": i, "top": float(h[i]), "bot": float(h[i] - atr_h[i]), "bull": False}; boxes.append(cb)
+        elif cb is not None: cb["x1"] = i
+        if i >= 2 and cb is not None:
+            if (not cb["bull"]) and h[i] < cb["bot"] and h[i-1] >= cb["bot"]: rx[i-1] = True
+            if cb["bull"] and l[i] > cb["top"] and l[i-1] <= cb["top"]: rp[i-1] = True
+    df["K_SHORT"], df["K_LONG"], df["K_TREND_UP"] = sk, lk, tup
+    df["K_SIG_UP"], df["K_SIG_DN"], df["K_RET_X"], df["K_RET_PLUS"] = su, sd, rx, rp
+    return df, boxes[-12:]
+
+def compute_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=6):
+    c, h, l, o = df["close"].to_numpy(), df["high"].to_numpy(), df["low"].to_numpy(), df["open"].to_numpy(); n = len(df)
+    chg = pd.Series(c).diff().fillna(0.0)
+    mz = ((chg - chg.rolling(50, min_periods=5).mean()) / chg.rolling(50, min_periods=5).std().replace(0, np.nan)).fillna(0.0).to_numpy()
+    mb, ms = np.zeros(n, dtype=bool), np.zeros(n, dtype=bool); obs, lph, lpl, tot, mit = [], np.nan, np.nan, 0, 0
+    for i in range(pivot_len * 2, n):
+        p = i - pivot_len
+        if h[p] == np.max(h[p - pivot_len : i + 1]): lph = h[p]
+        if l[p] == np.min(l[p - pivot_len : i + 1]): lpl = l[p]
+        ib = (not np.isnan(lph)) and c[i] > lph and c[i-1] <= lph and mz[i] > msb_z
+        is_ = (not np.isnan(lpl)) and c[i] < lpl and c[i-1] >= lpl and mz[i] < -msb_z
+        if ib or is_:
+            if ib: mb[i], lph = True, np.nan
+            else: ms[i], lpl = True, np.nan
+            tot += 1; obi = max(0, i - 1)
+            for k in range(1, min(11, i)):
+                if (ib and c[i-k] < o[i-k]) or (is_ and c[i-k] > o[i-k]): obi = i - k; break
+            obs.append({"x0": obi, "x1": n - 1, "top": float(h[obi]), "bot": float(l[obi]), "bull": ib, "mit": False})
+        for ob in obs:
+            if not ob["mit"] and ((ob["bull"] and l[i] < ob["bot"]) or ((not ob["bull"]) and h[i] > ob["top"])):
+                ob["mit"], ob["x1"], mit = True, i, mit + 1
+    df["MSB_BULL"], df["MSB_BEAR"] = mb, ms
+    return df, obs[-max_obs:], (round((mit / tot) * 100, 1) if tot > 0 else 0.0)
+
+def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_buy=25, bb_std=2.0, min_lvl=1, st_p=10, st_m=3.0, piv_len=7, msb_z=0.5, k_short=50, k_long=150):
+    df = df.copy(); df["vol_display"] = df["volume"] / 1000.0 if market == "TW" else df["volume"]
+    for n in [20, 50, 200]: df[f"EMA{n}"] = df["close"].ewm(span=n, adjust=False).mean()
+    df["MA20"], df["VOL_MA5"] = df["close"].rolling(20).mean(), df["vol_display"].rolling(5).mean()
+    pc = df["close"].shift(1)
+    tr = pd.concat([df["high"] - df["low"], (df["high"] - pc).abs(), (df["low"] - pc).abs()], axis=1).max(axis=1)
+    df["ATR14"] = tr.rolling(14, min_periods=1).mean()
+    hl2, ca = ((df["high"] + df["low"]) / 2.0).to_numpy(), df["close"].to_numpy()
+    atr_st = tr.ewm(alpha=1/st_p, adjust=False).mean().to_numpy()
+    ub, lb = hl2 + st_m * atr_st, hl2 - st_m * atr_st; stl, std = np.full(len(df), np.nan), np.ones(len(df), dtype=int)
+    for i in range(1, len(df)):
+        if ub[i] >= ub[i-1] and ca[i-1] <= ub[i-1]: ub[i] = ub[i-1]
+        if lb[i] <= lb[i-1] and ca[i-1] >= lb[i-1]: lb[i] = lb[i-1]
+        std[i] = (-1 if ca[i] < lb[i] else 1) if std[i-1] == 1 else (1 if ca[i] > ub[i] else -1)
+        stl[i] = lb[i] if std[i] == 1 else ub[i]
+    df["ST_DIR"], df["ST_UP"], df["ST_DN"] = std, np.where(std == 1, stl, np.nan), np.where(std == -1, stl, np.nan)
+
+    tp = (df["high"] + df["low"] + df["close"]) / 3.0
+    sd = ((df["dt"] - timedelta(hours=12)).dt.date if market == "US" else df["dt"].dt.date) if tf_code != "1d" else df.index // 20
+    df["VWAP"] = ((tp * df["volume"]).groupby(sd).cumsum() / df["volume"].groupby(sd).cumsum().replace(0, np.nan)).fillna(tp)
+    df["BB_UPPER"], df["BB_LOWER"] = df["MA20"] + bb_std * df["close"].rolling(20).std(), df["MA20"] - bb_std * df["close"].rolling(20).std()
+    df["MACD_DIF"] = df["close"].ewm(span=12, adjust=False).mean() - df["close"].ewm(span=26, adjust=False).mean()
+    df["MACD_DEA"] = df["MACD_DIF"].ewm(span=9, adjust=False).mean(); df["MACD_HIST"] = (df["MACD_DIF"] - df["MACD_DEA"]) * 2
+    df["MACD_GOLD"] = (df["MACD_DIF"] > df["MACD_DEA"]) & (df["MACD_DIF"].shift(1) <= df["MACD_DEA"].shift(1))
+    df["MACD_DEAD"] = (df["MACD_DIF"] < df["MACD_DEA"]) & (df["MACD_DIF"].shift(1) >= df["MACD_DEA"].shift(1))
+    d = df["close"].diff()
+    df["RSI"] = (100 - (100 / (1 + (d.clip(lower=0).rolling(14).mean() / (-d.clip(upper=0)).rolling(14).mean().replace(0, np.nan))))).fillna(50.0)
+    df["FEAR_GREED"] = (df["RSI"] * 0.45 + ((df["close"] - df["EMA50"]) / df["EMA50"].replace(0, np.nan) * 500 + 50).clip(0, 100).fillna(50) * 0.35 + (100 - (df["ATR14"] / df["close"]).rolling(50, min_periods=5).rank(pct=True).fillna(0.5) * 100) * 0.20).clip(0, 100).round(1)
+
+    sub = df.tail(120); lo, hi = float(sub["low"].min()), float(sub["high"].max())
+    edges = np.linspace(lo, hi, 25) if hi > lo else np.linspace(lo - 1, hi + 1, 25)
+    idx = np.clip(np.digitize(((sub["high"] + sub["low"] + sub["close"]) / 3.0).to_numpy(), edges) - 1, 0, 23)
+    best = int(np.argmax(np.bincount(idx, weights=sub["volume"].to_numpy(), minlength=24)))
+    df["POC"] = round(float((edges[best] + edges[best + 1]) / 2.0), 2)
+
+    df, obs, _ = compute_luxalgo_msb_ob(df, piv_len, msb_z); df, _ = compute_kalman_trend_levels(df, k_short, k_long)
+    df.attrs["obs"] = obs
+    vp = np.where(df["vol_display"] > df["VOL_MA5"] * vol_mult, 14.0, np.where(df["vol_display"] > df["VOL_MA5"], 8.0, 0.0))
+    rp = np.where(df["K_RET_PLUS"] | df["K_RET_PLUS"].shift(1, fill_value=False), 14, 0)
+    rx = np.where(df["K_RET_X"] | df["K_RET_X"].shift(1, fill_value=False), 14, 0)
+
+    df["LONG_SCORE"] = np.clip(np.where(df["close"] >= df["VWAP"], 16, 0) + np.where(df["ST_DIR"] == 1, 16, 0) + np.where(df["close"] > df["EMA20"], 14, 0) + np.where(df["MACD_DIF"] >= df["MACD_DEA"], 12, 0) + vp + np.where((df["RSI"] >= 48) & (df["RSI"] < rsi_sell), 10, 0) + np.where(df["K_TREND_UP"], 14, 0) + np.where(df["MSB_BULL"], 10, 0) + rp, 0, 100).astype(int)
+    df["SHORT_SCORE"] = np.clip(np.where(df["close"] <= df["VWAP"], 16, 0) + np.where(df["ST_DIR"] == -1, 16, 0) + np.where(df["close"] < df["EMA20"], 14, 0) + np.where(df["MACD_DIF"] <= df["MACD_DEA"], 12, 0) + vp + np.where((df["RSI"] <= 52) & (df["RSI"] > rsi_buy), 10, 0) + np.where(~df["K_TREND_UP"], 14, 0) + np.where(df["MSB_BEAR"], 10, 0) + rx, 0, 100).astype(int)
+
+    to_l = lambda s: np.select([s >= 80, s >= 66, s >= 52, s >= 38], [5, 4, 3, 2], default=1)
+    df["BUY_LVL"], df["SELL_LVL"] = to_l(df["LONG_SCORE"]), to_l(df["SHORT_SCORE"])
+    rb, rs = (df["BUY_LVL"] >= min_lvl) & (df["close"] > df["open"]) & (df["LONG_SCORE"] > df["SHORT_SCORE"]), (df["SELL_LVL"] >= min_lvl) & (df["close"] < df["open"]) & (df["SHORT_SCORE"] > df["LONG_SCORE"])
+    sb, ss, li, lt = np.zeros(len(df), dtype=bool), np.zeros(len(df), dtype=bool), -99, ""
+    for i in range(len(df)):
+        if i - li < 4: continue
+        if rb.iloc[i] and lt != "B": sb[i], li, lt = True, i, "B"
+        elif rs.iloc[i] and lt != "S": ss[i], li, lt = True, i, "S"
+    df["STAR_BUY"], df["STAR_SELL"] = sb, ss
     return df
 
-  close = df["close"]
-  high = df["high"] if "high" in df.columns else close
-  low = df["low"] if "low" in df.columns else close
-
-  # 均線
-  df["ma5"] = close.rolling(5).mean()
-  df["ma10"] = close.rolling(10).mean()
-  df["ma20"] = close.rolling(int(ml)).mean()
-  df["ma60"] = close.rolling(60).mean()
-
-  # RSI
-  delta = close.diff()
-  gain = (delta.where(delta > 0, 0)).rolling(int(rs)).mean()
-  loss = (-delta.where(delta < 0, 0)).rolling(int(rs)).mean()
-  rs_val = gain / loss.replace(0, np.nan)
-  df["rsi"] = 100 - (100 / (1 + rs_val))
-  df["rsi_overbought"] = df["rsi"] >= float(rb)
-
-  # 布林通道 & Z-Score
-  std_ml = close.rolling(int(ml)).std().replace(0, np.nan)
-  df["bb_mid"] = df["ma20"]
-  df["bb_upper"] = df["bb_mid"] + float(bbs) * std_ml
-  df["bb_lower"] = df["bb_mid"] - float(bbs) * std_ml
-  df["z_score"] = (close - df["ma20"]) / std_ml
-  df["z_alert"] = df["z_score"].abs() >= float(mz)
-
-  # MACD
-  ema12 = close.ewm(span=12, adjust=False).mean()
-  ema26 = close.ewm(span=26, adjust=False).mean()
-  df["macd"] = ema12 - ema26
-  df["macd_signal"] = df["macd"].ewm(span=9, adjust=False).mean()
-  df["macd_hist"] = df["macd"] - df["macd_signal"]
-
-  # SuperTrend
-  tr = pd.concat(
-      [
-          high - low,
-          (high - close.shift(1)).abs(),
-          (low - close.shift(1)).abs(),
-      ],
-      axis=1,
-  ).max(axis=1)
-  atr = tr.rolling(int(stp)).mean().bfill()
-  hl2 = (high + low) / 2
-  basic_upper = (hl2 + float(stm) * atr).copy()
-  basic_lower = (hl2 - float(stm) * atr).copy()
-
-  supertrend = np.zeros(len(df))
-  direction = np.ones(len(df))
-  for i in range(1, len(df)):
-    if close.iloc[i] > basic_upper.iloc[i - 1]:
-      direction[i] = 1
-    elif close.iloc[i] < basic_lower.iloc[i - 1]:
-      direction[i] = -1
+def analyze_full_strategy_consensus(pdf, obs, rr=1.25):
+    lat = pdf.iloc[-1]; c = float(lat["close"]); atr = float(lat["ATR14"] if pd.notna(lat["ATR14"]) and lat["ATR14"] > 0 else c * 0.015)
+    poc, vwap = float(lat.get("POC", c)), float(lat["VWAP"])
+    bob, sob = [o for o in obs if o["bull"] and not o["mit"]], [o for o in obs if (not o["bull"]) and not o["mit"]]
+    votes = [("Kalman", 1 if lat["K_TREND_UP"] else -1), ("Supertrend", 1 if lat["ST_DIR"] == 1 else -1), ("EMA均線", 1 if (c > lat["EMA20"] and lat["EMA20"] >= lat["EMA50"]) else (-1 if (c < lat["EMA20"] and lat["EMA20"] <= lat["EMA50"]) else 0)), ("VWAP", 1 if c >= vwap else -1), ("MACD", 1 if lat["MACD_HIST"] >= 0 else -1), ("訂單塊", 1 if len(bob) > len(sob) else (-1 if len(sob) > len(bob) else 0))]
+    bc, sc = sum(1 for _, v in votes if v == 1), sum(1 for _, v in votes if v == -1)
+    lsc, ssc = int(lat["LONG_SCORE"]), int(lat["SHORT_SCORE"])
+    if bc >= 4 and lsc >= ssc:
+        reg, act = "🟢 強勢多頭共振", "建議偏多操作"
+        ent = round(max(bob[-1]["top"] if bob else min(vwap, poc), min(c, (vwap + lat["EMA20"]) / 2.0)), 2)
+        if abs(ent - c) > atr * 1.2: ent = round(c - atr * 0.25, 2)
+        stp = round(ent - atr * 1.5, 2); tp1 = round(ent + (ent - stp) * rr, 2); tp2 = round(ent + (ent - stp) * (rr + 0.8), 2)
+    elif sc >= 4 and ssc > lsc:
+        reg, act = "🔴 強勢空頭共振", "建議偏空操作"
+        ent = round(min(sob[-1]["bot"] if sob else max(vwap, poc), max(c, (vwap + lat["EMA20"]) / 2.0)), 2)
+        if abs(ent - c) > atr * 1.2: ent = round(c + atr * 0.25, 2)
+        stp = round(ent + atr * 1.5, 2); tp1 = round(ent - (stp - ent) * rr, 2); tp2 = round(ent - (stp - ent) * (rr + 0.8), 2)
     else:
-      direction[i] = direction[i - 1]
-      if direction[i] == 1 and basic_lower.iloc[i] < basic_lower.iloc[i - 1]:
-        basic_lower.iloc[i] = basic_lower.iloc[i - 1]
-      if direction[i] == -1 and basic_upper.iloc[i] > basic_upper.iloc[i - 1]:
-        basic_upper.iloc[i] = basic_upper.iloc[i - 1]
-    supertrend[i] = (
-        basic_lower.iloc[i] if direction[i] == 1 else basic_upper.iloc[i]
-    )
+        reg, act = "🟡 震盪整理", "區間高出低進"
+        ent = round(min(vwap, poc), 2) if lsc >= ssc else round(max(vwap, poc), 2)
+        stp = round(ent - atr * 1.3, 2) if lsc >= ssc else round(ent + atr * 1.3, 2)
+        tp1 = round(ent + atr * 1.5, 2) if lsc >= ssc else round(ent - atr * 1.5, 2)
+        tp2 = round(float(pdf.tail(40)["high"].max()), 2) if lsc >= ssc else round(float(pdf.tail(40)["low"].min()), 2)
+    return {"regime": reg, "action": act, "bull_cnt": bc, "bear_cnt": sc, "pred_entry": ent, "pred_stop": stp, "pred_target": tp1, "pred_tp2": tp2, "poc": round(poc, 2), "detail": "｜".join([f"{k}:{'多' if v==1 else ('空' if v==-1 else '平')}" for k, v in votes])}
 
-  df["supertrend"] = supertrend
-  df["st_dir"] = direction
-
-  # 成交量均線與即時 VWAP
-  if "volume" in df.columns:
-    df["vol_ma"] = df["volume"].rolling(int(vm)).mean()
-    typical = (high + low + close) / 3
-    cum_vol = df["volume"].cumsum().replace(0, np.nan)
-    df["vwap"] = ((typical * df["volume"]).cumsum() / cum_vol).bfill()
-
-  return df.bfill()
-
-
-def compute_luxalgo_msb_ob(
-    df: pd.DataFrame,
-    pl: int = 5,
-    mz: float = 2.0,
-    mo: int = 3,
-    *args,
-    **kwargs,
-):
-  """計算 Pivot 轉折、結構突破 (MSB) 與訂單塊 (OB)，回傳: pdf, obs, msbs"""
-  df = normalize_df(df)
-  if df is None or df.empty:
-    return df, [], []
-
-  df = df.copy()
-  swing_len = max(1, int(pl))
-  max_obs = max(1, int(mo))
-
-  df["pivot_high"] = np.nan
-  df["pivot_low"] = np.nan
-
-  if len(df) < swing_len * 2 + 1:
-    return df, [], []
-
-  highs = df["high"].values
-  lows = df["low"].values
-  closes = df["close"].values
-  opens = df["open"].values
-  dates = df.index
-
-  pivots_high, pivots_low, obs, msbs = [], [], [], []
-
-  for i in range(swing_len, len(df) - swing_len):
-    if highs[i] == max(highs[i - swing_len : i + swing_len + 1]):
-      pivots_high.append({"idx": i, "date": dates[i], "price": float(highs[i])})
-      df.iloc[i, df.columns.get_loc("pivot_high")] = float(highs[i])
-    if lows[i] == min(lows[i - swing_len : i + swing_len + 1]):
-      pivots_low.append({"idx": i, "date": dates[i], "price": float(lows[i])})
-      df.iloc[i, df.columns.get_loc("pivot_low")] = float(lows[i])
-
-  for ph in pivots_high:
-    p_idx, p_price = ph["idx"], ph["price"]
-    for j in range(p_idx + 1, len(df)):
-      if closes[j] > p_price:
-        msbs.append({
-            "idx": j,
-            "date": dates[j],
-            "price": p_price,
-            "type": "Bullish MSB",
-        })
-        for k in range(j - 1, max(p_idx - 5, 0), -1):
-          if closes[k] < opens[k]:
-            obs.append({
-                "start_date": dates[k],
-                "end_date": dates[-1],
-                "top": float(highs[k]),
-                "bottom": float(lows[k]),
-                "type": "Bullish OB",
-                "bullish": True,
-            })
-            break
-        break
-
-  for pl_item in pivots_low:
-    p_idx, p_price = pl_item["idx"], pl_item["price"]
-    for j in range(p_idx + 1, len(df)):
-      if closes[j] < p_price:
-        msbs.append({
-            "idx": j,
-            "date": dates[j],
-            "price": p_price,
-            "type": "Bearish MSB",
-        })
-        for k in range(j - 1, max(p_idx - 5, 0), -1):
-          if closes[k] > opens[k]:
-            obs.append({
-                "start_date": dates[k],
-                "end_date": dates[-1],
-                "top": float(highs[k]),
-                "bottom": float(lows[k]),
-                "type": "Bearish OB",
-                "bullish": False,
-            })
-            break
-        break
-
-  return df, obs[-max_obs:], msbs[-max_obs:]
-
-
-def compute_kalman_trend_levels(
-    df: pd.DataFrame,
-    ks: float = 0.01,
-    kl: float = 0.1,
-    *args,
-    **kwargs,
-):
-  """計算 BigBeluga Kalman Trend Levels，回傳: pdf, kb"""
-  df = normalize_df(df)
-  if df is None or df.empty:
-    return df, []
-
-  df = df.copy()
-  prices = df["close"].values
-  n = len(prices)
-  kalman = np.zeros(n)
-
-  p_noise = max(1e-5, float(ks))
-  m_noise = max(1e-4, float(kl))
-
-  if n > 0:
-    est = prices[0]
-    err_est = 1.0
-    for i in range(n):
-      pred = est
-      err_pred = err_est + p_noise
-      gain = err_pred / (err_pred + m_noise)
-      est = pred + gain * (prices[i] - pred)
-      err_est = (1 - gain) * err_pred
-      kalman[i] = est
-
-  df["kalman_trend"] = kalman
-  atr = (df["high"] - df["low"]).rolling(14).mean().bfill()
-  df["kalman_upper"] = df["kalman_trend"] + 1.5 * atr
-  df["kalman_lower"] = df["kalman_trend"] - 1.5 * atr
-
-  kb = [
-      {
-          "level": float(df["kalman_upper"].iloc[-1]),
-          "type": "Resistance",
-          "label": "Kalman Upper",
-      },
-      {
-          "level": float(df["kalman_trend"].iloc[-1]),
-          "type": "Trend",
-          "label": "Kalman Trend",
-      },
-      {
-          "level": float(df["kalman_lower"].iloc[-1]),
-          "type": "Support",
-          "label": "Kalman Lower",
-      },
-  ]
-  return df, kb
-
-
-def analyze_full_strategy_consensus(
-    df: pd.DataFrame, obs: list = None, msbs: list = None, *args, **kwargs
-) -> dict:
-  """全維度策略共識評分引擎"""
-  if df is None or len(df) < 10:
-    return {"score": 50, "signal": "資料不足", "reasons": ["K線筆數不足"]}
-
-  lat = df.iloc[-1]
-  close = float(lat["close"])
-  score = 50
-  reasons = []
-
-  if "kalman_trend" in df.columns:
-    if close > lat["kalman_trend"]:
-      score += 15
-      reasons.append("✅ 站穩 Kalman 趨勢線之上 (多方控盤)")
-    else:
-      score -= 15
-      reasons.append("🔻 跌破 Kalman 趨勢線之下 (空方控盤)")
-
-  if "st_dir" in df.columns:
-    if lat["st_dir"] == 1:
-      score += 10
-      reasons.append("✅ SuperTrend 維持多頭趨勢")
-    else:
-      score -= 10
-      reasons.append("🔻 SuperTrend 處於空頭趨勢")
-
-  if "ma5" in df.columns and "ma20" in df.columns:
-    if close > lat["ma5"] > lat["ma20"]:
-      score += 10
-      reasons.append("✅ 短中期均線多頭排列")
-    elif close < lat["ma5"] < lat["ma20"]:
-      score -= 10
-      reasons.append("🔻 短中期均線空頭排列")
-
-  if "rsi" in df.columns:
-    rsi = float(lat["rsi"])
-    if 55 <= rsi <= 75:
-      score += 10
-      reasons.append(f"✅ RSI({rsi:.1f}) 動能強勁")
-    elif rsi > 80:
-      score -= 5
-      reasons.append(f"⚠️ RSI({rsi:.1f}) 短線過熱留意拉回")
-    elif rsi < 30:
-      score += 5
-      reasons.append(f"💎 RSI({rsi:.1f}) 超賣區醞釀反彈")
-
-  if msbs and len(msbs) > 0:
-    last_msb = msbs[-1]
-    if last_msb.get("type") == "Bullish MSB":
-      score += 10
-      reasons.append("🔥 近期觸發多頭結構突破 (Bullish MSB)")
-    else:
-      score -= 10
-      reasons.append("❄️ 近期觸發空頭結構跌破 (Bearish MSB)")
-
-  score = max(0, min(100, score))
-  if score >= 70:
-    signal = "強力做多"
-  elif score >= 55:
-    signal = "偏多操作"
-  elif score <= 30:
-    signal = "強力做空 / 避開"
-  elif score <= 45:
-    signal = "偏空觀望"
-  else:
-    signal = "區間震盪"
-
-  return {"score": score, "signal": signal, "reasons": reasons}
-
-
-def scan_realtime_swing_signals(
-    stock_id: str, stock_name: str, df: pd.DataFrame, *args, **kwargs
-) -> list:
-  """全市場波段雷達掃描"""
-  alerts = []
-  if df is None or len(df) < 20:
-    return alerts
-  lat, prv = df.iloc[-1], df.iloc[-2]
-  close = float(lat["close"])
-
-  if "ma20" in df.columns and "vol_ma" in df.columns:
-    if (
-        prv["close"] <= prv["ma20"]
-        and close > lat["ma20"]
-        and lat["volume"] > lat["vol_ma"] * 1.5
-    ):
-      alerts.append({
-          "stock_id": stock_id,
-          "stock_name": stock_name,
-          "signal": "波段帶量突破月線",
-          "price": close,
-          "msg": (
-              f"🚀 [波段雷達] {stock_id} {stock_name} 帶量突破 20MA ({lat['ma20']:.2f})，量能放大 1.5 倍！"
-          ),
-      })
-
-  if "z_score" in df.columns and lat["z_score"] <= -2.0:
-    alerts.append({
-        "stock_id": stock_id,
-        "stock_name": stock_name,
-        "signal": "負乖離極端低接",
-        "price": close,
-        "msg": (
-            f"💎 [波段雷達] {stock_id} {stock_name} Z-Score 達 {lat['z_score']:.2f}，負乖離過大浮現買點！"
-        ),
-    })
-  return alerts
-
-
-# ==========================================
-# 2. 開盤黃金 1 小時即時監控提醒引擎 (09:05~09:30 / 10:00)
-# ==========================================
-class RealtimeIntradayMonitor:
-
-  def __init__(self, cooldown_minutes: int = 15):
-    self.cooldowns = {}
-    self.cooldown_minutes = cooldown_minutes
-
-  def _can_alert(self, stock_id: str, sig: str) -> bool:
-    key = f"{stock_id}_{sig}"
-    now = datetime.now()
-    if key in self.cooldowns and (now - self.cooldowns[key]) < timedelta(
-        minutes=self.cooldown_minutes
-    ):
-      return False
-    self.cooldowns[key] = now
-    return True
-
-  def scan_stock(
-      self,
-      stock_id: str,
-      stock_name: str,
-      df_1m: pd.DataFrame,
-      prev_vol: float,
-      vol_ratio_th: float = 0.40,
-      big_order_wan: float = 1500.0,
-      test_mode: bool = False,
-  ) -> list:
-    alerts = []
-    df_1m = normalize_df(df_1m)
-    if df_1m is None or len(df_1m) < 6 or prev_vol < 1000:
-      return alerts
-
-    cur_p = float(df_1m["close"].iloc[-1])
-    if not (15.0 <= cur_p <= 1500.0):
-      return alerts
-
-    typical = (df_1m["high"] + df_1m["low"] + df_1m["close"]) / 3
-    vwap = float(
-        (typical * df_1m["volume"]).cumsum().iloc[-1]
-        / max(1.0, df_1m["volume"].sum())
-    )
-    cum_vol = float(df_1m["volume"].sum())
-    vol_ratio = cum_vol / prev_vol if prev_vol > 0 else 0
-
-    first_5m_high = float(df_1m["high"].iloc[:5].max())
-    first_5m_low = float(df_1m["low"].iloc[:5].min())
-    open_p = float(df_1m["open"].iloc[0])
-    gain_pct = (cur_p - open_p) / open_p if open_p > 0 else 0
-
-    lat_vol = float(df_1m["volume"].iloc[-1])
-    lat_amt_wan = (cur_p * lat_vol * 1000) / 10000.0  # 單位：萬台幣
-    now_t = datetime.now().time()
-    time_str = now_t.strftime("%H:%M:%S")
-
-    # 1. 開盤半小時內 (09:05 ~ 09:30) 爆量突破/跌破 (測試模式不受時間限制)
-    in_half_hr = (time(9, 5) <= now_t <= time(9, 30)) or test_mode
-    if in_half_hr:
-      if (
-          vol_ratio >= vol_ratio_th
-          and cur_p > first_5m_high
-          and cur_p > vwap
-      ):
-        sig = "開盤半小時爆量起漲"
-        if self._can_alert(stock_id, sig):
-          alerts.append({
-              "time": time_str,
-              "code": stock_id,
-              "name": stock_name,
-              "action": "🟢 買進突破",
-              "signal": sig,
-              "price": cur_p,
-              "vwap": round(vwap, 2),
-              "detail": (
-                  f"累積量達昨量 {vol_ratio:.1%}，突破早盤高點({first_5m_high:.2f})並站穩均價"
-              ),
-          })
-      elif (
-          vol_ratio >= vol_ratio_th
-          and cur_p < first_5m_low
-          and cur_p < vwap
-      ):
-        sig = "開盤半小時帶量下殺"
-        if self._can_alert(stock_id, sig):
-          alerts.append({
-              "time": time_str,
-              "code": stock_id,
-              "name": stock_name,
-              "action": "🔴 放空/停損",
-              "signal": sig,
-              "price": cur_p,
-              "vwap": round(vwap, 2),
-              "detail": (
-                  f"累積量達昨量 {vol_ratio:.1%}，跌破早盤低點({first_5m_low:.2f})且壓在均價下"
-              ),
-          })
-
-    # 2. 開盤 1 小時內 (09:05 ~ 10:00) 主力大單連續敲進/倒貨
-    in_one_hr = (time(9, 5) <= now_t <= time(10, 0)) or test_mode
-    if in_one_hr and lat_amt_wan >= big_order_wan:
-      is_buy = cur_p >= vwap and cur_p >= float(df_1m["open"].iloc[-1])
-      sig = "1小時內主力大單急拉" if is_buy else "1小時內主力大單倒貨"
-      if self._can_alert(stock_id, sig):
-        alerts.append({
-            "time": time_str,
-            "code": stock_id,
-            "name": stock_name,
-            "action": "🟢 大單敲進" if is_buy else "🔴 大單倒貨",
-            "signal": sig,
-            "price": cur_p,
-            "vwap": round(vwap, 2),
-            "detail": f"單分鐘成交金額爆出 {lat_amt_wan:,.0f} 萬台幣",
-        })
-
-    # 3. 高檔漲逾 5% 跌破 VWAP (隔日沖倒貨出場警告)
-    if gain_pct >= 0.05 and cur_p < vwap:
-      sig = "高檔跌破均價出場警告"
-      if self._can_alert(stock_id, sig):
-        alerts.append({
-            "time": time_str,
-            "code": stock_id,
-            "name": stock_name,
-            "action": "⚠️ 停利出場",
-            "signal": sig,
-            "price": cur_p,
-            "vwap": round(vwap, 2),
-            "detail": (
-                f"早盤漲幅達 {gain_pct:.1%} 後跌破 VWAP({vwap:.2f})，留意主力倒貨"
-            ),
-        })
-
-    return alerts
+def scan_realtime_swing_signals(syms, tf="15m", min_lvl=3):
+    rows = []
+    for s in syms:
+        raw, mkt, tk = fetch_history_raw(s, tf, period="5d")
+        if len(raw) < 20: continue
+        df = compute_indicators(raw, mkt, tf, min_lvl=min_lvl); lat = df.iloc[-1]; bl, sl = int(lat["BUY_LVL"]), int(lat["SELL_LVL"])
+        z = analyze_full_strategy_consensus(df.tail(60), df.attrs.get("obs", []))
+        if bl >= min_lvl and lat["LONG_SCORE"] > lat["SHORT_SCORE"]: act, sc = f"🟡 買進 {bl}級", int(lat["LONG_SCORE"])
+        elif sl >= min_lvl and lat["SHORT_SCORE"] > lat["LONG_SCORE"]: act, sc = f"⚪ 賣空 {sl}級", int(lat["SHORT_SCORE"])
+        else: continue
+        rows.append({"訊號": act, "標的": format_sym_name(tk), "綜合研判": z["regime"], "報價": round(float(lat["close"]), 2), "情緒": int(lat["FEAR_GREED"]), "總分": f"{sc}分", "建議進場": z["pred_entry"], "停利": z["pred_target"], "停損": z["pred_stop"]})
+    return pd.DataFrame(rows)
