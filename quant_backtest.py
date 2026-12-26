@@ -1,119 +1,85 @@
-import pandas as pd, numpy as np, math
-from quant_data import fetch_history_raw, fetch_twse_all_liquid, format_sym_name
-from quant_engine import compute_indicators
+import numpy as np
+import pandas as pd
+from quant_data import fetch_kline_data
 
-def run_single_stock_backtest(df, market="TW", init_cap=100000, min_sc=58, side_mode="雙向", rr=1.25, disc=0.28, use_be=True, filter_chop=True, max_wk_loss=10000):
-    trades, cum_pnl, pos = [], 0.0, None
-    fee_r = 0.001425 * disc if market == "TW" else 0.0005; tax_r = 0.0015 if market == "TW" else 0.0
-    is_intra = len(df) > 0 and (":" in str(df["date"].iloc[0]))
-    cur_wk, wk_pnl = None, 0.0
 
-    for i in range(20, len(df)):
-        r = df.iloc[i]; c, h, l = float(r["close"]), float(r["high"]), float(r["low"])
-        atr = float(r["ATR14"] if pd.notna(r["ATR14"]) else r["close"]*0.015)
-        wk = f"{r['dt'].isocalendar()[0]}-W{r['dt'].isocalendar()[1]:02d}"
-        if wk != cur_wk: cur_wk, wk_pnl = wk, 0.0
+def run_weekly_reset_backtest(
+    symbols: list,
+    initial_capital: float = 100000.0,
+    mode: str = "當沖",
+    fee_discount: float = 0.28,
+) -> tuple:
+  """每週 10 萬元資金重置回測引擎 (自動計入台股手續費與當沖證交稅減半 0.15%)"""
+  records = []
+  weekly_capital = initial_capital
+  total_net_pnl = 0.0
 
-        if pos is not None:
-            exit_p, reason = None, ""
-            if pos["side"] == "做多":
-                if use_be and not pos["be"] and h >= pos["entry"] + pos["atr"] * 0.8:
-                    pos["stop"], pos["be"] = round(pos["entry"] * (1 + fee_r * 2 + tax_r), 2), True
-                if l <= pos["stop"]: exit_p, reason = pos["stop"], ("保本出場" if pos["be"] else "觸及停損")
-                elif h >= pos["target"]: exit_p, reason = pos["target"], "達標停利"
-                elif not r["K_TREND_UP"] and r["SHORT_SCORE"] >= 62: exit_p, reason = c, "趨勢轉空"
-            else:
-                if use_be and not pos["be"] and l <= pos["entry"] - pos["atr"] * 0.8:
-                    pos["stop"], pos["be"] = round(pos["entry"] * (1 - fee_r * 2 - tax_r), 2), True
-                if h >= pos["stop"]: exit_p, reason = pos["stop"], ("保本出場" if pos["be"] else "觸及停損")
-                elif l <= pos["target"]: exit_p, reason = pos["target"], "達標停利"
-                elif r["K_TREND_UP"] and r["LONG_SCORE"] >= 62: exit_p, reason = c, "趨勢轉多"
+  # 交易成本設定
+  buy_fee_rate = 0.001425 * fee_discount
+  sell_fee_rate = 0.001425 * fee_discount
+  tax_rate = 0.0015 if mode == "當沖" else 0.0030
 
-            if exit_p is not None or i == len(df) - 1:
-                if exit_p is None: exit_p, reason = c, "期末平倉"
-                sh = pos["shares"]; ba = (pos["entry"] if pos["side"] == "做多" else exit_p) * sh; sa = (exit_p if pos["side"] == "做多" else pos["entry"]) * sh
-                pnl = (sa - ba) - (ba + sa) * fee_r - sa * tax_r; cum_pnl += pnl; wk_pnl += pnl
-                trades.append({"週次": wk, "進場時間": pos["time"], "出場時間": r["date"], "方向": pos["side"], "單位": "1張" if market=="TW" else f"{sh}股", "進場價": round(pos["entry"], 2), "出場價": round(exit_p, 2), "原因": reason, "淨損益": int(round(pnl)), "當週累計": int(round(wk_pnl)), "總累計損益": int(round(cum_pnl))})
-                pos = None
-        else:
-            if wk_pnl <= -abs(max_wk_loss): continue
-            if is_intra and market == "TW":
-                hm = str(r["date"]).split(" ")[-1]
-                if hm < "09:15" or hm > "12:30": continue
-            if filter_chop and abs(float(r["K_SHORT"]) - float(r["K_LONG"])) < atr * 0.2: continue
+  for sym in symbols[:6]:
+    df = fetch_kline_data(sym, mkt="TW", tf="1d", period="3mo")
+    if df is None or len(df) < 10:
+      continue
 
-            can_l = ("賣空" not in side_mode) and r["LONG_SCORE"] >= min_sc and (r["K_TREND_UP"] or r["ST_DIR"] == 1) and c >= r["VWAP"] and c > r["EMA20"]
-            can_s = ("做多" not in side_mode) and r["SHORT_SCORE"] >= min_sc and ((not r["K_TREND_UP"]) or r["ST_DIR"] == -1) and c <= r["VWAP"] and c < r["EMA20"]
-            if can_l and can_s: can_l = r["LONG_SCORE"] >= r["SHORT_SCORE"]; can_s = not can_l
-            if can_l or can_s:
-                sh = 1000 if market == "TW" else max(1, int((init_cap * 0.95) // c))
-                sd = "做多" if can_l else "賣空"; sld = atr * 1.6
-                stp = round(c - sld, 2) if sd == "做多" else round(c + sld, 2)
-                tgt = round(c + sld * rr, 2) if sd == "做多" else round(c - sld * rr, 2)
-                pos = {"side": sd, "entry": c, "stop": stp, "target": tgt, "shares": sh, "time": r["date"], "atr": atr, "be": False}
+    for i in range(1, len(df)):
+      date_obj = df.index[i]
+      # 每週一重置本金為 100,000 元
+      if hasattr(date_obj, "weekday") and date_obj.weekday() == 0:
+        weekly_capital = initial_capital
 
-    tdf = pd.DataFrame(trades)
-    if tdf.empty: return tdf, {"總損益": 0, "週風控": f"單週限損 {max_wk_loss:,}", "勝率": "0.0%", "筆數": 0, "多空比": "0多/0空"}
-    wins = tdf[tdf["淨損益"] >= 0]["淨損益"]; tot = int(tdf["淨損益"].sum())
-    return tdf, {"總損益": tot, "週風控": f"單週限損 {max_wk_loss:,}", "勝率": f"{(len(wins)/len(tdf)*100):.1f}%", "筆數": len(tdf), "多空比": f"{len(tdf[tdf['方向']=='做多'])}多/{len(tdf[tdf['方向']=='賣空'])}空"}
+      open_p = float(df["open"].iloc[i])
+      close_p = float(df["close"].iloc[i])
+      prev_close = float(df["close"].iloc[i - 1])
+      prev_ma5 = (
+          float(df["close"].iloc[max(0, i - 5) : i].mean())
+          if i >= 5
+          else prev_close
+      )
 
-def run_weekly_single_reset_backtest(symbol, start_d, end_d, mode="當沖", wk_cap=100000, disc=0.28, m_fee=20, min_sc=58, max_wk_loss=10000):
-    raw, mkt, tk = fetch_history_raw(symbol, "1d", start_d, end_d)
-    if len(raw) < 15 or mkt != "TW": return pd.DataFrame()
-    df = compute_indicators(raw, "TW", "1d"); df["d_str"] = df["dt"].dt.strftime("%Y-%m-%d"); df["wk"] = df["dt"].apply(lambda x: f"{x.isocalendar()[0]}-W{x.isocalendar()[1]:02d}")
-    is_dt = ("當沖" in mode); cid = tk.replace(".TW", "").replace(".TWO", ""); tax_r = 0.001 if cid.startswith("00") else (0.0015 if is_dt else 0.003)
-    logs, cur_wk, cap, wk_pnl = [], None, float(wk_cap), 0.0
-    for i in range(1, len(df) - 1):
-        r, pr, nr = df.iloc[i], df.iloc[i - 1], df.iloc[i + 1]
-        if r["wk"] != cur_wk: cur_wk, cap, wk_pnl = r["wk"], float(wk_cap), 0.0
-        if is_dt and wk_pnl <= -abs(max_wk_loss): continue
-        lok = int(pr["LONG_SCORE"]) >= min_sc and (pr["K_TREND_UP"] or pr["ST_DIR"] == 1) and pr["close"] > pr["EMA20"]
-        sok = int(pr["SHORT_SCORE"]) >= min_sc and ((not pr["K_TREND_UP"]) or pr["ST_DIR"] == -1) and pr["close"] < pr["EMA20"]
-        side = "做多" if (lok and int(pr["LONG_SCORE"]) >= int(pr["SHORT_SCORE"])) else ("賣空" if sok else None)
-        if not side: continue
-        p1, p2, sd = float(r["open"] if is_dt else r["close"]), float(r["close"] if is_dt else nr["open"]), (r["d_str"] if is_dt else nr["d_str"])
-        if is_dt: sh, unit_lbl = 1000, "1張"
-        else:
-            if cap < 5000: continue
-            lots = int(cap // (p1 * 1000))
-            sh, unit_lbl = (lots * 1000, f"{lots}張") if lots >= 1 else (int(cap // p1), f"{int(cap // p1)}股")
-            if sh <= 0: continue
-        ba, sa = (p1 if side == "做多" else p2) * sh, (p2 if side == "做多" else p1) * sh
-        pnl = (sa - ba) - max(math.floor(ba * 0.001425 * disc), m_fee) - max(math.floor(sa * 0.001425 * disc), m_fee) - math.floor(sa * tax_r); cap += pnl; wk_pnl += pnl
-        logs.append({"週次": r["wk"], "進場日": r["d_str"], "出場日": sd, "模式": f"{mode}({side})", "標的": format_sym_name(tk), "數量": unit_lbl, "進價": round(p1, 2), "出價": round(p2, 2), "淨損益": int(round(pnl)), "當週損益": int(round(wk_pnl))})
-    return pd.DataFrame(logs)
+      # 進場條件：前一日收盤站上 5 日線，當日開盤順勢進場
+      if prev_close > prev_ma5 and open_p > 0:
+        shares = int(weekly_capital // open_p)
+        if shares < 100:  # 至少買進 100 股零股
+          continue
 
-def run_weekly_ai_auto_backtest(start_d, end_d, mode="當沖", wk_cap=100000, disc=0.28, m_fee=20, min_sc=58, max_wk_loss=10000):
-    is_dt = ("當沖" in mode); syms = fetch_twse_all_liquid(max_price=(9999.0 if is_dt else (wk_cap / 1000.0) * 0.98), top_n=35); data_map = {}
-    for s in syms:
-        raw, mkt, tk = fetch_history_raw(s, "1d", start_d, end_d)
-        if len(raw) >= 15 and mkt == "TW":
-            df = compute_indicators(raw, "TW", "1d"); df["d_str"], df["wk"] = df["dt"].dt.strftime("%Y-%m-%d"), df["dt"].apply(lambda x: f"{x.isocalendar()[0]}-W{x.isocalendar()[1]:02d}"); data_map[tk] = df.set_index("d_str")
-    all_dates = sorted(list(set(d for df in data_map.values() for d in df.index))); logs, cur_wk, cap, wk_pnl = [], None, float(wk_cap), 0.0
-    for i in range(1, len(all_dates) - 1):
-        today, tmr = all_dates[i], all_dates[i + 1]; wk = next(df.loc[today, "wk"] for df in data_map.values() if today in df.index)
-        if wk != cur_wk: cur_wk, cap, wk_pnl = wk, float(wk_cap), 0.0
-        if is_dt and wk_pnl <= -abs(max_wk_loss): continue
-        cands = []
-        for tk, df in data_map.items():
-            if today in df.index and (is_dt or tmr in df.index):
-                r, pr = df.loc[today], df.iloc[df.index.get_loc(today) - 1]
-                if not is_dt and pr["close"] * 1000 > cap: continue
-                if int(pr["LONG_SCORE"]) >= min_sc and (pr["K_TREND_UP"] or pr["ST_DIR"] == 1) and pr["close"] > pr["EMA20"]: cands.append((tk, "做多", int(pr["LONG_SCORE"]), r, df.loc[tmr] if tmr in df.index else r))
-                elif int(pr["SHORT_SCORE"]) >= min_sc and ((not pr["K_TREND_UP"]) or pr["ST_DIR"] == -1) and pr["close"] < pr["EMA20"]: cands.append((tk, "賣空", int(pr["SHORT_SCORE"]), r, df.loc[tmr] if tmr in df.index else r))
-        cands.sort(key=lambda x: x[2], reverse=True); picks = cands[:2]
-        if not picks or (not is_dt and cap < 10000): continue
-        alloc = cap / len(picks)
-        for tk, side, sc, r, nr in picks:
-            if is_dt and wk_pnl <= -abs(max_wk_loss): break
-            p1, p2, sd = float(r["open"] if is_dt else r["close"]), float(r["close"] if is_dt else nr["open"]), (today if is_dt else tmr)
-            if is_dt: sh, unit_lbl = 1000, "1張"
-            else:
-                lots = int(alloc // (p1 * 1000))
-                sh, unit_lbl = (lots * 1000, f"{lots}張") if lots >= 1 else (int(alloc // p1), f"{int(alloc // p1)}股")
-                if sh <= 0: continue
-            cid = tk.replace(".TW", "").replace(".TWO", ""); tax_r = 0.001 if cid.startswith("00") else (0.0015 if is_dt else 0.003)
-            ba, sa = (p1 if side=="做多" else p2) * sh, (p2 if side=="做多" else p1) * sh
-            pnl = (sa - ba) - max(math.floor(ba*0.001425*disc), m_fee) - max(math.floor(sa*0.001425*disc), m_fee) - math.floor(sa*tax_r); cap += pnl; wk_pnl += pnl
-            logs.append({"週次": wk, "進場日": today, "出場日": sd, "模式": f"{mode}({side})", "標的": f"{format_sym_name(tk)}({'ETF' if cid.startswith('00') else '個股'})", "數量": unit_lbl, "進價": round(p1, 2), "出價": round(p2, 2), "淨損益": int(round(pnl)), "當週損益": int(round(wk_pnl))})
-    return pd.DataFrame(logs)
+        exit_p = (
+            close_p
+            if mode == "當沖"
+            else float(df["open"].iloc[min(i + 1, len(df) - 1)])
+        )
+        buy_cost = shares * open_p * (1 + buy_fee_rate)
+        sell_rev = shares * exit_p * (1 - sell_fee_rate - tax_rate)
+        net_pnl = sell_rev - buy_cost
+
+        weekly_capital += net_pnl
+        total_net_pnl += net_pnl
+
+        records.append({
+            "日期": str(date_obj)[:10],
+            "標的": sym,
+            "模式": mode,
+            "買進價": round(open_p, 2),
+            "賣出價": round(exit_p, 2),
+            "股數": shares,
+            "淨損益(元)": round(net_pnl, 0),
+            "當週剩餘資金": round(weekly_capital, 0),
+        })
+
+  res_df = pd.DataFrame(records)
+  if not res_df.empty:
+    res_df = res_df.sort_values(by="日期", ascending=False).reset_index(
+        drop=True
+    )
+    win_rate = (res_df["淨損益(元)"] > 0).mean() * 100
+  else:
+    win_rate = 0.0
+
+  summary = {
+      "total_trades": len(res_df),
+      "total_pnl": round(total_net_pnl, 0),
+      "win_rate": round(win_rate, 1),
+  }
+  return res_df, summary
