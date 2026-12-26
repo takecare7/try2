@@ -1,81 +1,75 @@
-import pandas as pd
-import requests
-import streamlit as st
+import pandas as pd, numpy as np
+from datetime import datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from quant_data import TW_TZ, get_now_tw_str, _get_json
 
+def fetch_single_day_t86(d_str):
+    try:
+        j = _get_json(f"https://twse.com.tw{d_str}&selectType=ALLBUT0999&response=json", timeout=6)
+        if j.get("stat") == "OK" and "data" in j and len(j["data"]) > 0:
+            df = pd.DataFrame(j["data"], columns=j["fields"])
+            df["代號"] = df["證券代號"].astype(str).str.strip()
+            df["名稱"] = df["證券名稱"].astype(str).str.strip()
+            df = df[df["代號"].str.len().isin([4, 5, 6])].copy()
+            to_l = lambda col: (pd.to_numeric(df[col].astype(str).str.replace(",", ""), errors="coerce").fillna(0) / 1000.0).round(0).astype(int)
+            fc = next((c for c in df.columns if "外陸資買賣超" in c and "自營" not in c), df.columns[4])
+            tc = next((c for c in df.columns if "投信買賣超" in c), df.columns[10])
+            dc = next((c for c in df.columns if "自營商買賣超" in c and "避險" not in c and "自行" not in c), df.columns[11])
+            df["外資(張)"], df["投信(張)"], df["自營商(張)"] = to_l(fc), to_l(tc), to_l(dc)
+            df["法人合計"] = df["外資(張)"] + df["投信(張)"] + df["自營商(張)"]
+            return d_str, df[["代號", "名稱", "外資(張)", "投信(張)", "自營商(張)", "法人合計"]]
+    except Exception: pass
+    return d_str, pd.DataFrame()
 
-@st.cache_data(ttl=600)
-def get_top_day_trade_stocks(top_n: int = 15) -> pd.DataFrame:
-  """抓取前一日台股當沖熱門排行 (含成交張數、當沖比率與隔日沖主力追蹤)"""
-  try:
-    url = "https://twse.com.tw"
-    res = requests.get(url, timeout=6)
-    if res.status_code == 200:
-      data = res.json()
-      rows = []
-      for item in data:
-        code = item.get("Code", "").strip()
-        name = item.get("Name", "").strip()
-        vol_str = item.get("DayTradeVolume", "0").replace(",", "")
-        buy_amt = item.get("BuyAmount", "0").replace(",", "")
-        sell_amt = item.get("SellAmount", "0").replace(",", "")
-        if code and vol_str.isdigit():
-          vol_lots = int(vol_str) // 1000
-          pnl = (
-              (int(sell_amt) - int(buy_amt)) / 10000.0
-              if (sell_amt.isdigit() and buy_amt.isdigit())
-              else 0.0
-          )
-          rows.append({
-              "股票代號": code,
-              "股票名稱": name,
-              "當沖成交張數": vol_lots,
-              "當沖總損益(萬)": round(pnl, 1),
-              "主力屬性": "🔥 隔日沖/當沖熱門" if vol_lots > 10000 else "⚡ 活躍標的",
-          })
-      if rows:
-        df = pd.DataFrame(rows).sort_values(
-            by="當沖成交張數", ascending=False
-        )
-        return df.head(top_n).reset_index(drop=True)
-  except Exception:
-    pass
+def fetch_institutional_period_chips(days_count=1, end_date_str=None):
+    base_dt = datetime.strptime(end_date_str, "%Y%m%d").replace(tzinfo=TW_TZ) if end_date_str else datetime.now(TW_TZ)
+    lookback = 8 if days_count == 1 else (14 if days_count <= 5 else 35)
+    cand_dates = [(base_dt - timedelta(days=i)).strftime("%Y%m%d") for i in range(lookback) if (base_dt - timedelta(days=i)).weekday() < 5]
+    valid = []
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for d_str, df in ex.map(fetch_single_day_t86, cand_dates):
+            if not df.empty:
+                valid.append((d_str, df))
+                if len(valid) >= days_count: break
+    if not valid: return pd.DataFrame(), pd.DataFrame(), "查無此區間法人資料"
+    used = [x[0] for x in valid]
+    agg = pd.concat([x[1] for x in valid], ignore_index=True).groupby(["代號", "名稱"], as_index=False)[["外資(張)", "投信(張)", "自營商(張)", "法人合計"]].sum()
+    agg["標的名稱"] = agg["代號"] + " " + agg["名稱"]
+    cols = ["代號", "標的名稱", "投信(張)", "外資(張)", "自營商(張)", "法人合計"]
+    return agg.sort_values(["法人合計", "投信(張)"], ascending=False).head(25)[cols].reset_index(drop=True), agg.sort_values(["法人合計", "投信(張)"], ascending=True).head(25)[cols].reset_index(drop=True), f"統計區間：{used[-1]} ~ {used[0]}（共 {len(used)} 交易日）"
 
-  # 備援示範資料（非交易日或 API 維護時顯示）
-  fallback = [
-      {
-          "股票代號": "2330",
-          "股票名稱": "台積電",
-          "當沖成交張數": 18520,
-          "當沖總損益(萬)": 1240.5,
-          "主力屬性": "🔥 外資/隔日沖主戰場",
-      },
-      {
-          "股票代號": "3231",
-          "股票名稱": "緯創",
-          "當沖成交張數": 34210,
-          "當沖總損益(萬)": -530.2,
-          "主力屬性": "⚡ 凱基台北/富邦建國活躍",
-      },
-      {
-          "股票代號": "2603",
-          "股票名稱": "長榮",
-          "當沖成交張數": 29800,
-          "當沖總損益(萬)": 890.0,
-          "主力屬性": "🔥 隔日沖主力鎖定",
-      },
-      {
-          "股票代號": "2382",
-          "股票名稱": "廣達",
-          "當沖成交張數": 21400,
-          "當沖總損益(萬)": 412.8,
-          "主力屬性": "⚡ 機構當沖標的",
-      },
-      {
-          "股票代號": "00632R",
-          "股票名稱": "元大台灣50反1",
-          "當沖成交張數": 45100,
-          "當沖總損益(萬)": 115.0,
-          "主力屬性": "🛡️ 避險高周轉ETF",
-      },
-  ]
-  return pd.DataFrame(fallback)
+def fetch_twse_top25_raw(mode="volume"):
+    now = get_now_tw_str()
+    try:
+        df = pd.DataFrame(_get_json("https://twse.com.tw"))
+        df = df[df["Code"].str.strip().str.len().isin([4, 5, 6])].copy()
+        for c in ["TradeVolume", "ClosingPrice", "Change"]: df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
+        df = df[(df["ClosingPrice"] > 10) & (df["TradeVolume"] > 500000)].copy()
+        pc = df["ClosingPrice"] - df["Change"]
+        df["漲跌幅(%)"] = np.where(pc > 0, (df["Change"] / pc) * 100, 0.0).round(2)
+        df["成交張數"] = (df["TradeVolume"] / 1000.0).round(0).astype(int)
+        df["代號"] = df["Code"].str.strip(); df["標的名稱"] = df["代號"] + " " + df["Name"].str.strip()
+        top = df.sort_values("TradeVolume" if mode == "volume" else "漲跌幅(%)", ascending=False).head(25).copy()
+        b1, _, st_txt = fetch_institutional_period_chips(1)
+        imap = b1.set_index("代號").to_dict("index") if not b1.empty else {}
+        for col in ["外資(張)", "投信(張)", "自營商(張)", "法人合計"]: top[col] = top["代號"].map(lambda c: imap.get(c, {}).get(col, 0))
+        out = top[["代號", "標的名稱", "ClosingPrice", "漲跌幅(%)", "成交張數", "外資(張)", "投信(張)", "自營商(張)", "法人合計"]].copy()
+        out.columns = ["代號", "標的名稱", "現價", "漲跌幅(%)", "成交張數", "外資(張)", "投信(張)", "自營商(張)", "法人合計"]
+        return out.reset_index(drop=True), f"{now} ｜ {st_txt}"
+    except Exception: return pd.DataFrame(), now
+
+def fetch_prev_day_trading_top(top_n=25):
+    try:
+        df = pd.DataFrame(_get_json("https://twse.com.tw"))
+        if df.empty: return pd.DataFrame(), "無當沖資料"
+        roc_d = str(df.iloc[0]["Date"]).strip(); ad_d = f"{int(roc_d[:3])+1911}{roc_d[3:5]}{roc_d[5:7]}"
+        to_n = lambda s: pd.to_numeric(s.astype(str).str.replace(",", ""), errors="coerce").fillna(0)
+        df["當沖張數"] = (to_n(df["DayTradingVolume"]) / 1000.0).round(0).astype(int)
+        df["當沖毛損益(萬)"] = ((to_n(df["DayTradingSellAmount"]) - to_n(df["DayTradingBuyAmount"])) / 10000.0).round(1)
+        df["代號"] = df["Code"].str.strip(); df["標的名稱"] = df["代號"] + " " + df["Name"].str.strip()
+        top = df[df["當沖張數"] > 0].sort_values("當沖張數", ascending=False).head(top_n).copy()
+        _, day_df = fetch_single_day_t86(ad_d)
+        imap = day_df.set_index("代號").to_dict("index") if not day_df.empty else {}
+        for col in ["外資(張)", "投信(張)", "自營商(張)"]: top[col] = top["代號"].map(lambda c: imap.get(c, {}).get(col, 0))
+        return top[["代號", "標的名稱", "當沖張數", "當沖毛損益(萬)", "外資(張)", "投信(張)", "自營商(張)"]].reset_index(drop=True), f"基準日：{ad_d[:4]}-{ad_d[4:6]}-{ad_d[6:]}"
+    except Exception: return pd.DataFrame(), "連線逾時"
