@@ -1,140 +1,73 @@
-import streamlit as st
-from datetime import datetime, timedelta
-from quant_data import TW_TZ, get_now_tw_str, format_sym_name, fetch_weekly_hot_stocks, fetch_history_raw
-from quant_chips import fetch_institutional_period_chips, fetch_twse_top25_raw, fetch_prev_day_trading_top
-from quant_engine import compute_indicators, compute_luxalgo_msb_ob, compute_kalman_trend_levels, analyze_full_strategy_consensus, scan_realtime_swing_signals
-from quant_backtest import run_single_stock_backtest, run_weekly_single_reset_backtest, run_weekly_ai_auto_backtest
-from quant_chart import build_tv_chart
+import numpy as np
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
-st.set_page_config(page_title="TradingView 量化 V20.1", layout="wide", initial_sidebar_state="collapsed")
-st.markdown("<style>.stApp{background:#fff;color:#131722;}.block-container{padding:.3rem .5rem 1rem .5rem!important;}div[data-testid='stMetric']{background:#f8fafc;border:1px solid #e0e3eb;border-radius:6px;padding:4px 8px;}.tv-bar{background:#f8fafc;border:1px solid #e0e3eb;border-radius:8px;padding:6px 10px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;}</style>", unsafe_allow_html=True)
+def build_tv_chart(pdf, obs, k_boxes, lv, cstyle, cfg):
+    uc, dc = ("#f23645", "#089981") if "台股" in cstyle else ("#089981", "#f23645")
+    x_idx = np.arange(len(pdf))
+    fig = make_subplots(rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.015, row_heights=[0.58, 0.12, 0.15, 0.15])
+    fig.add_trace(go.Candlestick(x=x_idx, open=pdf["open"], high=pdf["high"], low=pdf["low"], close=pdf["close"], increasing_line_color=uc, increasing_fillcolor=uc, decreasing_line_color=dc, decreasing_fillcolor=dc, name="K線"), row=1, col=1)
 
-@st.cache_data(ttl=300)
-def c_hot(): return fetch_weekly_hot_stocks(25)
-@st.cache_data(ttl=10)
-def c_top(m): return fetch_twse_top25_raw(m)
-@st.cache_data(ttl=60)
-def c_dt(): return fetch_prev_day_trading_top(25)
-@st.cache_data(ttl=600)
-def c_chp(d, e): return fetch_institutional_period_chips(d, e)
-@st.cache_data(ttl=10)
-def c_hst(s, tf, sd, ed, p): return fetch_history_raw(s, tf, sd, ed, p)
+    if cfg.get("kalman"):
+        fig.add_trace(go.Scatter(x=x_idx, y=pdf["K_SHORT"], line=dict(color="#13bd6e", width=1.6), name="Kalman短"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x_idx, y=pdf["K_LONG"], line=dict(color="#af0d4b", width=2.2), fill="tonexty", fillcolor="rgba(19,189,110,0.10)", name="Kalman長"), row=1, col=1)
+        for kb in k_boxes: fig.add_shape(type="rect", x0=kb["x0"], x1=kb["x1"], y0=kb["bot"], y1=kb["top"], fillcolor="rgba(19,189,110,0.22)" if kb["bull"] else "rgba(175,13,75,0.22)", line_width=0, row=1, col=1)
+        ku, kd = pdf[pdf["K_SIG_UP"]], pdf[pdf["K_SIG_DN"]]
+        fig.add_trace(go.Scatter(x=ku.index, y=ku["K_SHORT"], mode="text", text=[f"▲{round(v,1)}" for v in ku["close"]], textposition="bottom center", textfont=dict(color="#13bd6e", size=10), name="轉多"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=kd.index, y=kd["K_SHORT"], mode="text", text=[f"{round(v,1)}▼" for v in kd["close"]], textposition="top center", textfont=dict(color="#af0d4b", size=10), name="轉空"), row=1, col=1)
 
-hot = c_hot()
-PAGES = ["📈 TradingView K線看盤", "🧪 策略回測(當沖1張限損1萬)", "📡 全市場主力雷達(1日/1週/1月)", "🔥 熱門25強與昨日當沖"]
+    if cfg.get("kret"):
+        rx, rp = pdf[pdf["K_RET_X"]], pdf[pdf["K_RET_PLUS"]]
+        fig.add_trace(go.Scatter(x=rx.index, y=rx["high"]*1.002, mode="text", text=["x"]*len(rx), textfont=dict(color="#af0d4b", size=12), name="回踩x"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=rp.index, y=rp["low"]*0.998, mode="text", text=["+"]*len(rp), textfont=dict(color="#13bd6e", size=12), name="回踩+"), row=1, col=1)
 
-with st.sidebar:
-    st.caption(f"🕒 {get_now_tw_str()} ｜ V20.1")
-    sb_m = st.radio("🧭 選單", PAGES)
-    if st.button("🔄 刷新即時數據", use_container_width=True): st.cache_data.clear(); st.rerun()
-    cs = st.radio("配色", ["台股（紅漲綠跌）", "美股（綠漲紅跌）"])
-    pre = st.radio("主圖疊加", ["🌊 僅卡爾曼趨勢", "🧱 僅 LuxAlgo 訂單塊", "⚡ 雙開：卡爾曼＋訂單塊", "🛠️ 自訂"])
-    with st.expander("📊 細部指標", False):
-        cfg = {"kalman": st.checkbox("卡爾曼趨勢", "卡爾曼" in pre or "雙開" in pre), "kret": st.checkbox("回踩訊號", True), "ob": st.checkbox("LuxAlgo訂單塊", "訂單塊" in pre or "雙開" in pre), "zones": st.checkbox("進場停利停損線", True), "ema": st.checkbox("EMA 20/50/200", True), "vwap": st.checkbox("VWAP", True), "poc": st.checkbox("POC籌碼區", True), "st": st.checkbox("Supertrend", False), "bb": st.checkbox("布林通道", False), "macd": st.checkbox("MACD金死叉", True), "star": st.checkbox("1~5級星標", True)}
-    with st.expander("🎛️ 風控與參數", False):
-        m_loss = st.number_input("當沖單週限損(元)", 2000, 100000, 10000, 1000)
-        u_be, f_ch = st.checkbox("移動保本", True), st.checkbox("過濾盤整洗盤", True)
-        b_sc, rr = st.slider("進場最低分", 45, 85, 58, 2), st.slider("風報比", 1.0, 4.0, 1.25, 0.05)
-        ks, kl = st.slider("Kalman短", 10, 100, 50), st.slider("Kalman長", 60, 250, 150)
-        pl, mz = st.slider("MSB Pivot", 3, 15, 7), st.slider("MSB Z", 0.1, 2.0, 0.5, 0.1)
-        mo, ml = st.slider("最大訂單塊", 2, 15, 6), st.slider("最低星級", 1, 5, 1)
-        stp, stm = st.number_input("ST週期", 5, 30, 10), st.slider("ST乘數", 1.5, 5.0, 3.0, 0.5)
-        vm, rs, rb, bbs = st.slider("爆量倍數", 1.0, 3.0, 1.3, 0.1), st.slider("RSI超買", 70, 90, 80, 5), st.slider("RSI超賣", 10, 35, 25, 5), st.slider("布林倍數", 1.5, 3.0, 2.0, 0.5)
+    if cfg.get("ob"):
+        for ob in obs:
+            col = "rgba(156,163,175,0.16)" if ob["mit"] else ("rgba(8,153,129,0.18)" if ob["bull"] else "rgba(242,54,69,0.18)")
+            bcol = "#9ca3af" if ob["mit"] else ("#089981" if ob["bull"] else "#f23645")
+            fig.add_shape(type="rect", x0=ob["x0"], x1=min(ob["x1"], len(pdf)-1), y0=ob["bot"], y1=ob["top"], fillcolor=col, line=dict(color=bcol, width=1, dash="dot"), row=1, col=1)
+        mb, ms = pdf[pdf["MSB_BULL"]], pdf[pdf["MSB_BEAR"]]
+        fig.add_trace(go.Scatter(x=mb.index, y=mb["high"]*1.003, mode="text", text=["MSB▲"]*len(mb), textfont=dict(color="#089981", size=9), name="MSB多"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=ms.index, y=ms["low"]*0.997, mode="text", text=["MSB▼"]*len(ms), textfont=dict(color="#f23645", size=9), name="MSB空"), row=1, col=1)
 
-mode = st.selectbox("頁面", PAGES, index=PAGES.index(sb_m), label_visibility="collapsed")
+    if cfg.get("zones"):
+        fig.add_hline(y=lv["pred_entry"], line_dash="dash", line_color="#2962ff", annotation_text=f"進 {lv['pred_entry']}", row=1, col=1)
+        fig.add_hline(y=lv["pred_target"], line_dash="dot", line_color="#089981", annotation_text=f"利 {lv['pred_target']}", row=1, col=1)
+        fig.add_hline(y=lv["pred_stop"], line_dash="dot", line_color="#f23645", annotation_text=f"損 {lv['pred_stop']}", row=1, col=1)
 
-def sel_sym(kp):
-    c1, c2 = st.columns([1.3, 1.0])
-    pk = c1.selectbox("熱股", ["✍️ 手動輸入..."] + hot, index=1, key=f"{kp}s", label_visibility="collapsed")
-    mn = c2.text_input("手動", value=st.session_state.get("csym", ""), placeholder="手動(如NVDA/2330)", key=f"{kp}t", label_visibility="collapsed").strip()
-    return mn if mn else (pk.split()[0] if pk != "✍️ 手動輸入..." else hot[0].split()[0])
+    if cfg.get("ema"):
+        for e, cc in [("EMA20", "#ff9800"), ("EMA50", "#2962ff"), ("EMA200", "#9c27b0")]:
+            fig.add_trace(go.Scatter(x=x_idx, y=pdf[e], line=dict(color=cc, width=1.1), name=e), row=1, col=1)
+    if cfg.get("vwap") and "VWAP" in pdf.columns:
+        fig.add_trace(go.Scatter(x=x_idx, y=pdf["VWAP"], line=dict(color="#e65100", width=1.5), name="VWAP"), row=1, col=1)
+    if cfg.get("poc"):
+        fig.add_hline(y=lv["poc"], line_dash="dashdot", line_color="#00acc1", annotation_text=f"POC {lv['poc']}", row=1, col=1)
+    if cfg.get("st"):
+        fig.add_trace(go.Scatter(x=x_idx, y=pdf["ST_UP"], line=dict(color="#089981", width=1.4), name="ST多"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x_idx, y=pdf["ST_DN"], line=dict(color="#f23645", width=1.4), name="ST空"), row=1, col=1)
+    if cfg.get("bb"):
+        fig.add_trace(go.Scatter(x=x_idx, y=pdf["BB_UPPER"], line=dict(color="rgba(156,39,176,0.45)", width=1, dash="dot"), name="BB上"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x_idx, y=pdf["BB_LOWER"], line=dict(color="rgba(156,39,176,0.45)", width=1, dash="dot"), name="BB下"), row=1, col=1)
+    if cfg.get("macd"):
+        mg, md = pdf[pdf["MACD_GOLD"]], pdf[pdf["MACD_DEAD"]]
+        fig.add_trace(go.Scatter(x=mg.index, y=mg["low"]*0.997, mode="markers", marker=dict(symbol="triangle-up", size=9, color="#089981"), name="金叉"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=md.index, y=md["high"]*1.003, mode="markers", marker=dict(symbol="triangle-down", size=9, color="#f23645"), name="死叉"), row=1, col=1)
+    if cfg.get("star"):
+        bp, sp = pdf[pdf["STAR_BUY"]], pdf[pdf["STAR_SELL"]]
+        fig.add_trace(go.Scatter(x=bp.index, y=bp["low"]*0.992, mode="markers+text", marker=dict(symbol="star", size=11, color="#f59e0b"), text=[f"買{int(v)}" for v in bp["BUY_LVL"]], textposition="bottom center", name="買訊"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=sp.index, y=sp["high"]*1.008, mode="markers+text", marker=dict(symbol="star", size=11, color="#64748b"), text=[f"空{int(v)}" for v in sp["SELL_LVL"]], textposition="top center", name="空訊"), row=1, col=1)
 
-if "K線看盤" in mode:
-    sym = sel_sym("c"); c = st.columns(3)
-    tf = {"5分":"5m","1分":"1m","3分":"3m","15分":"15m","60分":"60m","日K":"1d"}[c[0].selectbox("週期", ["5分","1分","3分","15分","60分","日K"], label_visibility="collapsed")]
-    pp = {"5日":"5d","1日":"1d","1月":"1mo","3月":"3mo","1年":"1y"}[c[1].selectbox("範圍", ["5日","1日","1月","3月","1年"], label_visibility="collapsed")]
-    bars = c[2].selectbox("K數", [80, 120, 200], label_visibility="collapsed")
-    pp = "3mo" if (tf == "1d" and pp in ["1d", "5d"]) else ("5d" if (tf in ["1m", "3m"] and pp in ["1mo", "3mo", "1y"]) else pp)
-    raw, mkt, tk = c_hst(sym, tf, None, None, pp)
-    if len(raw) < 2: st.error(f"查無 `{sym}`"); st.stop()
-    df = compute_indicators(raw, mkt, tf, vm, rs, rb, bbs, ml, int(stp), float(stm), pl, mz, ks, kl)
-    pdf = df.tail(bars).reset_index(drop=True)
-    pdf, obs, _ = compute_luxalgo_msb_ob(pdf, pl, mz, mo); pdf, kb = compute_kalman_trend_levels(pdf, ks, kl)
-    lv = analyze_full_strategy_consensus(pdf, obs, rr); lat, prv = pdf.iloc[-1], pdf.iloc[-2]
-    chg = lat['close'] - prv['close']; pct = (chg / prv['close'] * 100) if prv['close'] > 0 else 0
-    fg = lat['FEAR_GREED']; fgl = "極貪婪" if fg>=75 else ("貪婪" if fg>=55 else ("極恐懼" if fg<=25 else ("恐懼" if fg<=45 else "中性")))
-    pcol = "#f23645" if chg >= 0 else "#089981"
-    st.markdown(f"<div class='tv-bar'><b>{format_sym_name(tk)} ({tf})</b><b style='color:{pcol};font-size:1.1rem;'>{lat['close']:.2f} ({chg:+.2f}/{pct:+.2f}%)</b><span>情緒:{fg}({fgl})</span></div>", unsafe_allow_html=True)
-    m = st.columns(4)
-    m[0].metric("全策略研判", lv["regime"], f"多{lv['bull_cnt']} vs 空{lv['bear_cnt']}"); m[1].metric("建議進場", f"{lv['pred_entry']}", lv["action"])
-    m[2].metric("停利1/停利2", f"{lv['pred_target']}/{lv['pred_tp2']}"); m[3].metric("停損/POC", f"{lv['pred_stop']}/{lv['poc']}")
-    st.caption(f"🔍 `{lv['detail']}` ｜ 多:{int(lat['LONG_SCORE'])} 空:{int(lat['SHORT_SCORE'])}")
-    st.plotly_chart(build_tv_chart(pdf, obs, kb, lv, cs, cfg), use_container_width=True, config={"scrollZoom": True, "displayModeBar": True, "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d", "toImage"]})
-    st.markdown(f"#### 🧪 {format_sym_name(tk)} 當沖1張回測（單週限損 {m_loss:,}）")
-    bdf, bs = run_single_stock_backtest(df, mkt, 100000, b_sc, "雙向", rr, 0.28, u_be, f_ch, m_loss)
-    bc = st.columns(4); bc[0].metric("總損益", f"{bs['總損益']:+,}", bs["週風控"]); bc[1].metric("勝率", bs["勝率"], f"{bs['筆數']}筆"); bc[2].metric("多空比", bs["多空比"]); bc[3].metric("風報比", f"{rr}x")
-    if not bdf.empty:
-        st.line_chart(bdf.set_index("出場時間")["總累計損益"], height=160)
-        with st.expander("📋 交易明細", False): st.dataframe(bdf, use_container_width=True, hide_index=True)
+    fig.add_trace(go.Bar(x=x_idx, y=pdf["vol_display"], marker_color=[uc if c >= o else dc for c, o in zip(pdf["close"], pdf["open"])], name="量"), row=2, col=1)
+    fig.add_trace(go.Bar(x=x_idx, y=pdf["MACD_HIST"], marker_color=[uc if h >= 0 else dc for h in pdf["MACD_HIST"]], name="MACD"), row=3, col=1)
+    fig.add_trace(go.Scatter(x=x_idx, y=pdf["FEAR_GREED"], line=dict(color="#7c3aed", width=1.6), fill="tozeroy", fillcolor="rgba(124,58,237,0.08)", name="恐懼貪婪"), row=4, col=1)
+    fig.add_hline(y=75, line_dash="dot", line_color="#f23645", row=4, col=1)
+    fig.add_hline(y=25, line_dash="dot", line_color="#089981", row=4, col=1)
 
-elif "策略回測" in mode:
-    bm = st.radio("模型", ["📊 單一深度(1張限損1萬)", "🔄 單一每週模擬", "💰 全市場AI海選"], horizontal=True)
-    td = datetime.now(TW_TZ).date()
-    if "單一深度" in bm:
-        bsym = sel_sym("b1"); c2, c3, c4 = st.columns(3)
-        btf = {"日K":"1d","60分K":"60m","15分K":"15m","5分K":"5m"}[c2.selectbox("週期", ["日K","60分K","15分K","5分K"])]
-        bper = {"近3月":"3mo","近6月":"6mo","近1年":"1y","近5日":"5d"}[c3.selectbox("區間", ["近3月","近6月","近1年","近5日"])]
-        bloss = c4.number_input("單週限損", 2000, 100000, m_loss, 1000)
-        if st.button("🚀 執行深度回測", type="primary", use_container_width=True):
-            raw, mkt, tk = c_hst(bsym, btf, None, None, bper)
-            if len(raw) > 20:
-                df = compute_indicators(raw, mkt, btf, vm, rs, rb, bbs, ml, int(stp), float(stm), pl, mz, ks, kl)
-                tdf, sr = run_single_stock_backtest(df, mkt, 100000, b_sc, "雙向", rr, 0.28, u_be, f_ch, bloss)
-                k = st.columns(4); k[0].metric("總損益", f"{sr['總損益']:+,}"); k[1].metric("勝率", sr["勝率"], f"{sr['筆數']}筆"); k[2].metric("多空比", sr["多空比"]); k[3].metric("標的", format_sym_name(tk))
-                if not tdf.empty: st.line_chart(tdf.set_index("出場時間")["總累計損益"], height=200); st.dataframe(tdf, use_container_width=True, hide_index=True)
-    elif "單一每週" in bm:
-        wsym = sel_sym("b2"); c2, c3, c4, c5 = st.columns(4)
-        wsd, wed = c2.date_input("起", td - timedelta(days=60), max_value=td), c3.date_input("迄", td, max_value=td)
-        wm, wc = c4.selectbox("模式", ["當沖", "隔日沖"]), c5.number_input("隔日沖資金", 50000, 2000000, 100000, 10000)
-        if st.button("🚀 執行回測", type="primary", use_container_width=True):
-            wdf = run_weekly_single_reset_backtest(wsym, wsd.strftime("%Y-%m-%d"), (wed + timedelta(days=1)).strftime("%Y-%m-%d"), wm, wc, 0.28, 20, b_sc, m_loss)
-            if not wdf.empty: st.metric("累計淨損益", f"{int(wdf['淨損益'].sum()):+,}"); st.dataframe(wdf, use_container_width=True, hide_index=True)
-    else:
-        wc = st.columns(4); wsd, wed = wc[0].date_input("起", td - timedelta(days=30), max_value=td), wc[1].date_input("迄", td, max_value=td)
-        wm, wcap = wc[2].selectbox("模式", ["當沖", "隔日沖"]), wc[3].number_input("隔日沖資金", 50000, 2000000, 100000, 10000)
-        if st.button(f"🚀 啟動全市場AI【{wm}】回測", type="primary", use_container_width=True):
-            with st.spinner("海選中..."): wdf = run_weekly_ai_auto_backtest(wsd.strftime("%Y-%m-%d"), (wed + timedelta(days=1)).strftime("%Y-%m-%d"), wm, wcap, 0.28, 20, b_sc, m_loss)
-            if not wdf.empty: st.metric("累計淨損益", f"{int(wdf['淨損益'].sum()):+,}"); st.dataframe(wdf, use_container_width=True, hide_index=True)
-
-elif "主力雷達" in mode:
-    td = datetime.now(TW_TZ).date(); fc1, fc2 = st.columns([1.4, 1.0])
-    plbl = fc1.radio("統計週期", ["📅 單日最新", "📆 近一週(5日)", "🗓️ 近一個月(20日)"], horizontal=True)
-    edp = fc2.date_input("截止基準日", td, max_value=td)
-    dcnt = 1 if "單日" in plbl else (5 if "一週" in plbl else 20)
-    with st.spinner("統計法人籌碼..."): bc, sc, cstat = c_chp(dcnt, edp.strftime("%Y%m%d"))
-    st.caption(f"📊 `{cstat}`")
-    if not bc.empty or not sc.empty:
-        rc = st.columns([1.0, 1.0, 1.5]); rtf, rlv = rc[0].selectbox("週期", ["15m", "60m", "5m"]), rc[1].slider("最低級數", 1, 5, 3)
-        if rc[2].button("📡 掃描區間主力股訊號", type="primary", use_container_width=True):
-            syms = list(dict.fromkeys((bc["代號"].tolist() if not bc.empty else []) + (sc["代號"].tolist() if not sc.empty else [])))
-            with st.spinner("掃描中..."): rdf = scan_realtime_swing_signals(syms[:25], rtf, rlv)
-            st.dataframe(rdf, use_container_width=True, hide_index=True) if not rdf.empty else st.info("無達標標的")
-        cl, cr = st.columns(2)
-        cl.markdown("#### 🟡 買超前25強"); cl.dataframe(bc.drop(columns=["代號"], errors="ignore"), use_container_width=True, hide_index=True)
-        cr.markdown("#### ⚪ 賣超前25強"); cr.dataframe(sc.drop(columns=["代號"], errors="ignore"), use_container_width=True, hide_index=True)
-    else: st.warning("查無此區間法人資料，請往前調整截止日。")
-
-else:
-    st_t = st.radio("排行", ["⚡ 昨日當沖(含法人)", "🔥 成交量前25強", "🚀 漲幅前25強"], horizontal=True)
-    if "昨日當沖" in st_t:
-        ddf, dst = c_dt(); st.caption(f"📊 `{dst}`")
-        if not ddf.empty:
-            st.dataframe(ddf.drop(columns=["代號"]), use_container_width=True, hide_index=True)
-            pk = st.selectbox("帶入看盤", ddf["標的名稱"].tolist())
-            if st.button("📈 帶入K線", use_container_width=True): st.session_state["csym"] = pk.split()[0]; st.success(f"已設定 {pk}，請切換至「📈 TradingView K線看盤」")
-    else:
-        t25, ft = c_top("volume" if "成交量" in st_t else "gainer"); st.caption(f"🕒 `{ft}`")
-        if not t25.empty:
-            st.dataframe(t25.drop(columns=["代號"]), use_container_width=True, hide_index=True)
-            pk2 = st.selectbox("帶入分析", t25["標的名稱"].tolist())
-            if st.button("📈 帶入K線", use_container_width=True): st.session_state["csym"] = pk2.split()[0]; st.success(f"已設定 {pk2}，請切換至「📈 TradingView K線看盤」")
+    step = max(1, len(pdf) // 6)
+    tick_vals = list(range(0, len(pdf), step))
+    tick_text = [str(pdf["date"].iloc[i]).split(" ")[-1] if ":" in str(pdf["date"].iloc[i]) else str(pdf["date"].iloc[i])[5:] for i in tick_vals]
+    fig.update_xaxes(type="linear", tickvals=tick_vals, ticktext=tick_text, showgrid=True, gridcolor="#f0f3fa", fixedrange=False)
+    fig.update_yaxes(range=[0, 100], title_text="情緒", row=4, col=1)
+    fig.update_yaxes(side="right", fixedrange=False)
+    fig.update_layout(height=630, template="plotly_white", xaxis_rangeslider_visible=False, dragmode="pan", hovermode="x", legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0, font=dict(size=10)), margin=dict(l=4, r=46, t=28, b=6))
+    return fig
