@@ -2,9 +2,9 @@ import streamlit as st, pandas as pd, numpy as np, plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from datetime import datetime, timedelta
 from quant_data import TW_TZ, get_now_tw_str, format_sym_name, fetch_twse_top25_raw, fetch_prev_day_trading_top, fetch_swing_institutional_chips, fetch_history_raw
-from quant_engine import compute_indicators, compute_luxalgo_msb_ob, compute_kalman_trend_levels, detect_zones, scan_realtime_swing_signals, run_weekly_ai_auto_backtest
+from quant_engine import compute_indicators, compute_luxalgo_msb_ob, compute_kalman_trend_levels, detect_zones, run_single_stock_backtest, scan_realtime_swing_signals, run_weekly_ai_auto_backtest
 
-st.set_page_config(page_title="TradingView 亮色量化 V14.0", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="TradingView 亮色量化 V14.5", layout="wide", initial_sidebar_state="collapsed")
 st.markdown("<style>.stApp{background:#fff;color:#131722;}section[data-testid='stSidebar']{background:#f8fafc;}.block-container{padding:.4rem .6rem 1rem .6rem!important;}div[data-testid='stMetric']{background:#f8fafc;border:1px solid #e0e3eb;border-radius:6px;padding:4px 8px;}div[data-testid='stMetricValue']{font-size:1.05rem!important;font-weight:700;}</style>", unsafe_allow_html=True)
 
 @st.cache_data(ttl=15)
@@ -16,10 +16,10 @@ def c_chips(): return fetch_swing_institutional_chips()
 @st.cache_data(ttl=15)
 def c_hist(s, tf, sd, ed, p): return fetch_history_raw(s, tf, sd, ed, p)
 
-mode = st.radio("選單", ["📈 看盤圖表", "💰 AI10萬回測", "📡 主力雷達", "🔥 熱門/當沖"], horizontal=True, label_visibility="collapsed")
+mode = st.radio("選單", ["📈 看盤圖表", "🧪 策略回測模型", "📡 主力雷達", "🔥 熱門/當沖"], horizontal=True, label_visibility="collapsed")
 
 with st.sidebar:
-    st.caption(f"🕒 {get_now_tw_str()} ｜ V14.0")
+    st.caption(f"🕒 {get_now_tw_str()} ｜ V14.5")
     if st.button("🔄 刷新數據", use_container_width=True): st.cache_data.clear(); st.rerun()
     tdir = st.radio("🧭 策略方向", ["📈 做多 (Long)", "📉 賣空 (Short)"])
     cstyle = st.radio("K線配色", ["台股（紅漲綠跌）", "美股（綠漲紅跌）"])
@@ -28,6 +28,7 @@ with st.sidebar:
         s_kalman = st.checkbox("🌊 卡爾曼趨勢與箱體", ("卡爾曼" in layer_preset) or ("雙開" in layer_preset))
         s_kret = st.checkbox("📍 回踩訊號 (x/+ 已加分)", True)
         s_ob = st.checkbox("🧱 LuxAlgo MSB & 訂單塊", ("訂單塊" in layer_preset) or ("雙開" in layer_preset))
+        s_zones = st.checkbox("🎯 建議進場/停利/停損線", True)
         s_ema = st.checkbox("EMA 20 / 50 / 200", True)
         s_vwap = st.checkbox("VWAP 機構成本線", True)
         s_poc = st.checkbox("VPVR 籌碼密集區 (POC)", True)
@@ -36,10 +37,11 @@ with st.sidebar:
         s_bb = st.checkbox("布林通道 (20, 2)", False)
         s_macd_x = st.checkbox("🏹 MACD 金叉/死叉", True)
         s_star = st.checkbox("⭐ 1~5 級星標", True)
-    with st.expander("🎛️ 指標參數設定", False):
+    with st.expander("🎛️ 指標與回測參數", False):
         k_short, k_long = st.slider("Kalman 短", 10, 100, 50), st.slider("Kalman 長", 60, 250, 150)
         piv_len, msb_z = st.slider("MSB Pivot", 3, 15, 7), st.slider("MSB Z-Score", 0.1, 2.0, 0.5, 0.1)
         max_obs, min_lv = st.slider("最大訂單塊", 2, 15, 6), st.slider("最低星級", 1, 5, 1)
+        bt_min_sc = st.slider("回測進場最低分", 45, 85, 60, 5)
         k_type = st.selectbox("Kernel 核函數", ["Laplace", "Gaussian", "Epanechnikov", "Logistic", "Cauchy"])
         k_bw, k_dev = st.slider("Kernel 頻寬", 5, 30, 14), st.slider("標準差倍數", 1.0, 4.0, 2.0, 0.25)
         st_p, st_m = st.number_input("ST 週期", 5, 30, 10), st.slider("ST 乘數", 1.5, 5.0, 3.0, 0.5)
@@ -99,6 +101,10 @@ if mode == "📈 看盤圖表":
         mb, ms = pdf[pdf["MSB_BULL"]], pdf[pdf["MSB_BEAR"]]
         fig.add_trace(go.Scatter(x=mb["date"], y=mb["high"]*1.003, mode="text", text=["MSB▲"]*len(mb), textfont=dict(color="#089981", size=9), name="MSB多"), row=1, col=1)
         fig.add_trace(go.Scatter(x=ms["date"], y=ms["low"]*0.997, mode="text", text=["MSB▼"]*len(ms), textfont=dict(color="#f23645", size=9), name="MSB空"), row=1, col=1)
+    if s_zones:
+        fig.add_hline(y=lv["pred_entry"], line_dash="dash", line_color="#2962ff", annotation_text=f"進 {lv['pred_entry']}", row=1, col=1)
+        fig.add_hline(y=lv["pred_target"], line_dash="dot", line_color="#089981", annotation_text=f"利 {lv['pred_target']}", row=1, col=1)
+        fig.add_hline(y=lv["pred_stop"], line_dash="dot", line_color="#f23645", annotation_text=f"損 {lv['pred_stop']}", row=1, col=1)
     if s_ema:
         for e, cc in [("EMA20", "#ff9800"), ("EMA50", "#2962ff"), ("EMA200", "#9c27b0")]: fig.add_trace(go.Scatter(x=pdf["date"], y=pdf[e], line=dict(color=cc, width=1.1), name=e), row=1, col=1)
     if s_vwap: fig.add_trace(go.Scatter(x=pdf["date"], y=pdf["VWAP"], line=dict(color="#e65100", width=1.5), name="VWAP"), row=1, col=1)
@@ -133,21 +139,60 @@ if mode == "📈 看盤圖表":
     fig.update_xaxes(type="category", nticks=6, showgrid=True, gridcolor="#f0f3fa")
     st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": True, "displayModeBar": False})
 
-elif mode == "💰 AI10萬回測":
-    st.subheader("💰 全市場個股 & ETF：AI 每週 10 萬回測")
-    wc = st.columns(5); td = datetime.now(TW_TZ).date()
-    wsd, wed = wc[0].date_input("起始日", td - timedelta(days=30), max_value=td), wc[1].date_input("結束日", td, max_value=td)
-    wmode, wcap, wsc = wc[2].selectbox("交易模式", ["當沖", "隔日沖"]), wc[3].number_input("每週資金", 50000, 1000000, 100000, 10000), wc[4].slider("AI最低分", 50, 85, 60, 2)
-    if st.button(f"🚀 啟動全市場 AI【每週 {wcap:,} 元｜{wmode}】回測", type="primary", use_container_width=True):
-        with st.spinner("AI 正在海選符合資金門檻之個股與 ETF..."):
-            wdf = run_weekly_ai_auto_backtest(wsd.strftime("%Y-%m-%d"), (wed + timedelta(days=1)).strftime("%Y-%m-%d"), wmode, wcap, 0.28, 20, wsc)
-        if not wdf.empty:
-            tot_pnl, win_n = int(wdf["淨損益"].sum()), len(wdf[wdf["淨損益"] > 0])
-            k = st.columns(4)
-            k[0].metric("💰 累計淨損益", f"{tot_pnl:+,} 元"); k[1].metric("📊 交易筆數", f"{len(wdf)} 筆")
-            k[2].metric("🎯 模擬勝率", f"{(win_n/len(wdf)*100):.1f}%", f"{win_n}勝 / {len(wdf)-win_n}敗"); k[3].metric("🔄 資金控管", f"每週重置 {wcap:,}")
-            st.dataframe(wdf, use_container_width=True, hide_index=True)
-        else: st.info("該區間無符合條件標的，建議調低 AI 最低評分。")
+    # 看盤頁內嵌：單一標的即時回測驗證
+    with st.expander(f"🧪 {format_sym_name(tk)} 當前週期策略回測績效（本金 10 萬模擬）", False):
+        bt_df, bt_s = run_single_stock_backtest(df, mkt, 100000, bt_min_sc, "雙向", rr)
+        bc1, bc2, bc3, bc4 = st.columns(4)
+        bc1.metric("總損益", f"{bt_s['總損益']:+,} 元", bt_s["報酬率"])
+        bc2.metric("勝率", bt_s["勝率"], f"共 {bt_s['筆數']} 筆")
+        bc3.metric("盈虧比", bt_s["盈虧比"])
+        bc4.metric("進場門檻", f"{bt_min_sc} 分")
+        if not bt_df.empty:
+            st.line_chart(bt_df.set_index("出場時間")["累計資金"], height=160)
+            st.dataframe(bt_df, use_container_width=True, hide_index=True)
+        else: st.info("此週期區間內無符合進場分數的訊號。")
+
+elif mode == "🧪 策略回測模型":
+    bt_mode = st.radio("回測模式選擇", ["📊 單一標的深度回測模型", "💰 全市場AI每週10萬資金池回測"], horizontal=True)
+    if "單一標的" in bt_mode:
+        sc_col = st.columns(4)
+        bsym = sc_col[0].text_input("標的代號", st.session_state.get("selected_symbol", "2330")).strip()
+        btf = {"日K": "1d", "60分K": "60m", "15分K": "15m", "5分K": "5m"}[sc_col[1].selectbox("K線週期", ["日K", "60分K", "15分K", "5分K"])]
+        bper = {"近3月": "3mo", "近6月": "6mo", "近1年": "1y", "近5日": "5d"}[sc_col[2].selectbox("回測區間", ["近3月", "近6月", "近1年", "近5日"])]
+        bcap = sc_col[3].number_input("初始本金(元)", 10000, 5000000, 100000, 10000)
+        sc_col2 = st.columns(3)
+        bside = sc_col2[0].selectbox("交易方向", ["雙向", "只做多", "只賣空"])
+        bscore = sc_col2[1].slider("AI 進場最低分", 45, 85, 60, 5)
+        brr = sc_col2[2].slider("停利風報比", 1.5, 4.0, 2.5, 0.5)
+        if st.button(f"🚀 執行 {format_sym_name(bsym)} 深度回測", type="primary", use_container_width=True):
+            raw, mkt, tk = c_hist(bsym, btf, None, None, bper)
+            if len(raw) > 20:
+                df = compute_indicators(raw, mkt, btf, vm, rs, rb, bbs, min_lv, int(st_p), float(st_m), k_type, k_bw, k_dev, piv_len, msb_z, k_short, k_long)
+                tdf, st_res = run_single_stock_backtest(df, mkt, bcap, bscore, bside, brr)
+                k = st.columns(4)
+                k[0].metric("💰 總淨損益", f"{st_res['總損益']:+,} 元", st_res["報酬率"])
+                k[1].metric("🎯 策略勝率", st_res["勝率"], f"{st_res['筆數']} 筆交易")
+                k[2].metric("⚖️ 獲利因子(盈虧比)", st_res["盈虧比"])
+                k[3].metric("📌 測試標的", format_sym_name(tk))
+                if not tdf.empty:
+                    st.line_chart(tdf.set_index("出場時間")["累計資金"], height=220)
+                    st.dataframe(tdf, use_container_width=True, hide_index=True)
+                else: st.warning("無符合條件之交易紀錄，請嘗試調低進場最低分。")
+            else: st.error("歷史資料不足，請調整週期或區間。")
+    else:
+        wc = st.columns(5); td = datetime.now(TW_TZ).date()
+        wsd, wed = wc[0].date_input("起始日", td - timedelta(days=30), max_value=td), wc[1].date_input("結束日", td, max_value=td)
+        wmode, wcap, wsc = wc[2].selectbox("交易模式", ["當沖", "隔日沖"]), wc[3].number_input("每週資金", 50000, 1000000, 100000, 10000), wc[4].slider("AI最低分", 50, 85, 60, 2)
+        if st.button(f"🚀 啟動全市場 AI【每週 {wcap:,} 元｜{wmode}】回測", type="primary", use_container_width=True):
+            with st.spinner("AI 正在海選符合資金門檻之個股與 ETF..."):
+                wdf = run_weekly_ai_auto_backtest(wsd.strftime("%Y-%m-%d"), (wed + timedelta(days=1)).strftime("%Y-%m-%d"), wmode, wcap, 0.28, 20, wsc)
+            if not wdf.empty:
+                tot_pnl, win_n = int(wdf["淨損益"].sum()), len(wdf[wdf["淨損益"] > 0])
+                k = st.columns(4)
+                k[0].metric("💰 累計淨損益", f"{tot_pnl:+,} 元"); k[1].metric("📊 交易筆數", f"{len(wdf)} 筆")
+                k[2].metric("🎯 模擬勝率", f"{(win_n/len(wdf)*100):.1f}%", f"{win_n}勝 / {len(wdf)-win_n}敗"); k[3].metric("🔄 資金控管", f"每週重置 {wcap:,}")
+                st.dataframe(wdf, use_container_width=True, hide_index=True)
+            else: st.info("該區間無符合條件標的，建議調低 AI 最低評分。")
 
 elif mode == "📡 主力雷達":
     st.subheader("📡 全市場三大法人籌碼 ＋ 自動多空訊號雷達")
