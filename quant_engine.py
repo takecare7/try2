@@ -56,7 +56,7 @@ def compute_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=6):
     df["MSB_BULL"], df["MSB_BEAR"] = mb, ms
     return df, obs[-max_obs:], (round((mit / tot) * 100, 1) if tot > 0 else 0.0)
 
-def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_buy=25, bb_std=2.0, min_lvl=1, st_p=10, st_m=3.0, k_type="Laplace", k_bw=14, k_dev=2.0, piv_len=7, msb_z=0.5, k_short=50, k_long=150):
+def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_buy=25, bb_std=2.0, min_lvl=1, st_p=10, st_m=3.0, piv_len=7, msb_z=0.5, k_short=50, k_long=150):
     df = df.copy(); df["vol_display"] = df["volume"] / 1000.0 if market == "TW" else df["volume"]
     for n in [20, 50, 200]: df[f"EMA{n}"] = df["close"].ewm(span=n, adjust=False).mean()
     df["MA20"], df["VOL_MA5"] = df["close"].rolling(20).mean(), df["vol_display"].rolling(5).mean()
@@ -72,13 +72,6 @@ def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_
         std[i] = (-1 if ca[i] < lb[i] else 1) if std[i-1] == 1 else (1 if ca[i] > ub[i] else -1)
         stl[i] = lb[i] if std[i] == 1 else ub[i]
     df["ST_DIR"], df["ST_UP"], df["ST_DN"] = std, np.where(std == 1, stl, np.nan), np.where(std == -1, stl, np.nan)
-
-    bw = int(k_bw); j = (np.arange(bw, dtype=float) ** 2) / (bw ** 2)
-    w = np.exp(-(j**2)/2) if k_type=="Gaussian" else (np.where(j<=1, 0.75*(1-j**2), 0) if k_type=="Epanechnikov" else 0.5*np.exp(-np.abs(j)))
-    w /= np.sum(w); kr = np.full(len(df), np.nan)
-    for t in range(bw - 1, len(df)): kr[t] = np.dot(ca[t - bw + 1:t + 1][::-1], w)
-    df["KR"] = pd.Series(kr, index=df.index).bfill(); df["KR_SLOPE"] = df["KR"].diff().fillna(0.0)
-    df["KR_BULL"], df["KR_BEAR"] = np.where(df["KR_SLOPE"] >= 0, df["KR"], np.nan), np.where(df["KR_SLOPE"] < 0, df["KR"], np.nan)
 
     tp = (df["high"] + df["low"] + df["close"]) / 3.0
     sd = ((df["dt"] - timedelta(hours=12)).dt.date if market == "US" else df["dt"].dt.date) if tf_code != "1d" else df.index // 20
