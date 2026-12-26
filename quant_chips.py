@@ -1,42 +1,60 @@
-import pandas as pd, numpy as np
+import pandas as pd, numpy as np, time
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 from quant_data import TW_TZ, get_now_tw_str, _get_json
 
 def fetch_single_day_t86(d_str):
-    try:
-        j = _get_json(f"https://twse.com.tw{d_str}&selectType=ALLBUT0999&response=json", timeout=6)
-        if j.get("stat") == "OK" and "data" in j and len(j["data"]) > 0:
-            df = pd.DataFrame(j["data"], columns=j["fields"])
-            df["代號"] = df["證券代號"].astype(str).str.strip()
-            df["名稱"] = df["證券名稱"].astype(str).str.strip()
-            df = df[df["代號"].str.len().isin([4, 5, 6])].copy()
-            to_l = lambda col: (pd.to_numeric(df[col].astype(str).str.replace(",", ""), errors="coerce").fillna(0) / 1000.0).round(0).astype(int)
-            fc = next((c for c in df.columns if "外陸資買賣超" in c and "自營" not in c), df.columns[4])
-            tc = next((c for c in df.columns if "投信買賣超" in c), df.columns[10])
-            dc = next((c for c in df.columns if "自營商買賣超" in c and "避險" not in c and "自行" not in c), df.columns[11])
-            df["外資(張)"], df["投信(張)"], df["自營商(張)"] = to_l(fc), to_l(tc), to_l(dc)
-            df["法人合計"] = df["外資(張)"] + df["投信(張)"] + df["自營商(張)"]
-            return d_str, df[["代號", "名稱", "外資(張)", "投信(張)", "自營商(張)", "法人合計"]]
-    except Exception: pass
+    for attempt in range(2):
+        try:
+            j = _get_json(f"https://twse.com.tw{d_str}&selectType=ALLBUT0999&response=json", timeout=8)
+            if j.get("stat") == "OK" and "data" in j and len(j["data"]) > 0:
+                df = pd.DataFrame(j["data"], columns=j["fields"])
+                df["代號"] = df["證券代號"].astype(str).str.strip()
+                df["名稱"] = df["證券名稱"].astype(str).str.strip()
+                df = df[df["代號"].str.len().isin([4, 5, 6])].copy()
+                to_l = lambda col: (pd.to_numeric(df[col].astype(str).str.replace(",", ""), errors="coerce").fillna(0) / 1000.0).round(0).astype(int)
+                fc = next((c for c in df.columns if "外陸資買賣超" in c and "自營" not in c), df.columns[4])
+                tc = next((c for c in df.columns if "投信買賣超" in c), df.columns[10])
+                dc = next((c for c in df.columns if "自營商買賣超" in c and "避險" not in c and "自行" not in c), df.columns[11])
+                df["外資(張)"], df["投信(張)"], df["自營商(張)"] = to_l(fc), to_l(tc), to_l(dc)
+                df["法人合計"] = df["外資(張)"] + df["投信(張)"] + df["自營商(張)"]
+                return d_str, df[["代號", "名稱", "外資(張)", "投信(張)", "自營商(張)", "法人合計"]]
+            elif j.get("stat") and "沒有符合條件" in str(j.get("stat")):
+                return d_str, pd.DataFrame()
+        except Exception:
+            time.sleep(0.3)
     return d_str, pd.DataFrame()
 
 def fetch_institutional_period_chips(days_count=1, end_date_str=None):
     base_dt = datetime.strptime(end_date_str, "%Y%m%d").replace(tzinfo=TW_TZ) if end_date_str else datetime.now(TW_TZ)
-    lookback = 8 if days_count == 1 else (14 if days_count <= 5 else 35)
+    # 擴大回溯天數以確保連假、春節或過去歷史區間能撈足目標交易日數
+    lookback = 15 if days_count == 1 else (25 if days_count <= 5 else 55)
     cand_dates = [(base_dt - timedelta(days=i)).strftime("%Y%m%d") for i in range(lookback) if (base_dt - timedelta(days=i)).weekday() < 5]
     valid = []
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        for d_str, df in ex.map(fetch_single_day_t86, cand_dates):
-            if not df.empty:
-                valid.append((d_str, df))
-                if len(valid) >= days_count: break
-    if not valid: return pd.DataFrame(), pd.DataFrame(), "查無此區間法人資料"
+    # 分批並行避免證交所限流阻擋歷史查詢
+    for batch_start in range(0, len(cand_dates), 5):
+        batch = cand_dates[batch_start:batch_start + 5]
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            for d_str, df in ex.map(fetch_single_day_t86, batch):
+                if not df.empty:
+                    valid.append((d_str, df))
+                    if len(valid) >= days_count:
+                        break
+        if len(valid) >= days_count:
+            break
+        time.sleep(0.25)
+
+    if not valid:
+        return pd.DataFrame(), pd.DataFrame(), f"查無 {end_date_str or '近期'} 往前 {lookback} 日內之法人資料（可能為休市或證交所歷史資料尚未公布）"
+    valid.sort(key=lambda x: x[0], reverse=True)
+    valid = valid[:days_count]
     used = [x[0] for x in valid]
     agg = pd.concat([x[1] for x in valid], ignore_index=True).groupby(["代號", "名稱"], as_index=False)[["外資(張)", "投信(張)", "自營商(張)", "法人合計"]].sum()
     agg["標的名稱"] = agg["代號"] + " " + agg["名稱"]
     cols = ["代號", "標的名稱", "投信(張)", "外資(張)", "自營商(張)", "法人合計"]
-    return agg.sort_values(["法人合計", "投信(張)"], ascending=False).head(25)[cols].reset_index(drop=True), agg.sort_values(["法人合計", "投信(張)"], ascending=True).head(25)[cols].reset_index(drop=True), f"統計區間：{used[-1]} ~ {used[0]}（共 {len(used)} 交易日）"
+    b_top = agg.sort_values(["法人合計", "投信(張)"], ascending=False).head(25)[cols].reset_index(drop=True)
+    s_top = agg.sort_values(["法人合計", "投信(張)"], ascending=True).head(25)[cols].reset_index(drop=True)
+    return b_top, s_top, f"歷史統計區間：{used[-1]} ~ {used[0]}（共成功抓取 {len(used)} 個交易日）"
 
 def fetch_twse_top25_raw(mode="volume"):
     now = get_now_tw_str()
