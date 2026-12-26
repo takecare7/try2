@@ -1,125 +1,70 @@
-from datetime import datetime, timedelta
-import numpy as np
-import pandas as pd
-import requests
-import streamlit as st
-import yfinance as yf
+import pandas as pd, numpy as np, yfinance as yf, requests, urllib3
+from datetime import datetime, timedelta, timezone
 
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+TW_TZ = timezone(timedelta(hours=8))
+_NAME_CACHE = {}
 
-def normalize_df(df: pd.DataFrame) -> pd.DataFrame:
-  """統一攤平 MultiIndex 並強制轉換為全小寫欄位: open, high, low, close, volume"""
-  if df is None or df.empty:
-    return pd.DataFrame()
-  df = df.copy()
-  if isinstance(df.columns, pd.MultiIndex):
-    df.columns = df.columns.get_level_values(0)
+def get_now_tw_str(): return datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
 
-  df.columns = [str(c).strip().lower() for c in df.columns]
-  if "adj close" in df.columns and "close" not in df.columns:
-    df = df.rename(columns={"adj close": "close"})
+def _get_json(url, timeout=8):
+    r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout, verify=False)
+    r.encoding = "utf-8"
+    return r.json()
 
-  df = df.loc[:, ~df.columns.duplicated()]
-  for col in ["open", "high", "low", "close", "volume"]:
-    if col in df.columns:
-      df[col] = pd.to_numeric(df[col], errors="coerce")
-  if "volume" in df.columns:
-    df["volume"] = df["volume"].fillna(0)
+def get_tw_name_map():
+    global _NAME_CACHE
+    if _NAME_CACHE: return _NAME_CACHE
+    try:
+        for r in _get_json("https://twse.com.tw"):
+            c, n = str(r.get("Code", "")).strip(), str(r.get("Name", "")).strip()
+            if c and n: _NAME_CACHE[c] = n
+    except Exception:
+        _NAME_CACHE.update({"2330":"台積電","2317":"鴻海","2454":"聯發科","2303":"聯電","2603":"長榮","3231":"緯創","2881":"富邦金","0050":"元大台灣50","00878":"國泰永續高股息","00919":"群益台灣精選高息"})
+    return _NAME_CACHE
 
-  return df.dropna(subset=["close"]) if "close" in df.columns else df
+def format_sym_name(sym):
+    cid = str(sym).replace(".TW", "").replace(".TWO", "").strip()
+    nm = get_tw_name_map().get(cid, "")
+    return f"{cid} {nm}".strip() if nm else str(sym)
 
+def fetch_weekly_hot_stocks(top_n=25):
+    try:
+        df = pd.DataFrame(_get_json("https://twse.com.tw"))
+        df["Code"] = df["Code"].str.strip()
+        df = df[df["Code"].str.len().isin([4, 5, 6]) & ~df["Code"].str.startswith("91")].copy()
+        for c in ["TradeVolume", "ClosingPrice"]: df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
+        top = df[(df["ClosingPrice"] > 10) & (df["TradeVolume"] > 1000000)].sort_values("TradeVolume", ascending=False).head(top_n)
+        res = [f"{r['Code'].strip()} {r['Name'].strip()}" for _, r in top.iterrows()]
+        if res: return res
+    except Exception: pass
+    return ["2317 鴻海", "2603 長榮", "3231 緯創", "2303 聯電", "00919 群益台灣精選高息", "00878 國泰永續高股息", "0050 元大台灣50", "2330 台積電"]
 
-@st.cache_data(ttl=3600)
-def get_tw_stock_list() -> dict:
-  """取得台股上市/上櫃熱門股票與 ETF 對照表"""
-  default_pool = {
-      "2330": "台積電",
-      "2317": "鴻海",
-      "2454": "聯發科",
-      "2382": "廣達",
-      "3231": "緯創",
-      "2356": "英業達",
-      "2376": "技嘉",
-      "2603": "長榮",
-      "2609": "陽明",
-      "2615": "萬海",
-      "2881": "富邦金",
-      "2882": "國泰金",
-      "2891": "中信金",
-      "0050": "元大台灣50",
-      "0056": "元大高股息",
-      "00878": "國泰永續高股息",
-      "00919": "群益台灣精選高息",
-      "00929": "復華台灣科技優息",
-      "00632R": "元大台灣50反1",
-      "3008": "大立光",
-      "3034": "聯詠",
-      "2303": "聯電",
-      "3711": "日月光投控",
-      "2308": "台達電",
-      "6669": "緯穎",
-      "3017": "奇鋐",
-      "3324": "雙鴻",
-      "1513": "中興電",
-      "1519": "華城",
-      "1503": "士電",
-  }
-  try:
-    url = "https://twse.com.tw"
-    res = requests.get(url, timeout=5)
-    if res.status_code == 200:
-      for item in res.json():
-        code = item.get("Code", "").strip()
-        name = item.get("Name", "").strip()
-        if code and name and len(code) <= 6:
-          default_pool[code] = name
-  except Exception:
-    pass
-  return default_pool
+def fetch_twse_all_liquid(max_price=95.0, top_n=35):
+    try:
+        df = pd.DataFrame(_get_json("https://twse.com.tw"))
+        df["Code"] = df["Code"].str.strip()
+        df = df[df["Code"].str.len().isin([4, 5, 6]) & ~df["Code"].str.startswith("91")].copy()
+        for c in ["TradeVolume", "ClosingPrice"]: df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
+        return df[(df["ClosingPrice"] >= 10) & (df["ClosingPrice"] <= max_price) & (df["TradeVolume"] >= 1500000)].sort_values("TradeVolume", ascending=False).head(top_n)["Code"].tolist()
+    except Exception: return ["2603", "3231", "2317", "2303", "2881", "0050", "00919", "00929", "00878"]
 
-
-@st.cache_data(ttl=60)
-def fetch_kline_data(
-    symbol: str, mkt: str = "TW", tf: str = "1d", period: str = "6mo"
-) -> pd.DataFrame:
-  """抓取日K或分K數據 (支援盤中 1m / 5m / 15m / 60m / 1d)"""
-  ticker = symbol.strip().upper()
-  if mkt == "TW" and not (
-      ticker.endswith(".TW") or ticker.endswith(".TWO")
-  ):
-    ticker = f"{ticker}.TW"
-
-  # 根據週期自動調整最佳抓取區間
-  if tf in ["1m", "2m"]:
-    period = "1d"
-  elif tf in ["5m", "15m", "30m"]:
-    period = "5d"
-  elif tf in ["60m", "1h"]:
-    period = "1mo"
-
-  try:
-    df = yf.download(ticker, period=period, interval=tf, progress=False)
-    if df is None or df.empty:
-      if ticker.endswith(".TW"):
-        ticker_two = ticker.replace(".TW", ".TWO")
-        df = yf.download(
-            ticker_two, period=period, interval=tf, progress=False
-        )
-    df = normalize_df(df)
-    if not df.empty and "volume" in df.columns and mkt == "TW":
-      # yfinance 台股成交量單位為「股」，轉換為「張」(除以 1000)
-      if df["volume"].median() > 100000:
-        df["volume"] = df["volume"] / 1000.0
-    return df
-  except Exception:
-    return pd.DataFrame()
-
-
-@st.cache_data(ttl=120)
-def get_prev_day_volume(symbol: str, mkt: str = "TW") -> float:
-  """取得昨日總成交量 (張)"""
-  df_d = fetch_kline_data(symbol, mkt=mkt, tf="1d", period="5d")
-  if df_d is not None and len(df_d) >= 2:
-    return float(df_d["volume"].iloc[-2])
-  elif df_d is not None and len(df_d) == 1:
-    return float(df_d["volume"].iloc[-1])
-  return 5000.0
+def fetch_history_raw(symbol, tf_code="5m", start_dt=None, end_dt=None, period="5d"):
+    sym = symbol.strip().upper().split()[0]
+    is_tw = sym.isdigit() or sym.endswith((".TW", ".TWO")) or (len(sym) >= 5 and sym[:4].isdigit())
+    iv = "1m" if tf_code == "3m" else tf_code
+    dl = lambda tk: yf.download(tk, start=start_dt, end=end_dt, interval=iv, progress=False, auto_adjust=False) if (start_dt and end_dt) else yf.download(tk, period=period, interval=iv, progress=False, auto_adjust=False)
+    for tk in ([f"{sym.replace('.TW','').replace('.TWO','')}{s}" for s in [".TW", ".TWO"]] if is_tw else [sym]):
+        try:
+            df = dl(tk)
+            if not df.empty and len(df) > 2:
+                if isinstance(df.columns, pd.MultiIndex): df.columns = df.columns.get_level_values(0)
+                df = df.reset_index(); df["dt"] = pd.to_datetime(df["Datetime" if "Datetime" in df.columns else "Date"])
+                if df["dt"].dt.tz is not None: df["dt"] = df["dt"].dt.tz_convert(TW_TZ).dt.tz_localize(None)
+                df = df.sort_values("dt").drop_duplicates("dt").set_index("dt")
+                if tf_code == "3m": df = df.resample("3min").agg({"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna()
+                df = df.reset_index(); df["date"] = df["dt"].dt.strftime("%Y-%m-%d %H:%M" if tf_code != "1d" else "%Y-%m-%d")
+                for c in ["Open", "High", "Low", "Close", "Volume"]: df[c.lower()] = pd.to_numeric(df[c], errors="coerce").fillna(0.0)
+                return df[df["close"] > 0][["dt", "date", "open", "high", "low", "close", "volume"]].reset_index(drop=True), ("TW" if is_tw else "US"), tk
+        except Exception: continue
+    return pd.DataFrame(), ("TW" if is_tw else "US"), sym
