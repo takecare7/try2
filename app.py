@@ -1,140 +1,234 @@
+from datetime import datetime
+import pandas as pd
+from quant_backtest import run_weekly_reset_backtest
+from quant_chart import plot_pro_kline_chart
+from quant_chips import get_top_day_trade_stocks
+from quant_data import fetch_kline_data, get_prev_day_volume, get_tw_stock_list
+from quant_engine import (
+    RealtimeIntradayMonitor,
+    analyze_full_strategy_consensus,
+    compute_indicators,
+    compute_kalman_trend_levels,
+    compute_luxalgo_msb_ob,
+    scan_realtime_swing_signals,
+)
 import streamlit as st
-from datetime import datetime, timedelta
-from quant_data import TW_TZ, get_now_tw_str, format_sym_name, fetch_weekly_hot_stocks, fetch_history_raw
-from quant_chips import fetch_institutional_period_chips, fetch_twse_top25_raw, fetch_prev_day_trading_top
-from quant_engine import compute_indicators, compute_luxalgo_msb_ob, compute_kalman_trend_levels, analyze_full_strategy_consensus, scan_realtime_swing_signals
-from quant_backtest import run_single_stock_backtest, run_weekly_single_reset_backtest, run_weekly_ai_auto_backtest
-from quant_chart import build_tv_chart
 
-st.set_page_config(page_title="TradingView 量化 V20.1", layout="wide", initial_sidebar_state="collapsed")
-st.markdown("<style>.stApp{background:#fff;color:#131722;}.block-container{padding:.3rem .5rem 1rem .5rem!important;}div[data-testid='stMetric']{background:#f8fafc;border:1px solid #e0e3eb;border-radius:6px;padding:4px 8px;}.tv-bar{background:#f8fafc;border:1px solid #e0e3eb;border-radius:8px;padding:6px 10px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;}</style>", unsafe_allow_html=True)
+st.set_page_config(
+    page_title="台股量化交易與早盤即時監控系統",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
-@st.cache_data(ttl=300)
-def c_hot(): return fetch_weekly_hot_stocks(25)
-@st.cache_data(ttl=10)
-def c_top(m): return fetch_twse_top25_raw(m)
-@st.cache_data(ttl=60)
-def c_dt(): return fetch_prev_day_trading_top(25)
-@st.cache_data(ttl=600)
-def c_chp(d, e): return fetch_institutional_period_chips(d, e)
-@st.cache_data(ttl=10)
-def c_hst(s, tf, sd, ed, p): return fetch_history_raw(s, tf, sd, ed, p)
+# 全白底高質感 CSS 樣式
+st.markdown(
+    """
+<style>
+    .stApp { background-color: #ffffff; color: #1e293b; }
+    [data-testid="stSidebar"] { background-color: #f8fafc; border-right: 1px solid #e2e8f0; }
+    .metric-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; }
+</style>
+""",
+    unsafe_allow_html=True,
+)
 
-hot = c_hot()
-PAGES = ["📈 TradingView K線看盤", "🧪 策略回測(當沖1張限損1萬)", "📡 全市場主力雷達(1日/1週/1月)", "🔥 熱門25強與昨日當沖"]
+# 初始化即時監控引擎
+if "intraday_monitor" not in st.session_state:
+  st.session_state.intraday_monitor = RealtimeIntradayMonitor(
+      cooldown_minutes=15
+  )
 
+stock_dict = get_tw_stock_list()
+
+# ==========================================
+# 側邊欄：標的與策略參數設定
+# ==========================================
 with st.sidebar:
-    st.caption(f"🕒 {get_now_tw_str()} ｜ V20.1")
-    sb_m = st.radio("🧭 選單", PAGES)
-    if st.button("🔄 刷新即時數據", use_container_width=True): st.cache_data.clear(); st.rerun()
-    cs = st.radio("配色", ["台股（紅漲綠跌）", "美股（綠漲紅跌）"])
-    pre = st.radio("主圖疊加", ["🌊 僅卡爾曼趨勢", "🧱 僅 LuxAlgo 訂單塊", "⚡ 雙開：卡爾曼＋訂單塊", "🛠️ 自訂"])
-    with st.expander("📊 細部指標", False):
-        cfg = {"kalman": st.checkbox("卡爾曼趨勢", "卡爾曼" in pre or "雙開" in pre), "kret": st.checkbox("回踩訊號", True), "ob": st.checkbox("LuxAlgo訂單塊", "訂單塊" in pre or "雙開" in pre), "zones": st.checkbox("進場停利停損線", True), "ema": st.checkbox("EMA 20/50/200", True), "vwap": st.checkbox("VWAP", True), "poc": st.checkbox("POC籌碼區", True), "st": st.checkbox("Supertrend", False), "bb": st.checkbox("布林通道", False), "macd": st.checkbox("MACD金死叉", True), "star": st.checkbox("1~5級星標", True)}
-    with st.expander("🎛️ 風控與參數", False):
-        m_loss = st.number_input("當沖單週限損(元)", 2000, 100000, 10000, 1000)
-        u_be, f_ch = st.checkbox("移動保本", True), st.checkbox("過濾盤整洗盤", True)
-        b_sc, rr = st.slider("進場最低分", 45, 85, 58, 2), st.slider("風報比", 1.0, 4.0, 1.25, 0.05)
-        ks, kl = st.slider("Kalman短", 10, 100, 50), st.slider("Kalman長", 60, 250, 150)
-        pl, mz = st.slider("MSB Pivot", 3, 15, 7), st.slider("MSB Z", 0.1, 2.0, 0.5, 0.1)
-        mo, ml = st.slider("最大訂單塊", 2, 15, 6), st.slider("最低星級", 1, 5, 1)
-        stp, stm = st.number_input("ST週期", 5, 30, 10), st.slider("ST乘數", 1.5, 5.0, 3.0, 0.5)
-        vm, rs, rb, bbs = st.slider("爆量倍數", 1.0, 3.0, 1.3, 0.1), st.slider("RSI超買", 70, 90, 80, 5), st.slider("RSI超賣", 10, 35, 25, 5), st.slider("布林倍數", 1.5, 3.0, 2.0, 0.5)
+  st.title("📊 量化參數與即時監控")
+  mkt = st.selectbox("市場", ["TW", "US"], index=0)
+  symbol = st.text_input("股票 / ETF 代號", value="2330").strip().upper()
+  stock_name = stock_dict.get(symbol, symbol)
+  st.caption(f"當前標的：**{symbol} {stock_name}**")
 
-mode = st.selectbox("頁面", PAGES, index=PAGES.index(sb_m), label_visibility="collapsed")
+  tf = st.selectbox(
+      "K線週期", ["1d", "60m", "15m", "5m", "1m"], index=0
+  )
 
-def sel_sym(kp):
-    c1, c2 = st.columns([1.3, 1.0])
-    pk = c1.selectbox("熱股", ["✍️ 手動輸入..."] + hot, index=1, key=f"{kp}s", label_visibility="collapsed")
-    mn = c2.text_input("手動", value=st.session_state.get("csym", ""), placeholder="手動(如NVDA/2330)", key=f"{kp}t", label_visibility="collapsed").strip()
-    return mn if mn else (pk.split()[0] if pk != "✍️ 手動輸入..." else hot[0].split()[0])
+  st.divider()
+  st.subheader("🚨 開盤黃金1小時即時提醒參數")
+  enable_realtime = st.toggle("啟用開盤半小時/1小時監控", value=True)
+  test_mode = st.checkbox(
+      "模擬盤中觸發測試 (非09:05~10:00時段可用)", value=True
+  )
+  vol_ratio_th = (
+      st.slider("早盤半小時爆量門檻 (佔昨量 %)", 15, 80, 40, step=5) / 100.0
+  )
+  big_order_wan = st.number_input(
+      "1小時內主力單分鐘大單門檻 (萬)", min_value=300, max_value=10000, value=1500, step=100
+  )
+  watch_list_str = st.text_input(
+      "即時監控自選清單 (逗號分隔)", value="2330,2317,2382,3231,2603,0050"
+  )
 
-if "K線看盤" in mode:
-    sym = sel_sym("c"); c = st.columns(3)
-    tf = {"5分":"5m","1分":"1m","3分":"3m","15分":"15m","60分":"60m","日K":"1d"}[c[0].selectbox("週期", ["5分","1分","3分","15分","60分","日K"], label_visibility="collapsed")]
-    pp = {"5日":"5d","1日":"1d","1月":"1mo","3月":"3mo","1年":"1y"}[c[1].selectbox("範圍", ["5日","1日","1月","3月","1年"], label_visibility="collapsed")]
-    bars = c[2].selectbox("K數", [80, 120, 200], label_visibility="collapsed")
-    pp = "3mo" if (tf == "1d" and pp in ["1d", "5d"]) else ("5d" if (tf in ["1m", "3m"] and pp in ["1mo", "3mo", "1y"]) else pp)
-    raw, mkt, tk = c_hst(sym, tf, None, None, pp)
-    if len(raw) < 2: st.error(f"查無 `{sym}`"); st.stop()
-    df = compute_indicators(raw, mkt, tf, vm, rs, rb, bbs, ml, int(stp), float(stm), pl, mz, ks, kl)
-    pdf = df.tail(bars).reset_index(drop=True)
-    pdf, obs, _ = compute_luxalgo_msb_ob(pdf, pl, mz, mo); pdf, kb = compute_kalman_trend_levels(pdf, ks, kl)
-    lv = analyze_full_strategy_consensus(pdf, obs, rr); lat, prv = pdf.iloc[-1], pdf.iloc[-2]
-    chg = lat['close'] - prv['close']; pct = (chg / prv['close'] * 100) if prv['close'] > 0 else 0
-    fg = lat['FEAR_GREED']; fgl = "極貪婪" if fg>=75 else ("貪婪" if fg>=55 else ("極恐懼" if fg<=25 else ("恐懼" if fg<=45 else "中性")))
-    pcol = "#f23645" if chg >= 0 else "#089981"
-    st.markdown(f"<div class='tv-bar'><b>{format_sym_name(tk)} ({tf})</b><b style='color:{pcol};font-size:1.1rem;'>{lat['close']:.2f} ({chg:+.2f}/{pct:+.2f}%)</b><span>情緒:{fg}({fgl})</span></div>", unsafe_allow_html=True)
-    m = st.columns(4)
-    m[0].metric("全策略研判", lv["regime"], f"多{lv['bull_cnt']} vs 空{lv['bear_cnt']}"); m[1].metric("建議進場", f"{lv['pred_entry']}", lv["action"])
-    m[2].metric("停利1/停利2", f"{lv['pred_target']}/{lv['pred_tp2']}"); m[3].metric("停損/POC", f"{lv['pred_stop']}/{lv['poc']}")
-    st.caption(f"🔍 `{lv['detail']}` ｜ 多:{int(lat['LONG_SCORE'])} 空:{int(lat['SHORT_SCORE'])}")
-    st.plotly_chart(build_tv_chart(pdf, obs, kb, lv, cs, cfg), use_container_width=True, config={"scrollZoom": True, "displayModeBar": True, "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d", "toImage"]})
-    st.markdown(f"#### 🧪 {format_sym_name(tk)} 當沖1張回測（單週限損 {m_loss:,}）")
-    bdf, bs = run_single_stock_backtest(df, mkt, 100000, b_sc, "雙向", rr, 0.28, u_be, f_ch, m_loss)
-    bc = st.columns(4); bc[0].metric("總損益", f"{bs['總損益']:+,}", bs["週風控"]); bc[1].metric("勝率", bs["勝率"], f"{bs['筆數']}筆"); bc[2].metric("多空比", bs["多空比"]); bc[3].metric("風報比", f"{rr}x")
-    if not bdf.empty:
-        st.line_chart(bdf.set_index("出場時間")["總累計損益"], height=160)
-        with st.expander("📋 交易明細", False): st.dataframe(bdf, use_container_width=True, hide_index=True)
+  st.divider()
+  with st.expander("⚙️ 進階技術指標參數"):
+    vm = st.number_input("量能均線週期", 3, 60, 5)
+    rs = st.number_input("RSI 週期", 5, 30, 14)
+    rb = st.number_input("RSI 超買門檻", 60, 90, 70)
+    bbs = st.number_input("布林通道標準差", 1.0, 3.5, 2.0, step=0.1)
+    ml = st.number_input("布林/Z-Score 均線週期", 10, 60, 20)
+    stp = st.number_input("SuperTrend ATR週期", 5, 30, 10)
+    stm = st.number_input("SuperTrend 乘數", 1.0, 5.0, 3.0, step=0.5)
+    pl = st.number_input("Pivot 轉折左右K棒數", 2, 15, 5)
+    mz = st.number_input("Z-Score 警戒值", 1.0, 4.0, 2.0, step=0.2)
+    mo = st.number_input("最大顯示 Order Block 數", 1, 10, 3)
+    ks = st.number_input("Kalman 過程噪聲", 0.001, 0.1, 0.01, format="%.3f")
+    kl = st.number_input("Kalman 測量噪聲", 0.01, 1.0, 0.1, format="%.2f")
 
-elif "策略回測" in mode:
-    bm = st.radio("模型", ["📊 單一深度(1張限損1萬)", "🔄 單一每週模擬", "💰 全市場AI海選"], horizontal=True)
-    td = datetime.now(TW_TZ).date()
-    if "單一深度" in bm:
-        bsym = sel_sym("b1"); c2, c3, c4 = st.columns(3)
-        btf = {"日K":"1d","60分K":"60m","15分K":"15m","5分K":"5m"}[c2.selectbox("週期", ["日K","60分K","15分K","5分K"])]
-        bper = {"近3月":"3mo","近6月":"6mo","近1年":"1y","近5日":"5d"}[c3.selectbox("區間", ["近3月","近6月","近1年","近5日"])]
-        bloss = c4.number_input("單週限損", 2000, 100000, m_loss, 1000)
-        if st.button("🚀 執行深度回測", type="primary", use_container_width=True):
-            raw, mkt, tk = c_hst(bsym, btf, None, None, bper)
-            if len(raw) > 20:
-                df = compute_indicators(raw, mkt, btf, vm, rs, rb, bbs, ml, int(stp), float(stm), pl, mz, ks, kl)
-                tdf, sr = run_single_stock_backtest(df, mkt, 100000, b_sc, "雙向", rr, 0.28, u_be, f_ch, bloss)
-                k = st.columns(4); k[0].metric("總損益", f"{sr['總損益']:+,}"); k[1].metric("勝率", sr["勝率"], f"{sr['筆數']}筆"); k[2].metric("多空比", sr["多空比"]); k[3].metric("標的", format_sym_name(tk))
-                if not tdf.empty: st.line_chart(tdf.set_index("出場時間")["總累計損益"], height=200); st.dataframe(tdf, use_container_width=True, hide_index=True)
-    elif "單一每週" in bm:
-        wsym = sel_sym("b2"); c2, c3, c4, c5 = st.columns(4)
-        wsd, wed = c2.date_input("起", td - timedelta(days=60), max_value=td), c3.date_input("迄", td, max_value=td)
-        wm, wc = c4.selectbox("模式", ["當沖", "隔日沖"]), c5.number_input("隔日沖資金", 50000, 2000000, 100000, 10000)
-        if st.button("🚀 執行回測", type="primary", use_container_width=True):
-            wdf = run_weekly_single_reset_backtest(wsym, wsd.strftime("%Y-%m-%d"), (wed + timedelta(days=1)).strftime("%Y-%m-%d"), wm, wc, 0.28, 20, b_sc, m_loss)
-            if not wdf.empty: st.metric("累計淨損益", f"{int(wdf['淨損益'].sum()):+,}"); st.dataframe(wdf, use_container_width=True, hide_index=True)
+# ==========================================
+# 主畫面分頁設計
+# ==========================================
+tab1, tab2, tab3, tab4 = st.tabs([
+    "📈 主圖分析與策略共識",
+    "🚨 開盤黃金1小時即時提醒",
+    "🔥 昨日當沖排行與主力籌碼",
+    "💰 每週10萬重置回測",
+])
+
+# ------------------------------------------
+# 分頁 1：主圖分析與策略共識
+# ------------------------------------------
+with tab1:
+  raw = fetch_kline_data(symbol, mkt=mkt, tf=tf)
+  if raw is None or raw.empty or len(raw) < 2:
+    st.warning(
+        f"⚠️ 無法取得 {symbol} 的即時報價資料，請確認代號是否正確或稍後再試。"
+    )
+  else:
+    df = compute_indicators(
+        raw,
+        mkt,
+        tf,
+        vm,
+        rs,
+        rb,
+        bbs,
+        ml,
+        int(stp),
+        float(stm),
+        pl,
+        mz,
+        ks,
+        kl,
+    )
+    pdf, obs, msbs = compute_luxalgo_msb_ob(df, pl, mz, mo)
+    pdf, kb = compute_kalman_trend_levels(pdf, ks, kl)
+
+    lat = pdf.iloc[-1]
+    prv = pdf.iloc[-2]
+    chg = float(lat["close"] - prv["close"])
+    pct = (chg / float(prv["close"]) * 100) if float(prv["close"]) > 0 else 0.0
+
+    consensus = analyze_full_strategy_consensus(pdf, obs, msbs)
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric(
+        f"{symbol} {stock_name} 最新價",
+        f"{lat['close']:.2f}",
+        f"{chg:+.2f} ({pct:+.2f}%)",
+    )
+    c2.metric("成交量 (張)", f"{lat['volume']:,.0f}")
+    c3.metric("多空策略共識", f"{consensus['signal']} ({consensus['score']}分)")
+    c4.metric(
+        "Kalman 趨勢線",
+        f"{lat['kalman_trend']:.2f}",
+        "站穩偏多" if lat["close"] >= lat["kalman_trend"] else "跌破偏空",
+    )
+
+    with st.expander("📋 查看多空策略共識判斷明細", expanded=True):
+      for r in consensus["reasons"]:
+        st.write(r)
+
+    fig = plot_pro_kline_chart(
+        pdf, symbol, stock_name, obs=obs, msbs=msbs, kb=kb
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
+# ------------------------------------------
+# 分頁 2：開盤黃金 1 小時即時提醒雷達
+# ------------------------------------------
+with tab2:
+  st.subheader("🚨 開盤半小時 / 1 小時內大量進出點即時偵測")
+  st.caption(
+      "監控條件：09:05~09:30 累積量突破昨量設定比例且突破早盤前5分K高低點 + 站穩/跌破 VWAP；09:05~10:00 單分鐘大單急拉/倒貨。"
+  )
+
+  col_btn1, col_btn2 = st.columns([1, 4])
+  with col_btn1:
+    scan_now = st.button("🔄 立即掃描自選清單", type="primary")
+
+  if enable_realtime or scan_now:
+    watch_codes = [
+        c.strip().upper() for c in watch_list_str.split(",") if c.strip()
+    ]
+    all_alerts = []
+    with st.spinner("正在掃描盤中 1 分鐘 K 線與主力大單動向..."):
+      for code in watch_codes:
+        name = stock_dict.get(code, code)
+        df_1m = fetch_kline_data(code, mkt="TW", tf="1m")
+        prev_vol = get_prev_day_volume(code, mkt="TW")
+        alerts = st.session_state.intraday_monitor.scan_stock(
+            stock_id=code,
+            stock_name=name,
+            df_1m=df_1m,
+            prev_vol=prev_vol,
+            vol_ratio_th=vol_ratio_th,
+            big_order_wan=big_order_wan,
+            test_mode=test_mode,
+        )
+        all_alerts.extend(alerts)
+
+    if all_alerts:
+      st.success(f"🔔 共偵測到 {len(all_alerts)} 筆符合條件的即時進出訊號！")
+      st.dataframe(pd.DataFrame(all_alerts), use_container_width=True)
     else:
-        wc = st.columns(4); wsd, wed = wc[0].date_input("起", td - timedelta(days=30), max_value=td), wc[1].date_input("迄", td, max_value=td)
-        wm, wcap = wc[2].selectbox("模式", ["當沖", "隔日沖"]), wc[3].number_input("隔日沖資金", 50000, 2000000, 100000, 10000)
-        if st.button(f"🚀 啟動全市場AI【{wm}】回測", type="primary", use_container_width=True):
-            with st.spinner("海選中..."): wdf = run_weekly_ai_auto_backtest(wsd.strftime("%Y-%m-%d"), (wed + timedelta(days=1)).strftime("%Y-%m-%d"), wm, wcap, 0.28, 20, b_sc, m_loss)
-            if not wdf.empty: st.metric("累計淨損益", f"{int(wdf['淨損益'].sum()):+,}"); st.dataframe(wdf, use_container_width=True, hide_index=True)
+      st.info(
+          "目前監控清單尚未觸發新的爆量進出點（若非台股 09:05~10:00 盤中時段，請確認左側已勾選「模擬盤中觸發測試」）。"
+      )
 
-elif "主力雷達" in mode:
-    td = datetime.now(TW_TZ).date(); fc1, fc2 = st.columns([1.4, 1.0])
-    plbl = fc1.radio("統計週期", ["📅 單日最新", "📆 近一週(5日)", "🗓️ 近一個月(20日)"], horizontal=True)
-    edp = fc2.date_input("截止基準日", td, max_value=td)
-    dcnt = 1 if "單日" in plbl else (5 if "一週" in plbl else 20)
-    with st.spinner("統計法人籌碼..."): bc, sc, cstat = c_chp(dcnt, edp.strftime("%Y%m%d"))
-    st.caption(f"📊 `{cstat}`")
-    if not bc.empty or not sc.empty:
-        rc = st.columns([1.0, 1.0, 1.5]); rtf, rlv = rc[0].selectbox("週期", ["15m", "60m", "5m"]), rc[1].slider("最低級數", 1, 5, 3)
-        if rc[2].button("📡 掃描區間主力股訊號", type="primary", use_container_width=True):
-            syms = list(dict.fromkeys((bc["代號"].tolist() if not bc.empty else []) + (sc["代號"].tolist() if not sc.empty else [])))
-            with st.spinner("掃描中..."): rdf = scan_realtime_swing_signals(syms[:25], rtf, rlv)
-            st.dataframe(rdf, use_container_width=True, hide_index=True) if not rdf.empty else st.info("無達標標的")
-        cl, cr = st.columns(2)
-        cl.markdown("#### 🟡 買超前25強"); cl.dataframe(bc.drop(columns=["代號"], errors="ignore"), use_container_width=True, hide_index=True)
-        cr.markdown("#### ⚪ 賣超前25強"); cr.dataframe(sc.drop(columns=["代號"], errors="ignore"), use_container_width=True, hide_index=True)
-    else: st.warning("查無此區間法人資料，請往前調整截止日。")
+# ------------------------------------------
+# 分頁 3：前一日當沖排行與主力籌碼
+# ------------------------------------------
+with tab3:
+  st.subheader("🔥 前一交易日台股當沖熱門排行與損益追蹤")
+  df_dt = get_top_day_trade_stocks(top_n=15)
+  st.dataframe(df_dt, use_container_width=True)
 
-else:
-    st_t = st.radio("排行", ["⚡ 昨日當沖(含法人)", "🔥 成交量前25強", "🚀 漲幅前25強"], horizontal=True)
-    if "昨日當沖" in st_t:
-        ddf, dst = c_dt(); st.caption(f"📊 `{dst}`")
-        if not ddf.empty:
-            st.dataframe(ddf.drop(columns=["代號"]), use_container_width=True, hide_index=True)
-            pk = st.selectbox("帶入看盤", ddf["標的名稱"].tolist())
-            if st.button("📈 帶入K線", use_container_width=True): st.session_state["csym"] = pk.split()[0]; st.success(f"已設定 {pk}，請切換至「📈 TradingView K線看盤」")
+# ------------------------------------------
+# 分頁 4：每週 10 萬資金重置回測
+# ------------------------------------------
+with tab4:
+  st.subheader("💰 每週 10 萬元資金重置回測模擬器")
+  bt_col1, bt_col2 = st.columns(2)
+  with bt_col1:
+    bt_mode = st.radio("交易模式", ["當沖", "隔日沖"], horizontal=True)
+  with bt_col2:
+    bt_symbols_str = st.text_input(
+        "回測標的池", value="2330,2317,2382,3231,2603,0050"
+    )
+
+  if st.button("▶️ 執行每週 10 萬重置回測"):
+    bt_codes = [
+        c.strip().upper() for c in bt_symbols_str.split(",") if c.strip()
+    ]
+    res_df, summary = run_weekly_reset_backtest(
+        bt_codes, initial_capital=100000.0, mode=bt_mode
+    )
+    m1, m2, m3 = st.columns(3)
+    m1.metric("總交易次數", f"{summary['total_trades']} 筆")
+    m2.metric("累計淨損益 (已扣稅費)", f"{summary['total_pnl']:+,.0f} 元")
+    m3.metric("策略勝率", f"{summary['win_rate']:.1f} %")
+    if not res_df.empty:
+      st.dataframe(res_df, use_container_width=True)
     else:
-        t25, ft = c_top("volume" if "成交量" in st_t else "gainer"); st.caption(f"🕒 `{ft}`")
-        if not t25.empty:
-            st.dataframe(t25.drop(columns=["代號"]), use_container_width=True, hide_index=True)
-            pk2 = st.selectbox("帶入分析", t25["標的名稱"].tolist())
-            if st.button("📈 帶入K線", use_container_width=True): st.session_state["csym"] = pk2.split()[0]; st.success(f"已設定 {pk2}，請切換至「📈 TradingView K線看盤」")
+      st.warning("區間內無符合進場條件之交易紀錄。")
