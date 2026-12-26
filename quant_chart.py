@@ -63,7 +63,7 @@ def build_tv_chart(pdf, obs, k_boxes, lv, cstyle, cfg):
     fig.add_hline(y=25, line_dash="dot", line_color="#089981", row=4, col=1)
 
     fig.update_yaxes(range=[0, 100], title_text="情緒", row=4, col=1)
-    fig.update_yaxes(side="right")
-    fig.update_layout(height=640, template="plotly_white", xaxis_rangeslider_visible=False, dragmode="pan", hovermode="x unified", legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0, font=dict(size=10)), margin=dict(l=5, r=45, t=25, b=5))
-    fig.update_xaxes(type="category", nticks=6, showgrid=True, gridcolor="#f0f3fa")
+    fig.update_yaxes(side="right", fixedrange=False)
+    fig.update_layout(height=620, template="plotly_white", xaxis_rangeslider_visible=False, dragmode="zoom", hovermode="x unified", legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0, font=dict(size=10)), margin=dict(l=5, r=45, t=35, b=5))
+    fig.update_xaxes(type="category", nticks=6, showgrid=True, gridcolor="#f0f3fa", fixedrange=False)
     return fig
