@@ -2,7 +2,7 @@ import pandas as pd, numpy as np, math
 from quant_data import fetch_history_raw, fetch_twse_all_liquid, format_sym_name
 from quant_engine import compute_indicators
 
-def run_single_stock_backtest(df, market="TW", init_cap=100000, min_sc=58, side_mode="雙向", rr=1.25, disc=0.28, use_be=True, filter_chop=True, max_wk_loss=10000):
+def run_single_stock_backtest(df, market="TW", init_cap=100000, min_sc=58, side_mode="雙向", rr=1.25, disc=0.28, use_be=True, filter_chop=True, max_wk_loss=10000, news_bias=0):
     trades, cum_pnl, pos = [], 0.0, None
     fee_r = 0.001425 * disc if market == "TW" else 0.0005; tax_r = 0.0015 if market == "TW" else 0.0
     is_intra = len(df) > 0 and (":" in str(df["date"].iloc[0]))
@@ -14,6 +14,10 @@ def run_single_stock_backtest(df, market="TW", init_cap=100000, min_sc=58, side_
         wk = f"{r['dt'].isocalendar()[0]}-W{r['dt'].isocalendar()[1]:02d}"
         if wk != cur_wk: cur_wk, wk_pnl = wk, 0.0
 
+        # 盤前新聞情緒加權（僅影響開盤後前段或整體多空偏重）
+        l_sc = int(r["LONG_SCORE"]) + (news_bias if news_bias > 0 else 0)
+        s_sc = int(r["SHORT_SCORE"]) + (abs(news_bias) if news_bias < 0 else 0)
+
         if pos is not None:
             exit_p, reason = None, ""
             if pos["side"] == "做多":
@@ -21,13 +25,13 @@ def run_single_stock_backtest(df, market="TW", init_cap=100000, min_sc=58, side_
                     pos["stop"], pos["be"] = round(pos["entry"] * (1 + fee_r * 2 + tax_r), 2), True
                 if l <= pos["stop"]: exit_p, reason = pos["stop"], ("保本出場" if pos["be"] else "觸及停損")
                 elif h >= pos["target"]: exit_p, reason = pos["target"], "達標停利"
-                elif not r["K_TREND_UP"] and r["SHORT_SCORE"] >= 62: exit_p, reason = c, "趨勢轉空"
+                elif not r["K_TREND_UP"] and s_sc >= 62: exit_p, reason = c, "趨勢轉空"
             else:
                 if use_be and not pos["be"] and l <= pos["entry"] - pos["atr"] * 0.8:
                     pos["stop"], pos["be"] = round(pos["entry"] * (1 - fee_r * 2 - tax_r), 2), True
                 if h >= pos["stop"]: exit_p, reason = pos["stop"], ("保本出場" if pos["be"] else "觸及停損")
                 elif l <= pos["target"]: exit_p, reason = pos["target"], "達標停利"
-                elif r["K_TREND_UP"] and r["LONG_SCORE"] >= 62: exit_p, reason = c, "趨勢轉多"
+                elif r["K_TREND_UP"] and l_sc >= 62: exit_p, reason = c, "趨勢轉多"
 
             if exit_p is not None or i == len(df) - 1:
                 if exit_p is None: exit_p, reason = c, "期末平倉"
@@ -42,9 +46,9 @@ def run_single_stock_backtest(df, market="TW", init_cap=100000, min_sc=58, side_
                 if hm < "09:15" or hm > "12:30": continue
             if filter_chop and abs(float(r["K_SHORT"]) - float(r["K_LONG"])) < atr * 0.2: continue
 
-            can_l = ("賣空" not in side_mode) and r["LONG_SCORE"] >= min_sc and (r["K_TREND_UP"] or r["ST_DIR"] == 1) and c >= r["VWAP"] and c > r["EMA20"]
-            can_s = ("做多" not in side_mode) and r["SHORT_SCORE"] >= min_sc and ((not r["K_TREND_UP"]) or r["ST_DIR"] == -1) and c <= r["VWAP"] and c < r["EMA20"]
-            if can_l and can_s: can_l = r["LONG_SCORE"] >= r["SHORT_SCORE"]; can_s = not can_l
+            can_l = ("賣空" not in side_mode) and l_sc >= min_sc and (r["K_TREND_UP"] or r["ST_DIR"] == 1) and c >= r["VWAP"] and c > r["EMA20"]
+            can_s = ("做多" not in side_mode) and s_sc >= min_sc and ((not r["K_TREND_UP"]) or r["ST_DIR"] == -1) and c <= r["VWAP"] and c < r["EMA20"]
+            if can_l and can_s: can_l = l_sc >= s_sc; can_s = not can_l
             if can_l or can_s:
                 sh = 1000 if market == "TW" else max(1, int((init_cap * 0.95) // c))
                 sd = "做多" if can_l else "賣空"; sld = atr * 1.6
@@ -57,7 +61,7 @@ def run_single_stock_backtest(df, market="TW", init_cap=100000, min_sc=58, side_
     wins = tdf[tdf["淨損益"] >= 0]["淨損益"]; tot = int(tdf["淨損益"].sum())
     return tdf, {"總損益": tot, "週風控": f"單週限損 {max_wk_loss:,}", "勝率": f"{(len(wins)/len(tdf)*100):.1f}%", "筆數": len(tdf), "多空比": f"{len(tdf[tdf['方向']=='做多'])}多/{len(tdf[tdf['方向']=='賣空'])}空"}
 
-def run_weekly_single_reset_backtest(symbol, start_d, end_d, mode="當沖", wk_cap=100000, disc=0.28, m_fee=20, min_sc=58, max_wk_loss=10000):
+def run_weekly_single_reset_backtest(symbol, start_d, end_d, mode="當沖", wk_cap=100000, disc=0.28, m_fee=20, min_sc=58, max_wk_loss=10000, news_bias=0):
     raw, mkt, tk = fetch_history_raw(symbol, "1d", start_d, end_d)
     if len(raw) < 15 or mkt != "TW": return pd.DataFrame()
     df = compute_indicators(raw, "TW", "1d"); df["d_str"] = df["dt"].dt.strftime("%Y-%m-%d"); df["wk"] = df["dt"].apply(lambda x: f"{x.isocalendar()[0]}-W{x.isocalendar()[1]:02d}")
@@ -67,9 +71,11 @@ def run_weekly_single_reset_backtest(symbol, start_d, end_d, mode="當沖", wk_c
         r, pr, nr = df.iloc[i], df.iloc[i - 1], df.iloc[i + 1]
         if r["wk"] != cur_wk: cur_wk, cap, wk_pnl = r["wk"], float(wk_cap), 0.0
         if is_dt and wk_pnl <= -abs(max_wk_loss): continue
-        lok = int(pr["LONG_SCORE"]) >= min_sc and (pr["K_TREND_UP"] or pr["ST_DIR"] == 1) and pr["close"] > pr["EMA20"]
-        sok = int(pr["SHORT_SCORE"]) >= min_sc and ((not pr["K_TREND_UP"]) or pr["ST_DIR"] == -1) and pr["close"] < pr["EMA20"]
-        side = "做多" if (lok and int(pr["LONG_SCORE"]) >= int(pr["SHORT_SCORE"])) else ("賣空" if sok else None)
+        l_sc = int(pr["LONG_SCORE"]) + (news_bias if news_bias > 0 else 0)
+        s_sc = int(pr["SHORT_SCORE"]) + (abs(news_bias) if news_bias < 0 else 0)
+        lok = l_sc >= min_sc and (pr["K_TREND_UP"] or pr["ST_DIR"] == 1) and pr["close"] > pr["EMA20"]
+        sok = s_sc >= min_sc and ((not pr["K_TREND_UP"]) or pr["ST_DIR"] == -1) and pr["close"] < pr["EMA20"]
+        side = "做多" if (lok and l_sc >= s_sc) else ("賣空" if sok else None)
         if not side: continue
         p1, p2, sd = float(r["open"] if is_dt else r["close"]), float(r["close"] if is_dt else nr["open"]), (r["d_str"] if is_dt else nr["d_str"])
         if is_dt: sh, unit_lbl = 1000, "1張"
@@ -83,7 +89,7 @@ def run_weekly_single_reset_backtest(symbol, start_d, end_d, mode="當沖", wk_c
         logs.append({"週次": r["wk"], "進場日": r["d_str"], "出場日": sd, "模式": f"{mode}({side})", "標的": format_sym_name(tk), "數量": unit_lbl, "進價": round(p1, 2), "出價": round(p2, 2), "淨損益": int(round(pnl)), "當週損益": int(round(wk_pnl))})
     return pd.DataFrame(logs)
 
-def run_weekly_ai_auto_backtest(start_d, end_d, mode="當沖", wk_cap=100000, disc=0.28, m_fee=20, min_sc=58, max_wk_loss=10000):
+def run_weekly_ai_auto_backtest(start_d, end_d, mode="當沖", wk_cap=100000, disc=0.28, m_fee=20, min_sc=58, max_wk_loss=10000, news_bias=0):
     is_dt = ("當沖" in mode); syms = fetch_twse_all_liquid(max_price=(9999.0 if is_dt else (wk_cap / 1000.0) * 0.98), top_n=35); data_map = {}
     for s in syms:
         raw, mkt, tk = fetch_history_raw(s, "1d", start_d, end_d)
@@ -101,8 +107,10 @@ def run_weekly_ai_auto_backtest(start_d, end_d, mode="當沖", wk_cap=100000, di
                 if pos_idx < 1: continue
                 r, pr = df.loc[today], df.iloc[pos_idx - 1]
                 if not is_dt and pr["close"] * 1000 > cap: continue
-                if int(pr["LONG_SCORE"]) >= min_sc and (pr["K_TREND_UP"] or pr["ST_DIR"] == 1) and pr["close"] > pr["EMA20"]: cands.append((tk, "做多", int(pr["LONG_SCORE"]), r, df.loc[tmr] if tmr in df.index else r))
-                elif int(pr["SHORT_SCORE"]) >= min_sc and ((not pr["K_TREND_UP"]) or pr["ST_DIR"] == -1) and pr["close"] < pr["EMA20"]: cands.append((tk, "賣空", int(pr["SHORT_SCORE"]), r, df.loc[tmr] if tmr in df.index else r))
+                l_sc = int(pr["LONG_SCORE"]) + (news_bias if news_bias > 0 else 0)
+                s_sc = int(pr["SHORT_SCORE"]) + (abs(news_bias) if news_bias < 0 else 0)
+                if l_sc >= min_sc and (pr["K_TREND_UP"] or pr["ST_DIR"] == 1) and pr["close"] > pr["EMA20"]: cands.append((tk, "做多", l_sc, r, df.loc[tmr] if tmr in df.index else r))
+                elif s_sc >= min_sc and ((not pr["K_TREND_UP"]) or pr["ST_DIR"] == -1) and pr["close"] < pr["EMA20"]: cands.append((tk, "賣空", s_sc, r, df.loc[tmr] if tmr in df.index else r))
         cands.sort(key=lambda x: x[2], reverse=True); picks = cands[:2]
         if not picks or (not is_dt and cap < 10000): continue
         alloc = cap / len(picks)
