@@ -12,7 +12,8 @@ def build_tv_chart(pdf, obs, k_boxes, lv, cstyle, cfg):
     if cfg["kalman"]:
         fig.add_trace(go.Scatter(x=x_idx, y=pdf["K_SHORT"], line=dict(color="#13bd6e", width=1.6), name="Kalman短"), row=1, col=1)
         fig.add_trace(go.Scatter(x=x_idx, y=pdf["K_LONG"], line=dict(color="#af0d4b", width=2.2), fill="tonexty", fillcolor="rgba(19,189,110,0.10)", name="Kalman長"), row=1, col=1)
-        for kb in k_boxes: fig.add_shape(type="rect", x0=kb["x0"], x1=kb["x1"], y0=kb["bot"], y1=kb["top"], fillcolor="rgba(19,189,110,0.22)" if kb["bull"] else "rgba(175,13,75,0.22)", line_width=0, row=1, col=1)
+        for kb in k_boxes:
+            fig.add_shape(type="rect", x0=kb["x0"], x1=kb["x1"], y0=kb["bot"], y1=kb["top"], fillcolor="rgba(19,189,110,0.22)" if kb["bull"] else "rgba(175,13,75,0.22)", line_width=0, row=1, col=1)
         ku, kd = pdf[pdf["K_SIG_UP"]], pdf[pdf["K_SIG_DN"]]
         fig.add_trace(go.Scatter(x=ku.index, y=ku["K_SHORT"], mode="text", text=[f"▲{round(v,1)}" for v in ku["close"]], textposition="bottom center", textfont=dict(color="#13bd6e", size=10), name="轉多"), row=1, col=1)
         fig.add_trace(go.Scatter(x=kd.index, y=kd["K_SHORT"], mode="text", text=[f"{round(v,1)}▼" for v in kd["close"]], textposition="top center", textfont=dict(color="#af0d4b", size=10), name="轉空"), row=1, col=1)
@@ -37,9 +38,12 @@ def build_tv_chart(pdf, obs, k_boxes, lv, cstyle, cfg):
         fig.add_hline(y=lv["pred_stop"], line_dash="dot", line_color="#f23645", annotation_text=f"損 {lv['pred_stop']}", annotation_position="bottom right", row=1, col=1)
 
     if cfg["ema"]:
-        for e, cc in [("EMA20", "#ff9800"), ("EMA50", "#2962ff"), ("EMA200", "#9c27b0")]: fig.add_trace(go.Scatter(x=x_idx, y=pdf[e], line=dict(color=cc, width=1.1), name=e), row=1, col=1)
-    if cfg["vwap"]: fig.add_trace(go.Scatter(x=x_idx, y=pdf["VWAP"], line=dict(color="#e65100", width=1.5), name="VWAP"), row=1, col=1)
-    if cfg["poc"]: fig.add_hline(y=lv["poc"], line_dash="dashdot", line_color="#00acc1", annotation_text=f"POC {lv['poc']}", annotation_position="bottom left", row=1, col=1)
+        for e, cc in [("EMA20", "#ff9800"), ("EMA50", "#2962ff"), ("EMA200", "#9c27b0")]:
+            fig.add_trace(go.Scatter(x=x_idx, y=pdf[e], line=dict(color=cc, width=1.1), name=e), row=1, col=1)
+    if cfg["vwap"]:
+        fig.add_trace(go.Scatter(x=x_idx, y=pdf["VWAP"], line=dict(color="#e65100", width=1.5), name="VWAP"), row=1, col=1)
+    if cfg["poc"]:
+        fig.add_hline(y=lv["poc"], line_dash="dashdot", line_color="#00acc1", annotation_text=f"POC {lv['poc']}", annotation_position="bottom left", row=1, col=1)
     if cfg["st"]:
         fig.add_trace(go.Scatter(x=x_idx, y=pdf["ST_UP"], line=dict(color="#089981", width=1.4), name="ST多"), row=1, col=1)
         fig.add_trace(go.Scatter(x=x_idx, y=pdf["ST_DN"], line=dict(color="#f23645", width=1.4), name="ST空"), row=1, col=1)
@@ -58,13 +62,14 @@ def build_tv_chart(pdf, obs, k_boxes, lv, cstyle, cfg):
     fig.add_trace(go.Bar(x=x_idx, y=pdf["vol_display"], marker_color=[uc if c >= o else dc for c, o in zip(pdf["close"], pdf["open"])], name="量"), row=2, col=1)
     fig.add_trace(go.Bar(x=x_idx, y=pdf["MACD_HIST"], marker_color=[uc if h >= 0 else dc for h in pdf["MACD_HIST"]], name="MACD"), row=3, col=1)
     fig.add_trace(go.Scatter(x=x_idx, y=pdf["FEAR_GREED"], line=dict(color="#7c3aed", width=1.6), fill="tozeroy", fillcolor="rgba(124,58,237,0.08)", name="恐懼貪婪"), row=4, col=1)
-    fig.add_hline(y=75, line_dash="dot", line_color="#f23645", row=4, col=1); fig.add_hline(y=25, line_dash="dot", line_color="#089981", row=4, col=1)
+    fig.add_hline(y=75, line_dash="dot", line_color="#f23645", row=4, col=1)
+    fig.add_hline(y=25, line_dash="dot", line_color="#089981", row=4, col=1)
 
     step = max(1, len(pdf) // 6)
     tick_vals = list(range(0, len(pdf), step))
     tick_text = [str(pdf["date"].iloc[i]).split(" ")[-1] if ":" in str(pdf["date"].iloc[i]) else str(pdf["date"].iloc[i])[5:] for i in tick_vals]
     fig.update_xaxes(type="linear", tickvals=tick_vals, ticktext=tick_text, showgrid=True, gridcolor="#f0f3fa", fixedrange=False)
-    fig.update_yaxes(range=[0, 100], title_text="情緒", row=4
-, col=1); fig.update_yaxes(side="right", fixedrange=False)
-fig.update_layout(height=630, template="plotly_white", xaxis_rangeslider_visible=False, dragmode="pan", hovermode="x", legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0, font=dict(size=10)), margin=dict(l=4, r=46, t=28, b=6))
-return fig
+    fig.update_yaxes(range=[0, 100], title_text="情緒", row=4, col=1)
+    fig.update_yaxes(side="right", fixedrange=False)
+    fig.update_layout(height=630, template="plotly_white", xaxis_rangeslider_visible=False, dragmode="pan", hovermode="x", legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0, font=dict(size=10)), margin=dict(l=4, r=46, t=28, b=6))
+    return fig
