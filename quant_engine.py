@@ -13,11 +13,9 @@ def _normalize_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
 
   df = df.copy()
 
-  # 若為 yfinance 常見的 MultiIndex (雙層表頭)，取第一層欄位名稱
   if isinstance(df.columns, pd.MultiIndex):
     df.columns = df.columns.get_level_values(0)
 
-  # 統一將常見大小寫或別名對應至標準欄位
   col_map = {}
   for c in df.columns:
     c_str = str(c).strip().lower()
@@ -34,11 +32,8 @@ def _normalize_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
       col_map[c] = "Volume"
 
   df = df.rename(columns=col_map)
-
-  # 移除重複欄位（保留第一個）
   df = df.loc[:, ~df.columns.duplicated()]
 
-  # 確保基礎數值欄位存在且為 float
   for req in ["Open", "High", "Low", "Close"]:
     if req in df.columns:
       df[req] = pd.to_numeric(df[req], errors="coerce")
@@ -50,7 +45,7 @@ def _normalize_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
 
 
 # ==========================================
-# 1. 核心技術指標與策略計算 (完整支援 14 個動態參數)
+# 1. 核心技術指標與策略計算 (完整對齊 app.py 解包格式)
 # ==========================================
 def compute_indicators(
     df: pd.DataFrame,
@@ -151,16 +146,36 @@ def compute_indicators(
 
 
 def compute_luxalgo_msb_ob(
-    df: pd.DataFrame, swing_len: int = 5, *args, **kwargs
-) -> dict:
-  """計算結構突破 (MSB)、訂單塊 (Order Block) 與 Pivot 轉折高低點"""
+    df: pd.DataFrame,
+    pl: int = 5,
+    mz: float = 2.0,
+    mo: int = 3,
+    *args,
+    **kwargs,
+):
+  """計算結構突破 (MSB)、訂單塊 (Order Block) 與 Pivot 轉折高低點
+
+  回傳格式對齊: pdf, obs, msbs
+  """
   df = _normalize_ohlcv(df)
   if (
       df is None
-      or len(df) < swing_len * 2 + 1
+      or df.empty
       or not all(k in df.columns for k in ["Open", "High", "Low", "Close"])
   ):
-    return {"pivots_high": [], "pivots_low": [], "obs": [], "msbs": []}
+    return df, [], []
+
+  df = df.copy()
+  swing_len = max(1, int(pl))
+  max_obs = max(1, int(mo))
+
+  df["Pivot_High"] = np.nan
+  df["Pivot_Low"] = np.nan
+  df["MSB_Bull"] = np.nan
+  df["MSB_Bear"] = np.nan
+
+  if len(df) < swing_len * 2 + 1:
+    return df, [], []
 
   highs = df["High"].values
   lows = df["Low"].values
@@ -176,8 +191,10 @@ def compute_luxalgo_msb_ob(
   for i in range(swing_len, len(df) - swing_len):
     if highs[i] == max(highs[i - swing_len : i + swing_len + 1]):
       pivots_high.append({"idx": i, "date": dates[i], "price": float(highs[i])})
+      df.iloc[i, df.columns.get_loc("Pivot_High")] = float(highs[i])
     if lows[i] == min(lows[i - swing_len : i + swing_len + 1]):
       pivots_low.append({"idx": i, "date": dates[i], "price": float(lows[i])})
+      df.iloc[i, df.columns.get_loc("Pivot_Low")] = float(lows[i])
 
   for ph in pivots_high:
     p_idx = ph["idx"]
@@ -185,75 +202,87 @@ def compute_luxalgo_msb_ob(
     for j in range(p_idx + 1, len(df)):
       if closes[j] > p_price:
         msbs.append({
+            "idx": j,
             "date": dates[j],
             "price": p_price,
             "type": "Bullish MSB",
         })
+        df.iloc[j, df.columns.get_loc("MSB_Bull")] = p_price
         for k in range(j - 1, max(p_idx - 5, 0), -1):
           if closes[k] < opens[k]:
             obs.append({
+                "start_idx": k,
+                "end_idx": len(df) - 1,
                 "start_date": dates[k],
                 "end_date": dates[-1],
                 "top": float(highs[k]),
                 "bottom": float(lows[k]),
                 "type": "Bullish OB",
+                "bullish": True,
             })
             break
         break
 
-  for pl in pivots_low:
-    p_idx = pl["idx"]
-    p_price = pl["price"]
+  for pl_item in pivots_low:
+    p_idx = pl_item["idx"]
+    p_price = pl_item["price"]
     for j in range(p_idx + 1, len(df)):
       if closes[j] < p_price:
         msbs.append({
+            "idx": j,
             "date": dates[j],
             "price": p_price,
             "type": "Bearish MSB",
         })
+        df.iloc[j, df.columns.get_loc("MSB_Bear")] = p_price
         for k in range(j - 1, max(p_idx - 5, 0), -1):
           if closes[k] > opens[k]:
             obs.append({
+                "start_idx": k,
+                "end_idx": len(df) - 1,
                 "start_date": dates[k],
                 "end_date": dates[-1],
                 "top": float(highs[k]),
                 "bottom": float(lows[k]),
                 "type": "Bearish OB",
+                "bullish": False,
             })
             break
         break
 
-  return {
-      "pivots_high": pivots_high[-5:],
-      "pivots_low": pivots_low[-5:],
-      "obs": obs[-4:],
-      "msbs": msbs[-4:],
-  }
+  return df, obs[-max_obs:], msbs[-max_obs:]
 
 
 def compute_kalman_trend_levels(
     df: pd.DataFrame,
-    process_noise: float = 0.01,
-    measurement_noise: float = 0.1,
+    ks: float = 0.01,
+    kl: float = 0.1,
     *args,
     **kwargs,
-) -> pd.DataFrame:
-  """計算 BigBeluga 風格 Kalman Trend Levels 趨勢線與動態支撐壓力"""
+):
+  """計算 BigBeluga 風格 Kalman Trend Levels 趨勢線與動態支撐壓力
+
+  回傳格式對齊: pdf, kb
+  """
   df = _normalize_ohlcv(df)
   if df is None or df.empty or "Close" not in df.columns:
-    return df
+    return df, []
 
+  df = df.copy()
   prices = df["Close"].values
   n = len(prices)
   kalman = np.zeros(n)
+
+  process_noise = max(1e-5, float(ks))
+  measurement_noise = max(1e-4, float(kl))
 
   if n > 0:
     est = prices[0]
     err_est = 1.0
     for i in range(n):
       pred = est
-      err_pred = err_est + float(process_noise)
-      gain = err_pred / (err_pred + float(measurement_noise))
+      err_pred = err_est + process_noise
+      gain = err_pred / (err_pred + measurement_noise)
       est = pred + gain * (prices[i] - pred)
       err_est = (1 - gain) * err_pred
       kalman[i] = est
@@ -262,7 +291,20 @@ def compute_kalman_trend_levels(
   atr = (df["High"] - df["Low"]).rolling(14).mean().bfill()
   df["Kalman_Upper"] = df["Kalman_Trend"] + 1.5 * atr
   df["Kalman_Lower"] = df["Kalman_Trend"] - 1.5 * atr
-  return df
+
+  # 建立 Kalman 關鍵支撐壓力水平線 (供圖表繪製水平箱體或線段)
+  kb = []
+  if n >= 5:
+    latest_k = float(df["Kalman_Trend"].iloc[-1])
+    latest_u = float(df["Kalman_Upper"].iloc[-1])
+    latest_l = float(df["Kalman_Lower"].iloc[-1])
+    kb = [
+        {"level": latest_u, "type": "Resistance", "label": "Kalman Upper"},
+        {"level": latest_k, "type": "Trend", "label": "Kalman Trend"},
+        {"level": latest_l, "type": "Support", "label": "Kalman Lower"},
+    ]
+
+  return df, kb
 
 
 def analyze_full_strategy_consensus(
