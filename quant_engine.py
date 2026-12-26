@@ -1,78 +1,6 @@
-import pandas as pd, numpy as np, yfinance as yf, requests, urllib3, math
-from datetime import datetime, timedelta, timezone
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-TW_TZ = timezone(timedelta(hours=8))
-
-def get_now_tw_str(): return datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
-
-def _get_json(url):
-    r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8, verify=False)
-    r.encoding = "utf-8"
-    return r.json()
-
-def fetch_twse_top25_raw(mode="volume"):
-    now = get_now_tw_str()
-    try:
-        df = pd.DataFrame(_get_json("https://twse.com.tw"))
-        df = df[df["Code"].str.strip().str.len() == 4].copy()
-        for c in ["TradeVolume", "ClosingPrice", "Change"]: df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
-        df = df[(df["ClosingPrice"] > 10) & (df["TradeVolume"] > 500000)].copy()
-        pc = df["ClosingPrice"] - df["Change"]
-        df["漲跌幅(%)"] = np.where(pc > 0, (df["Change"] / pc) * 100, 0.0).round(2)
-        df["成交張數"] = (df["TradeVolume"] / 1000.0).round(0).astype(int)
-        df["成交金額(億)"] = ((df["ClosingPrice"] * df["TradeVolume"]) / 1e8).round(2)
-        top = df.sort_values("TradeVolume" if mode == "volume" else "漲跌幅(%)", ascending=False).head(25)
-        out = top[["Code", "Name", "ClosingPrice", "漲跌幅(%)", "成交張數", "成交金額(億)"]].copy()
-        out.columns = ["代號", "名稱", "現價", "漲跌幅(%)", "成交張數", "成交金額(億)"]
-        return out.reset_index(drop=True), True, now
-    except Exception:
-        fb = [{"代號": "2330", "名稱": "台積電", "現價": 1480.0, "漲跌幅(%)": 1.72, "成交張數": 34200, "成交金額(億)": 506.16},
-              {"代號": "2317", "名稱": "鴻海", "現價": 215.0, "漲跌幅(%)": 2.38, "成交張數": 58900, "成交金額(億)": 126.64},
-              {"代號": "2454", "名稱": "聯發科", "現價": 1420.0, "漲跌幅(%)": 1.43, "成交張數": 9800, "成交金額(億)": 139.16},
-              {"代號": "2382", "名稱": "廣達", "現價": 318.0, "漲跌幅(%)": 2.91, "成交張數": 41200, "成交金額(億)": 131.02}]
-        return pd.DataFrame(fb), False, now
-
-def fetch_swing_institutional_chips():
-    try:
-        for i in range(6):
-            d_str = (datetime.now(TW_TZ) - timedelta(days=i)).strftime("%Y%m%d")
-            j = _get_json(f"https://twse.com.tw{d_str}&selectType=ALLBUT0999&response=json")
-            if j.get("stat") == "OK" and "data" in j:
-                df = pd.DataFrame(j["data"], columns=j["fields"])
-                df = df[df["證券代號"].str.strip().str.len() == 4].copy()
-                to_l = lambda s: (pd.to_numeric(s.astype(str).str.replace(",", ""), errors="coerce").fillna(0) / 1000.0).round(0).astype(int)
-                df["外資(張)"], df["投信(張)"] = to_l(df.iloc[:, 4]), to_l(df.iloc[:, 10])
-                df["主力合計(張)"] = df["外資(張)"] + df["投信(張)"]
-                df["代號"], df["名稱"] = df["證券代號"].str.strip(), df["證券名稱"].str.strip()
-                cols = ["代號", "名稱", "投信(張)", "外資(張)", "主力合計(張)"]
-                buy = df[(df["投信(張)"] > 100) | (df["主力合計(張)"] > 1500)].sort_values(["投信(張)", "主力合計(張)"], ascending=False).head(15)[cols].reset_index(drop=True)
-                sell = df[(df["投信(張)"] < -100) | (df["主力合計(張)"] < -1500)].sort_values(["投信(張)", "主力合計(張)"], ascending=True).head(15)[cols].reset_index(drop=True)
-                return buy, sell, f"證交所籌碼基準日：{j.get('date', d_str)}"
-        return pd.DataFrame(), pd.DataFrame(), "近期無法人統計資料"
-    except Exception: return pd.DataFrame(), pd.DataFrame(), "證交所資料庫連線逾時"
-
-def fetch_history_raw(symbol, tf_code="5m", start_dt=None, end_dt=None, period="5d"):
-    sym = symbol.strip().upper()
-    is_tw = sym.isdigit() or sym.endswith((".TW", ".TWO")) or (len(sym) >= 5 and sym[:4].isdigit())
-    iv = "1m" if tf_code == "3m" else tf_code
-    dl = lambda tk: yf.download(tk, start=start_dt, end=end_dt, interval=iv, progress=False, auto_adjust=False) if (start_dt and end_dt) else yf.download(tk, period=period, interval=iv, progress=False, auto_adjust=False)
-    for tk in ([f"{sym.replace('.TW','').replace('.TWO','')}{s}" for s in [".TW", ".TWO"]] if is_tw else [sym]):
-        try:
-            df = dl(tk)
-            if not df.empty and len(df) > 2:
-                if isinstance(df.columns, pd.MultiIndex): df.columns = df.columns.get_level_values(0)
-                df = df.reset_index()
-                df["dt"] = pd.to_datetime(df["Datetime" if "Datetime" in df.columns else "Date"])
-                if df["dt"].dt.tz is not None: df["dt"] = df["dt"].dt.tz_convert(TW_TZ).dt.tz_localize(None)
-                df = df.sort_values("dt").drop_duplicates("dt").set_index("dt")
-                if tf_code == "3m": df = df.resample("3min").agg({"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna()
-                df = df.reset_index()
-                df["date"] = df["dt"].dt.strftime("%Y-%m-%d %H:%M" if tf_code != "1d" else "%Y-%m-%d")
-                for c in ["Open", "High", "Low", "Close", "Volume"]: df[c.lower()] = pd.to_numeric(df[c], errors="coerce").fillna(0.0)
-                return df[df["close"] > 0][["dt", "date", "open", "high", "low", "close", "volume"]].reset_index(drop=True), ("TW" if is_tw else "US"), tk
-        except Exception: continue
-    return pd.DataFrame(), ("TW" if is_tw else "US"), sym
+import pandas as pd, numpy as np, math
+from datetime import datetime, timedelta
+from quant_data import fetch_history_raw
 
 def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_buy=25, bb_std=2.0, min_lvl=1, st_p=10, st_m=3.0, k_type="Laplace", k_bw=14, k_dev=2.0):
     df = df.copy()
@@ -124,8 +52,8 @@ def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_
     sub = df.tail(120); lo, hi = float(sub["low"].min()), float(sub["high"].max())
     edges = np.linspace(lo, hi, 25) if hi > lo else np.linspace(lo - 1, hi + 1, 25)
     idx = np.clip(np.digitize(((sub["high"] + sub["low"] + sub["close"]) / 3.0).to_numpy(), edges) - 1, 0, 23)
-    best = int(np.argmax(np.bincount(idx, weights=sub["volume"].to_numpy(), minlength=24)))
-    poc = round(float((edges[best] + edges[best + 1]) / 2.0), 2); df["POC"] = poc
+    poc = round(float((edges[int(np.argmax(np.bincount(idx, weights=sub["volume"].to_numpy(), minlength=24)))] + edges[int(np.argmax(np.bincount(idx, weights=sub["volume"].to_numpy(), minlength=24))) + 1]) / 2.0), 2)
+    df["POC"] = poc
 
     vp = np.where(df["vol_display"] > df["VOL_MA5"] * 1.3, 12.0, np.where(df["vol_display"] > df["VOL_MA5"], 6.0, 0.0))
     ap = np.where(df["ADX"] >= 25, 12.0, np.where(df["ADX"] >= 20, 7.0, 0.0))
@@ -162,21 +90,57 @@ def scan_realtime_swing_signals(syms, tf="15m", min_lvl=3):
         if bl >= min_lvl and lat["LONG_SCORE"] > lat["SHORT_SCORE"]: act, sc, z = f"🟡 買進 {bl}級", int(lat["LONG_SCORE"]), detect_zones(df.tail(60), "做多")
         elif sl >= min_lvl and lat["SHORT_SCORE"] > lat["LONG_SCORE"]: act, sc, z = f"⚪ 賣空 {sl}級", int(lat["SHORT_SCORE"]), detect_zones(df.tail(60), "賣空")
         else: continue
-        rows.append({"訊號": act, "代號": tk, "市場": "🇹🇼台股" if mkt=="TW" else "🇺🇸美股", "報價": round(float(lat["close"]), 2), "ST趨勢": "多頭" if lat["ST_DIR"]==1 else "空頭", "POC成本": z["poc"], "總分": f"{sc}分", "操作價": z["pred_entry"], "停利": z["pred_target"], "停損": z["pred_stop"], "時間": lat["date"]})
+        rows.append({"訊號": act, "代號": tk, "市場": "🇹🇼台" if mkt=="TW" else "🇺🇸美", "報價": round(float(lat["close"]), 2), "ST": "多" if lat["ST_DIR"]==1 else "空", "POC": z["poc"], "總分": f"{sc}分", "操作價": z["pred_entry"], "停利": z["pred_target"], "停損": z["pred_stop"]})
     return pd.DataFrame(rows)
+
+def run_weekly_100k_backtest(syms, start_d, end_d, mode="當沖", wk_cap=100000, disc=0.28, m_fee=20, min_sc=60):
+    is_dt = ("當沖" in mode); data_map = {}
+    for s in syms:
+        raw, mkt, tk = fetch_history_raw(s, "1d", start_d, end_d)
+        if len(raw) >= 15 and mkt == "TW":
+            df = compute_indicators(raw, "TW", "1d")
+            df["d_str"], df["wk"] = df["dt"].dt.strftime("%Y-%m-%d"), df["dt"].apply(lambda x: f"{x.isocalendar()[0]}-W{x.isocalendar()[1]:02d}")
+            data_map[tk] = df.set_index("d_str")
+    all_dates = sorted(list(set(d for df in data_map.values() for d in df.index)))
+    logs, cur_wk, cap = [], None, float(wk_cap)
+    for i in range(1, len(all_dates) - 1):
+        today, tmr = all_dates[i], all_dates[i + 1]
+        wk = next(df.loc[today, "wk"] for df in data_map.values() if today in df.index)
+        if wk != cur_wk: cur_wk, cap = wk, float(wk_cap)
+        cands = []
+        for tk, df in data_map.items():
+            if today in df.index and (is_dt or tmr in df.index):
+                r, pr = df.loc[today], df.iloc[df.index.get_loc(today) - 1]
+                if int(pr["LONG_SCORE"]) >= min_sc and pr["ST_DIR"] == 1: cands.append((tk, "做多", int(pr["LONG_SCORE"]), r, df.loc[tmr] if tmr in df.index else r))
+                elif int(pr["SHORT_SCORE"]) >= min_sc and pr["ST_DIR"] == -1: cands.append((tk, "賣空", int(pr["SHORT_SCORE"]), r, df.loc[tmr] if tmr in df.index else r))
+        cands.sort(key=lambda x: x[2], reverse=True); picks = cands[:2]
+        if not picks or cap < 5000: continue
+        alloc, day_pnl = min(cap / len(picks), wk_cap * 0.5), 0.0
+        for tk, side, sc, r, nr in picks:
+            p1, p2, sd = float(r["open"] if is_dt else r["close"]), float(r["close"] if is_dt else nr["open"]), (today if is_dt else tmr)
+            sh = int(alloc // p1)
+            if sh <= 0: continue
+            cid = tk.replace(".TW", "").replace(".TWO", "")
+            tax_r = 0.001 if cid.startswith("00") else (0.0015 if is_dt else 0.003)
+            ba, sa = (p1 if side=="做多" else p2) * sh, (p2 if side=="做多" else p1) * sh
+            pnl = (sa - ba) - max(math.floor(ba*0.001425*disc), m_fee) - max(math.floor(sa*0.001425*disc), m_fee) - math.floor(sa*tax_r)
+            day_pnl += pnl
+            logs.append({"週次": wk, "進場日": today, "出場日": sd, "模式": f"{mode}({side})", "標的": f"{tk}({'ETF' if cid.startswith('00') else '個股'})", "評分": f"{sc}分", "股數": sh, "進價": round(p1, 2), "出價": round(p2, 2), "淨損益": int(round(pnl)), "週餘額": int(round(cap + day_pnl))})
+        cap += day_pnl
+    return pd.DataFrame(logs)
 
 def run_backtest_single(sym, d_str, side, strat, lots, us_usd, disc, m_fee, min_sc, min_adx, be_pct, tp_pct, atr_tr, d_filt, g_hr, max_t):
     is_l, is_pb = ("做多" in side), ("回踩" in strat); stag = "🟡做多" if is_l else "⚪賣空"; tdt = datetime.strptime(d_str, "%Y-%m-%d")
     df_all, mkt, tk = fetch_history_raw(sym, "5m", (tdt - timedelta(days=7)).strftime("%Y-%m-%d"), (tdt + timedelta(days=3)).strftime("%Y-%m-%d"))
     mlbl = "🇹🇼台" if mkt == "TW" else "🇺🇸美"
-    if df_all.empty: return {"代號": tk, "市場": mlbl, "方向": stag, "資金": "-", "級數": "-", "交易次數": 0, "淨損益金額": 0, "報酬(%)": 0.0, "出場原因": "❌無資料", "進出明細": "-"}
+    if df_all.empty: return {"代號": tk, "市場": mlbl, "方向": stag, "級數": "-", "交易次數": 0, "淨損益金額": 0, "報酬(%)": 0.0, "出場原因": "❌無資料", "進出明細": "-"}
     df_all = compute_indicators(df_all, mkt, "5m")
     if mkt == "TW": prv, day = df_all[df_all["date"] < d_str], df_all[df_all["date"].str.startswith(d_str)].reset_index(drop=True)
     else: st_t, ed_t = tdt + timedelta(hours=20), tdt + timedelta(days=1, hours=6); prv, day = df_all[df_all["dt"] < st_t], df_all[(df_all["dt"] >= st_t) & (df_all["dt"] <= ed_t)].reset_index(drop=True)
-    if len(day) < 6: return {"代號": tk, "市場": mlbl, "方向": stag, "資金": "-", "級數": "-", "交易次數": 0, "淨損益金額": 0, "報酬(%)": 0.0, "出場原因": "💤休市", "進出明細": "-"}
+    if len(day) < 6: return {"代號": tk, "市場": mlbl, "方向": stag, "級數": "-", "交易次數": 0, "淨損益金額": 0, "報酬(%)": 0.0, "出場原因": "💤休市", "進出明細": "-"}
     if d_filt and len(prv) >= 20:
         dc, dma = float(prv["close"].iloc[-1]), float(prv["close"].tail(250).mean())
-        if (is_l and dc < dma*0.992) or (not is_l and dc > dma*1.008): return {"代號": tk, "市場": mlbl, "方向": stag, "資金": "-", "級數": "-", "交易次數": 0, "淨損益金額": 0, "報酬(%)": 0.0, "出場原因": "🛡️日線逆勢擋下", "進出明細": "-"}
+        if (is_l and dc < dma*0.992) or (not is_l and dc > dma*1.008): return {"代號": tk, "市場": mlbl, "方向": stag, "級數": "-", "交易次數": 0, "淨損益金額": 0, "報酬(%)": 0.0, "出場原因": "🛡️日線逆勢擋下", "進出明細": "-"}
     dop = float(day.iloc[0]["open"]); lt = max(1, int(lots)) if mkt == "TW" else max(1, int(us_usd // dop)); sh = lt * 1000 if mkt == "TW" else lt
     tp = (day["high"] + day["low"] + day["close"]) / 3.0
     day["ivwap"] = ((tp * day["volume"]).cumsum() / day["volume"].cumsum().replace(0, np.nan)).ffill(); day["vma3"] = day["volume"].rolling(3).mean().shift(1)
@@ -220,4 +184,4 @@ def run_backtest_single(sym, d_str, side, strat, lots, us_usd, disc, m_fee, min_
                     pnl = (sa - ba) - max(math.floor(ba*0.001425*disc), m_fee) - max(math.floor(sa*0.001425*disc), m_fee) - math.floor(sa*0.0015); cost = ep*sh
                 else: pnl = ((exp - ep) if is_l else (ep - exp))*sh*32.5; cost = ep*sh*32.5
                 trds.append({"in": f"{et}@{round(ep,2)}", "out": f"{ts}@{round(exp,2)}", "r": exr, "pnl": int(round(pnl)), "pct": round(pnl/cost*100, 2)}); inp = False
-    return {"代號": tk, "市場": mlbl, "方向": stag, "資金": f"{int(round(dop*1000)):,}" if mkt=="TW" else f"{int(round(dop*32.5)):,}", "級數": einf if trds else "-", "交易次數": len(trds), "淨損益金額": int(round(sum(t["pnl"] for t in trds))), "報酬(%)": round(sum(t["pct"] for t in trds), 2), "出場原因": trds[-1]["r"] if trds else f"⚪未觸發(評分<{min_sc})", "進出明細": " ｜ ".join([f"{t['in']}->{t['out']}" for t in trds]) if trds else "-"}
+    return {"代號": tk, "市場": mlbl, "方向": stag, "級數": einf if trds else "-", "交易次數": len(trds), "淨損益金額": int(round(sum(t["pnl"] for t in trds))), "報酬(%)": round(sum(t["pct"] for t in trds), 2), "出場原因": trds[-1]["r"] if trds else f"⚪未觸發(<{min_sc})", "進出明細": " ｜ ".join([f"{t['in']}->{t['out']}" for t in trds]) if trds else "-"}
