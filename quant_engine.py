@@ -111,29 +111,37 @@ def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_
     df["STAR_BUY"], df["STAR_SELL"] = sb, ss
     return df
 
-def analyze_full_strategy_consensus(pdf, obs, rr=1.25):
+def analyze_full_strategy_consensus(pdf, obs, sl_pct=0.03, tp_pct=0.05):
+    """全面統一風控：嚴格 3% 停損、5% 停利"""
     lat = pdf.iloc[-1]; c = float(lat["close"]); atr = float(lat["ATR14"] if pd.notna(lat["ATR14"]) and lat["ATR14"] > 0 else c * 0.015)
     poc, vwap = float(lat.get("POC", c)), float(lat["VWAP"])
     bob, sob = [o for o in obs if o["bull"] and not o["mit"]], [o for o in obs if (not o["bull"]) and not o["mit"]]
     votes = [("Kalman", 1 if lat["K_TREND_UP"] else -1), ("Supertrend", 1 if lat["ST_DIR"] == 1 else -1), ("EMA均線", 1 if (c > lat["EMA20"] and lat["EMA20"] >= lat["EMA50"]) else (-1 if (c < lat["EMA20"] and lat["EMA20"] <= lat["EMA50"]) else 0)), ("VWAP", 1 if c >= vwap else -1), ("MACD", 1 if lat["MACD_HIST"] >= 0 else -1), ("訂單塊", 1 if len(bob) > len(sob) else (-1 if len(sob) > len(bob) else 0))]
     bc, sc = sum(1 for _, v in votes if v == 1), sum(1 for _, v in votes if v == -1)
     lsc, ssc = int(lat["LONG_SCORE"]), int(lat["SHORT_SCORE"])
+
     if bc >= 4 and lsc >= ssc:
         reg, act = "🟢 強勢多頭共振", "建議偏多操作"
         ent = round(max(bob[-1]["top"] if bob else min(vwap, poc), min(c, (vwap + lat["EMA20"]) / 2.0)), 2)
-        if abs(ent - c) > atr * 1.2: ent = round(c - atr * 0.25, 2)
-        stp = round(ent - atr * 1.5, 2); tp1 = round(ent + (ent - stp) * rr, 2); tp2 = round(ent + (ent - stp) * (rr + 0.8), 2)
+        if abs(ent - c) > atr * 1.2: ent = round(c, 2)
+        stp = round(ent * (1 - sl_pct), 2)
+        tp1 = round(ent * (1 + tp_pct), 2)
+        tp2 = round(ent * (1 + tp_pct * 1.5), 2)
     elif sc >= 4 and ssc > lsc:
         reg, act = "🔴 強勢空頭共振", "建議偏空操作"
         ent = round(min(sob[-1]["bot"] if sob else max(vwap, poc), max(c, (vwap + lat["EMA20"]) / 2.0)), 2)
-        if abs(ent - c) > atr * 1.2: ent = round(c + atr * 0.25, 2)
-        stp = round(ent + atr * 1.5, 2); tp1 = round(ent - (stp - ent) * rr, 2); tp2 = round(ent - (stp - ent) * (rr + 0.8), 2)
+        if abs(ent - c) > atr * 1.2: ent = round(c, 2)
+        stp = round(ent * (1 + sl_pct), 2)
+        tp1 = round(ent * (1 - tp_pct), 2)
+        tp2 = round(ent * (1 - tp_pct * 1.5), 2)
     else:
-        reg, act = "🟡 震盪整理", "區間高出低進"
-        ent = round(min(vwap, poc), 2) if lsc >= ssc else round(max(vwap, poc), 2)
-        stp = round(ent - atr * 1.3, 2) if lsc >= ssc else round(ent + atr * 1.3, 2)
-        tp1 = round(ent + atr * 1.5, 2) if lsc >= ssc else round(ent - atr * 1.5, 2)
-        tp2 = round(float(pdf.tail(40)["high"].max()), 2) if lsc >= ssc else round(float(pdf.tail(40)["low"].min()), 2)
+        is_b = lsc >= ssc
+        reg, act = "🟡 震盪整理", "區間低買(偏多)" if is_b else "區間高空(偏空)"
+        ent = round(min(vwap, poc) if is_b else max(vwap, poc), 2)
+        stp = round(ent * (1 - sl_pct) if is_b else ent * (1 + sl_pct), 2)
+        tp1 = round(ent * (1 + tp_pct) if is_b else ent * (1 - tp_pct), 2)
+        tp2 = round(ent * (1 + tp_pct * 1.4) if is_b else ent * (1 - tp_pct * 1.4), 2)
+
     return {"regime": reg, "action": act, "bull_cnt": bc, "bear_cnt": sc, "pred_entry": ent, "pred_stop": stp, "pred_target": tp1, "pred_tp2": tp2, "poc": round(poc, 2), "detail": "｜".join([f"{k}:{'多' if v==1 else ('空' if v==-1 else '平')}" for k, v in votes])}
 
 def scan_realtime_swing_signals(syms, tf="15m", min_lvl=3):
@@ -146,31 +154,80 @@ def scan_realtime_swing_signals(syms, tf="15m", min_lvl=3):
         if bl >= min_lvl and lat["LONG_SCORE"] > lat["SHORT_SCORE"]: act, sc = f"🟡 買進 {bl}級", int(lat["LONG_SCORE"])
         elif sl >= min_lvl and lat["SHORT_SCORE"] > lat["LONG_SCORE"]: act, sc = f"⚪ 賣空 {sl}級", int(lat["SHORT_SCORE"])
         else: continue
-        rows.append({"訊號": act, "標的": format_sym_name(tk), "綜合研判": z["regime"], "報價": round(float(lat["close"]), 2), "情緒": int(lat["FEAR_GREED"]), "總分": f"{sc}分", "建議進場": z["pred_entry"], "停利": z["pred_target"], "停損": z["pred_stop"]})
+        rows.append({"訊號": act, "標的": format_sym_name(tk), "綜合研判": z["regime"], "報價": round(float(lat["close"]), 2), "情緒": int(lat["FEAR_GREED"]), "總分": f"{sc}分", "建議進場": z["pred_entry"], "停利(+5%)": z["pred_target"], "停損(-3%)": z["pred_stop"]})
     return pd.DataFrame(rows)
 
-def generate_ai_daytrade_picks(syms, rr=1.25):
+def generate_ai_nextday_daytrade_picks(buy_chips_df, sell_chips_df, prev_dt_df):
+    """
+    結合最後營業日所有法人、自營商交易數據 + 當沖熱度，推測隔天適合當沖的個股與 ETF
+    統一風控：3% 停損 / 5% 停利
+    """
+    chip_map = {}
+    if buy_chips_df is not None and not buy_chips_df.empty:
+        for _, r in buy_chips_df.iterrows():
+            code = str(r.get("代號", "")).strip()
+            if code:
+                chip_map[code] = {"法人動向": "🟢 法人/自營重倉買超", "籌碼明細": str(r.get("合計買賣超", "買超"))}
+    if sell_chips_df is not None and not sell_chips_df.empty:
+        for _, r in sell_chips_df.iterrows():
+            code = str(r.get("代號", "")).strip()
+            if code:
+                chip_map[code] = {"法人動向": "🔴 法人/自營重倉賣超", "籌碼明細": str(r.get("合計買賣超", "賣超"))}
+
+    dt_codes = []
+    if prev_dt_df is not None and not prev_dt_df.empty:
+        dt_codes = [str(x).strip() for x in prev_dt_df["代號"].tolist()]
+
+    # 整合候選池（優先選取同時具備法人籌碼與當沖熱度的個股與 ETF）
+    etf_pool = ["0050", "0056", "00878", "00919", "00929", "00632R", "00680L", "00715L"]
+    candidates = list(dict.fromkeys(list(chip_map.keys())[:15] + dt_codes[:15] + etf_pool))
+
     picks = []
-    for s in syms[:15]:
-        raw, mkt, tk = fetch_history_raw(s, "5m", period="5d")
-        if len(raw) < 30: continue
-        df = compute_indicators(raw, mkt, "5m")
-        lat = df.iloc[-1]; z = analyze_full_strategy_consensus(df.tail(60), df.attrs.get("obs", []), rr)
+    for code in candidates[:28]:
+        raw, mkt, tk = fetch_history_raw(code, "15m", period="5d")
+        if len(raw) < 20: continue
+        df = compute_indicators(raw, mkt, "15m")
+        lat = df.iloc[-1]
+        c_price = float(lat["close"])
         vol_ratio = round(float(lat["vol_display"] / (lat["VOL_MA5"] + 1e-9)), 2)
         lsc, ssc = int(lat["LONG_SCORE"]), int(lat["SHORT_SCORE"])
-        best_sc = max(lsc, ssc)
-        if best_sc < 55 and vol_ratio < 1.2: continue
-        is_long = lsc >= ssc
-        t_in = "09:05–09:35 (突破站穩 VWAP 切入)" if is_long else "09:15–09:45 (反彈不過 VWAP 放空)"
-        t_out = "11:00 前分批止盈，最遲 13:15 強制平倉"
+        c_info = chip_map.get(code, {"法人動向": "⚡ 當沖高周轉熱門", "籌碼明細": "量能活躍"})
+
+        # 法人大買且技術面偏多 -> 隔日偏多當沖；法人大賣且技術面偏空 -> 隔日先賣後買當沖
+        is_bull_chip = "買超" in c_info["法人動向"]
+        is_bear_chip = "賣超" in c_info["法人動向"]
+
+        if is_bull_chip or lsc >= ssc:
+            direction = "🟢 偏多做多當沖"
+            entry_p = round(c_price, 2)
+            sl_p = round(entry_p * 0.97, 2)
+            tp_p = round(entry_p * 1.05, 2)
+            t_in = "09:05–09:30 (開盤確認不破昨收/VWAP 切入)"
+            t_out = "11:00 前達 +5% 停利，最遲 13:15 平倉"
+            score = lsc + (15 if is_bull_chip else 0) + vol_ratio * 4
+        else:
+            direction = "🔴 先賣後買當沖"
+            entry_p = round(c_price, 2)
+            sl_p = round(entry_p * 1.03, 2)
+            tp_p = round(entry_p * 0.95, 2)
+            t_in = "09:10–09:40 (早盤反彈無力跌破 VWAP 放空)"
+            t_out = "11:30 前達 +5% 停利，最遲 13:15 回補"
+            score = ssc + (15 if is_bear_chip else 0) + vol_ratio * 4
+
+        asset_type = "ETF" if code.startswith("00") else "個股"
         picks.append({
+            "類型": asset_type,
             "標的": format_sym_name(tk),
-            "AI 策略方向": f"🟢 偏多做多 ({lsc}分)" if is_long else f"🔴 先賣後買 ({ssc}分)",
+            "隔日AI策略": direction,
+            "最後營業日法人/自營動向": f"{c_info['法人動向']} ({c_info['籌碼明細']})",
             "建議進場時間": t_in,
             "建議出場時間": t_out,
-            "進場 / 停利 / 停損": f"{z['pred_entry']} / {z['pred_target']} / {z['pred_stop']}",
+            "參考進場價": entry_p,
+            "停利價(+5%)": tp_p,
+            "停損價(-3%)": sl_p,
             "量能倍數": f"{vol_ratio}x",
-            "_sort": best_sc + vol_ratio * 5
+            "_rank": score
         })
+
     if not picks: return pd.DataFrame()
-    return pd.DataFrame(picks).sort_values("_sort", ascending=False).drop(columns=["_sort"]).head(6)
+    return pd.DataFrame(picks).sort_values("_rank", ascending=False).drop(columns=["_rank"]).head(12)
