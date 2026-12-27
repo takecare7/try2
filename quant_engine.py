@@ -148,3 +148,29 @@ def scan_realtime_swing_signals(syms, tf="15m", min_lvl=3):
         else: continue
         rows.append({"訊號": act, "標的": format_sym_name(tk), "綜合研判": z["regime"], "報價": round(float(lat["close"]), 2), "情緒": int(lat["FEAR_GREED"]), "總分": f"{sc}分", "建議進場": z["pred_entry"], "停利": z["pred_target"], "停損": z["pred_stop"]})
     return pd.DataFrame(rows)
+
+def generate_ai_daytrade_picks(syms, rr=1.25):
+    picks = []
+    for s in syms[:15]:
+        raw, mkt, tk = fetch_history_raw(s, "5m", period="5d")
+        if len(raw) < 30: continue
+        df = compute_indicators(raw, mkt, "5m")
+        lat = df.iloc[-1]; z = analyze_full_strategy_consensus(df.tail(60), df.attrs.get("obs", []), rr)
+        vol_ratio = round(float(lat["vol_display"] / (lat["VOL_MA5"] + 1e-9)), 2)
+        lsc, ssc = int(lat["LONG_SCORE"]), int(lat["SHORT_SCORE"])
+        best_sc = max(lsc, ssc)
+        if best_sc < 55 and vol_ratio < 1.2: continue
+        is_long = lsc >= ssc
+        t_in = "09:05–09:35 (突破站穩 VWAP 切入)" if is_long else "09:15–09:45 (反彈不過 VWAP 放空)"
+        t_out = "11:00 前分批止盈，最遲 13:15 強制平倉"
+        picks.append({
+            "標的": format_sym_name(tk),
+            "AI 策略方向": f"🟢 偏多做多 ({lsc}分)" if is_long else f"🔴 先賣後買 ({ssc}分)",
+            "建議進場時間": t_in,
+            "建議出場時間": t_out,
+            "進場 / 停利 / 停損": f"{z['pred_entry']} / {z['pred_target']} / {z['pred_stop']}",
+            "量能倍數": f"{vol_ratio}x",
+            "_sort": best_sc + vol_ratio * 5
+        })
+    if not picks: return pd.DataFrame()
+    return pd.DataFrame(picks).sort_values("_sort", ascending=False).drop(columns=["_sort"]).head(6)
