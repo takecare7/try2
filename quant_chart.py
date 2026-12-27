@@ -1,5 +1,6 @@
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
+import numpy as np
 
 def build_tv_chart(pdf, obs, k_boxes, lv, cstyle, cfg):
     is_tw = "台股" in cstyle
@@ -23,84 +24,115 @@ def build_tv_chart(pdf, obs, k_boxes, lv, cstyle, cfg):
         name="K線"
     ), row=1, col=1)
 
-    # 2. BigBeluga Kalman 趨勢線
-    if cfg.get("kalman", True) and "K_SHORT" in pdf.columns:
-        fig.add_trace(go.Scatter(x=x_labels, y=pdf["K_SHORT"], mode="lines", name="Kalman短", line=dict(color="#2962ff", width=2)), row=1, col=1)
-        fig.add_trace(go.Scatter(x=x_labels, y=pdf["K_LONG"], mode="lines", name="Kalman長", line=dict(color="#ff9800", width=1.8, dash="dot")), row=1, col=1)
+    # 2. ChartPrime Multi Kernel Regression 多核回歸趨勢線與 Up/Down 標籤
+    if cfg.get("mkr", True) and "MKR_EST" in pdf.columns:
+        mkr_y = pdf["MKR_EST"].to_numpy()
+        mkr_dir = pdf["MKR_DIR"].to_numpy()
+        y_bull = np.where(mkr_dir, mkr_y, np.nan)
+        y_bear = np.where(~mkr_dir, mkr_y, np.nan)
+        # 補齊轉折連接點避免斷線
+        for i in range(1, len(mkr_y)):
+            if mkr_dir[i] != mkr_dir[i - 1]:
+                if mkr_dir[i]: y_bull[i - 1] = mkr_y[i - 1]
+                else: y_bear[i - 1] = mkr_y[i - 1]
 
-    # 3. LuxAlgo 訂單塊 (Order Blocks)
+        fig.add_trace(go.Scatter(x=x_labels, y=y_bull, mode="lines", name="MKR多核(多)", line=dict(color="#54c294", width=2.6)), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x_labels, y=y_bear, mode="lines", name="MKR多核(空)", line=dict(color="#eb3939", width=2.6)), row=1, col=1)
+
+        if cfg.get("mkr_dev", False) and "MKR_UPPER" in pdf.columns:
+            fig.add_trace(go.Scatter(x=x_labels, y=pdf["MKR_UPPER"], mode="lines", name="MKR上軌", line=dict(color="rgba(84,194,148,0.45)", width=1.2, dash="dot")), row=1, col=1)
+            fig.add_trace(go.Scatter(x=x_labels, y=pdf["MKR_LOWER"], mode="lines", name="MKR下軌", line=dict(color="rgba(235,57,57,0.45)", width=1.2, dash="dot")), row=1, col=1)
+
+        if cfg.get("mkr_lbl", True):
+            u_df = pdf[pdf["MKR_UP_SIG"]]
+            d_df = pdf[pdf["MKR_DN_SIG"]]
+            if not u_df.empty:
+                fig.add_trace(go.Scatter(
+                    x=x_labels.loc[u_df.index], y=u_df["low"] * 0.996,
+                    mode="markers+text", text=["Up"] * len(u_df), textposition="bottom center",
+                    marker=dict(symbol="triangle-up", size=9, color="#54c294"),
+                    textfont=dict(size=10, color="#0f766e"), name="MKR Up"
+                ), row=1, col=1)
+            if not d_df.empty:
+                fig.add_trace(go.Scatter(
+                    x=x_labels.loc[d_df.index], y=d_df["high"] * 1.004,
+                    mode="markers+text", text=["Down"] * len(d_df), textposition="top center",
+                    marker=dict(symbol="triangle-down", size=9, color="#eb3939"),
+                    textfont=dict(size=10, color="#b91c1c"), name="MKR Down"
+                ), row=1, col=1)
+
+    # 3. BigBeluga Kalman 趨勢線
+    if cfg.get("kalman", True) and "K_SHORT" in pdf.columns:
+        fig.add_trace(go.Scatter(x=x_labels, y=pdf["K_SHORT"], mode="lines", name="Kalman短", line=dict(color="#2962ff", width=1.8)), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x_labels, y=pdf["K_LONG"], mode="lines", name="Kalman長", line=dict(color="#ff9800", width=1.5, dash="dot")), row=1, col=1)
+
+    # 4. LuxAlgo 訂單塊 (Order Blocks)
     if cfg.get("ob", True) and obs:
         for ob in obs:
             x0_idx = max(0, min(len(x_labels) - 1, ob["x0"]))
             x1_idx = max(0, min(len(x_labels) - 1, ob["x1"]))
-            fill_c = "rgba(8, 153, 129, 0.16)" if ob["bull"] else "rgba(242, 54, 69, 0.16)"
-            line_c = "rgba(8, 153, 129, 0.65)" if ob["bull"] else "rgba(242, 54, 69, 0.65)"
+            fill_c = "rgba(8, 153, 129, 0.15)" if ob["bull"] else "rgba(242, 54, 69, 0.15)"
+            line_c = "rgba(8, 153, 129, 0.60)" if ob["bull"] else "rgba(242, 54, 69, 0.60)"
             fig.add_shape(
                 type="rect", x0=x_labels.iloc[x0_idx], x1=x_labels.iloc[x1_idx],
                 y0=ob["bot"], y1=ob["top"], fillcolor=fill_c, line=dict(color=line_c, width=1),
                 row=1, col=1
             )
 
-    # 4. 均線 / VWAP / POC
+    # 5. 均線 / VWAP / POC
     if cfg.get("ema", True):
-        fig.add_trace(go.Scatter(x=x_labels, y=pdf["EMA20"], mode="lines", name="EMA20", line=dict(color="#ab47bc", width=1.2)), row=1, col=1)
-        fig.add_trace(go.Scatter(x=x_labels, y=pdf["EMA50"], mode="lines", name="EMA50", line=dict(color="#00acc1", width=1.2)), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x_labels, y=pdf["EMA20"], mode="lines", name="EMA20", line=dict(color="#ab47bc", width=1.1)), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x_labels, y=pdf["EMA50"], mode="lines", name="EMA50", line=dict(color="#00acc1", width=1.1)), row=1, col=1)
     if cfg.get("vwap", True) and "VWAP" in pdf.columns:
-        fig.add_trace(go.Scatter(x=x_labels, y=pdf["VWAP"], mode="lines", name="VWAP", line=dict(color="#f59e0b", width=1.6, dash="dash")), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x_labels, y=pdf["VWAP"], mode="lines", name="VWAP", line=dict(color="#f59e0b", width=1.5, dash="dash")), row=1, col=1)
     if cfg.get("poc", True) and "POC" in pdf.columns:
-        fig.add_hline(y=float(pdf["POC"].iloc[-1]), line_dash="dot", line_color="#64748b", annotation_text="POC", row=1, col=1)
+        fig.add_hline(y=float(pdf["POC"].iloc[-1]), line_dash="dot", line_color="#64748b", annotation_text="POC", annotation_position="top left", row=1, col=1)
 
-    # 5. 進場 / 停利(+5%) / 停損(-3%) 水平線
+    # 6. 停利(+5%在上方) / 進場(中間) / 停損(-3%在下方) 水平標記線（以做多為主）
     if cfg.get("zones", True) and lv:
-        fig.add_hline(y=lv["pred_entry"], line_color="#2962ff", line_width=1.2, annotation_text=f"進場 {lv['pred_entry']}", row=1, col=1)
-        fig.add_hline(y=lv["pred_target"], line_color="#089981", line_dash="dash", line_width=1.2, annotation_text=f"停利+5% {lv['pred_target']}", row=1, col=1)
-        fig.add_hline(y=lv["pred_stop"], line_color="#f23645", line_dash="dash", line_width=1.2, annotation_text=f"停損-3% {lv['pred_stop']}", row=1, col=1)
+        ent_p = float(lv["pred_entry"])
+        tp_p = round(ent_p * 1.05, 2)
+        sl_p = round(ent_p * 0.97, 2)
+        fig.add_hline(y=tp_p, line_color="#089981", line_dash="dash", line_width=1.4, annotation_text=f"▲ 停利+5% ({tp_p})", annotation_position="top right", annotation_font_color="#089981", row=1, col=1)
+        fig.add_hline(y=ent_p, line_color="#2962ff", line_width=1.3, annotation_text=f"● 做多進場 ({ent_p})", annotation_position="right", annotation_font_color="#2962ff", row=1, col=1)
+        fig.add_hline(y=sl_p, line_color="#f23645", line_dash="dash", line_width=1.4, annotation_text=f"▼ 停損-3% ({sl_p})", annotation_position="bottom right", annotation_font_color="#f23645", row=1, col=1)
 
-    # 6. 買賣星標
+    # 7. 買賣星標
     if cfg.get("star", True):
         b_df, s_df = pdf[pdf["STAR_BUY"]], pdf[pdf["STAR_SELL"]]
         if not b_df.empty:
-            fig.add_trace(go.Scatter(x=x_labels.loc[b_df.index], y=b_df["low"] * 0.997, mode="markers", marker=dict(symbol="triangle-up", size=11, color="#f59e0b"), name="買進星標"), row=1, col=1)
+            fig.add_trace(go.Scatter(x=x_labels.loc[b_df.index], y=b_df["low"] * 0.997, mode="markers", marker=dict(symbol="triangle-up", size=10, color="#f59e0b"), name="買進星標"), row=1, col=1)
         if not s_df.empty:
-            fig.add_trace(go.Scatter(x=x_labels.loc[s_df.index], y=s_df["high"] * 1.003, mode="markers", marker=dict(symbol="triangle-down", size=11, color="#6366f1"), name="賣空星標"), row=1, col=1)
+            fig.add_trace(go.Scatter(x=x_labels.loc[s_df.index], y=s_df["high"] * 1.003, mode="markers", marker=dict(symbol="triangle-down", size=10, color="#6366f1"), name="警戒星標"), row=1, col=1)
 
-    # 7. 主圖直接標示極度恐懼訊號（紫色小骷髏頭 💀）
+    # 8. 主圖直接標示極度恐懼訊號（紫色小骷髏頭 💀）
     if "FEAR_GREED" in pdf.columns:
         f_sub = pdf[pdf["FEAR_GREED"] <= 25]
         if not f_sub.empty:
             fig.add_trace(go.Scatter(
-                x=x_labels.loc[f_sub.index], y=f_sub["low"] * 0.993,
+                x=x_labels.loc[f_sub.index], y=f_sub["low"] * 0.992,
                 mode="text", text=["💀"] * len(f_sub),
                 textfont=dict(size=14, color="#9333ea"),
                 name="極度恐懼(≤25)",
                 hovertext=[f"恐懼指數: {v}" for v in f_sub["FEAR_GREED"]]
             ), row=1, col=1)
 
-    # 8. 中層副圖：成交量
+    # 9. 中層副圖：成交量
     vol_colors = [up_col if c >= o else dn_col for c, o in zip(pdf["close"], pdf["open"])]
     fig.add_trace(go.Bar(x=x_labels, y=pdf["vol_display"], marker_color=vol_colors, name="成交量", showlegend=False), row=2, col=1)
 
-    # 9. 底層副圖：LazyBear Squeeze Momentum (SQZMOM_LB)
+    # 10. 底層副圖：LazyBear Squeeze Momentum (SQZMOM_LB)
     if "SQZ_VAL" in pdf.columns:
-        fig.add_trace(go.Bar(
-            x=x_labels, y=pdf["SQZ_VAL"],
-            marker_color=pdf["SQZ_BCOLOR"],
-            name="SQZMOM動能", showlegend=False
-        ), row=3, col=1)
-        fig.add_trace(go.Scatter(
-            x=x_labels, y=[0] * len(pdf),
-            mode="markers",
-            marker=dict(symbol="cross", size=6, color=pdf["SQZ_SCOLOR"]),
-            name="擠壓訊號(黑=蓄力/灰=爆發)", showlegend=True
-        ), row=3, col=1)
+        fig.add_trace(go.Bar(x=x_labels, y=pdf["SQZ_VAL"], marker_color=pdf["SQZ_BCOLOR"], name="SQZMOM動能", showlegend=False), row=3, col=1)
+        fig.add_trace(go.Scatter(x=x_labels, y=[0] * len(pdf), mode="markers", marker=dict(symbol="cross", size=6, color=pdf["SQZ_SCOLOR"]), name="擠壓訊號(黑=蓄力/灰=爆發)", showlegend=True), row=3, col=1)
 
     fig.update_layout(
         template="plotly_white",
         dragmode="pan",
         hovermode="x unified",
         xaxis_rangeslider_visible=False,
-        height=640,
-        margin=dict(l=8, r=52, t=36, b=10),
+        height=650,
+        margin=dict(l=8, r=55, t=38, b=10),
         legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0, font=dict(size=11)),
         yaxis=dict(side="right", showgrid=True, gridcolor="#f1f5f9", fixedrange=False),
         yaxis2=dict(side="right", showgrid=False, title_text="量", title_font=dict(size=10)),
