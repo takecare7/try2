@@ -8,8 +8,8 @@ from quant_backtest import run_single_stock_backtest, run_weekly_single_reset_ba
 from quant_chart import build_tv_chart
 from quant_news import fetch_global_bigdata_intel
 
-st.set_page_config(page_title="TradingView 亮色量化 V24.0", layout="wide", initial_sidebar_state="collapsed")
-st.markdown("<style>.stApp{background:#fff;color:#131722;}section[data-testid='stSidebar']{background:#f8fafc;}.block-container{padding:.35rem .6rem 1rem .6rem!important;}div[data-testid='stMetric']{background:#f8fafc;border:1px solid #e0e3eb;border-radius:6px;padding:4px 8px;}div[data-testid='stMetricValue']{font-size:1.02rem!important;font-weight:700;}.tv-bar{background:#f8fafc;border:1px solid #e0e3eb;border-radius:8px;padding:6px 10px;margin-bottom:6px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;}</style>", unsafe_allow_html=True)
+st.set_page_config(page_title="TradingView 亮色量化 V25.0", layout="wide", initial_sidebar_state="collapsed")
+st.markdown("<style>.stApp{background:#fff;color:#131722;}section[data-testid='stSidebar']{background:#f8fafc;}.block-container{padding:.35rem .6rem 1rem .6rem!important;}div[data-testid='stMetric']{background:#f8fafc;border:1px solid #e0e3eb;border-radius:6px;padding:4px 8px;}div[data-testid='stMetricValue']{font-size:1.0rem!important;font-weight:700;}.tv-bar{background:#f8fafc;border:1px solid #e0e3eb;border-radius:8px;padding:6px 10px;margin-bottom:6px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;}.sess-bar{background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;padding:5px 10px;margin-bottom:6px;font-size:.86rem;color:#14532d;}</style>", unsafe_allow_html=True)
 
 @st.cache_data(ttl=300)
 def c_hot(): return fetch_weekly_hot_stocks(25)
@@ -52,7 +52,7 @@ KERNEL_LIST = [
 ]
 
 with st.sidebar:
-    st.caption(f"🕒 {get_now_tw_str()} ｜ V24.0")
+    st.caption(f"🕒 {get_now_tw_str()} ｜ V25.0")
     sb_mode = st.radio("🧭 功能切換", PAGES, key="nav_radio")
     if st.button("🔄 立即更新最新行情", use_container_width=True): st.cache_data.clear(); st.rerun()
     cstyle = st.radio("K線配色", ["台股（紅漲綠跌）", "美股（綠漲紅跌）"])
@@ -69,7 +69,7 @@ with st.sidebar:
             "ema": st.checkbox("EMA 20/50/200", True),
             "vwap": st.checkbox("VWAP 成本線", True),
             "poc": st.checkbox("POC 籌碼密集區", True),
-            "star": st.checkbox("⭐ 1~5級星標", True)
+            "star": st.checkbox("★ 1~5級星標數字", True)
         }
     with st.expander("🎛️ Multi Kernel 與風控參數", False):
         mkr_kernel = st.selectbox("Kernel 核函數", KERNEL_LIST, index=0)
@@ -117,13 +117,17 @@ if "K線看盤" in mode:
     chg = lat['close'] - prv['close']; chg_pct = (chg / prv['close'] * 100) if prv['close'] > 0 else 0
     fg = lat['FEAR_GREED']; fg_lbl = "極度貪婪" if fg >= 75 else ("貪婪" if fg >= 55 else ("極度恐懼 💀" if fg <= 25 else ("恐懼" if fg <= 45 else "中性")))
     p_col = "#f23645" if chg >= 0 else "#089981"
-    st.markdown(f"<div class='tv-bar'><div><b style='font-size:1.1rem;'>{format_sym_name(tk)}</b> <span style='background:#eef2ff;color:#2962ff;padding:2px 6px;border-radius:4px;font-size:.8rem;'>{tf} ｜ Kernel:{mkr_kernel}</span></div><div><b style='font-size:1.15rem;color:{p_col};'>{lat['close']:.2f}</b> <span style='color:{p_col};font-size:.9rem;'>({chg:+.2f} / {chg_pct:+.2f}%)</span></div><div style='font-size:.85rem;'>情緒：<b>{fg}</b> ({fg_lbl})</div></div>", unsafe_allow_html=True)
+    st.markdown(f"<div class='tv-bar'><div><b style='font-size:1.1rem;'>{format_sym_name(tk)}</b> <span style='background:#eef2ff;color:#2962ff;padding:2px 6px;border-radius:4px;font-size:.8rem;'>{tf} ｜ SQZ爆發指數:{lv['sqz_idx']}</span></div><div><b style='font-size:1.15rem;color:{p_col};'>{lat['close']:.2f}</b> <span style='color:{p_col};font-size:.9rem;'>({chg:+.2f} / {chg_pct:+.2f}%)</span></div><div style='font-size:.85rem;'>情緒：<b>{fg}</b> ({fg_lbl})</div></div>", unsafe_allow_html=True)
+
+    # 4個核心看板欄位：停利與停損合併為同一欄，新增全參數各時間段多空預測欄
     m = st.columns(4)
     m[0].metric("全策略研判", lv["regime"], f"多{lv['bull_cnt']}票 vs 空{lv['bear_cnt']}票")
-    m[1].metric("做多建議進場", f"{lv['pred_entry']}", lv["action"])
-    m[2].metric("上方停利 (+5%)", f"{lv['pred_target']}", f"第二目標 {lv['pred_tp2']}")
-    m[3].metric("下方停損 (-3%) / POC", f"{lv['pred_stop']} / {lv['poc']}")
-    st.caption(f"🔍 6大策略共振：{lv['detail']} ｜ 手機可單指左右拖曳、雙指縮放")
+    m[1].metric("做多建議進場", f"{lv['pred_entry']}", f"POC籌碼支撐 {lv['poc']}")
+    m[2].metric("停利(+5%) / 停損(-3%)", f"{lv['pred_target']} / {lv['pred_stop']}", f"第二目標 {lv['pred_tp2']}")
+    m[3].metric("全參數時段預測", lv["short_session"], "早盤 / 盤中 / 尾盤")
+
+    st.markdown(f"<div class='sess-bar'>⏱️ <b>全參數各時間段預測：</b>{lv['session_summary']}</div>", unsafe_allow_html=True)
+    st.caption(f"🔍 6大指標明細：{lv['detail']} ｜ 主圖標示：★1~5=買賣星級、◆數字=SQZMOM爆發指數、💀=極度恐懼")
     st.plotly_chart(build_tv_chart(pdf, obs, k_boxes, lv, cstyle, cfg), use_container_width=True, config={"scrollZoom": True, "displayModeBar": True, "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d", "toImage"]})
 
 elif "AI 隔日當沖標的" in mode:
