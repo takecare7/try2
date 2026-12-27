@@ -1,5 +1,6 @@
 import streamlit as st
 import pandas as pd
+import time
 from datetime import datetime, timedelta
 from quant_data import TW_TZ, get_now_tw_str, format_sym_name, fetch_weekly_hot_stocks, fetch_history_raw
 from quant_chips import fetch_institutional_period_chips, fetch_twse_top25_raw, fetch_prev_day_trading_top
@@ -8,7 +9,7 @@ from quant_backtest import run_single_stock_backtest, run_weekly_single_reset_ba
 from quant_chart import build_tv_chart
 from quant_news import fetch_global_bigdata_intel
 
-st.set_page_config(page_title="TradingView 亮色量化 V25.0", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="TradingView 亮色量化 V26.0", layout="wide", initial_sidebar_state="collapsed")
 st.markdown("<style>.stApp{background:#fff;color:#131722;}section[data-testid='stSidebar']{background:#f8fafc;}.block-container{padding:.35rem .6rem 1rem .6rem!important;}div[data-testid='stMetric']{background:#f8fafc;border:1px solid #e0e3eb;border-radius:6px;padding:4px 8px;}div[data-testid='stMetricValue']{font-size:1.0rem!important;font-weight:700;}.tv-bar{background:#f8fafc;border:1px solid #e0e3eb;border-radius:8px;padding:6px 10px;margin-bottom:6px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;}.sess-bar{background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;padding:5px 10px;margin-bottom:6px;font-size:.86rem;color:#14532d;}</style>", unsafe_allow_html=True)
 
 @st.cache_data(ttl=300)
@@ -52,9 +53,9 @@ KERNEL_LIST = [
 ]
 
 with st.sidebar:
-    st.caption(f"🕒 {get_now_tw_str()} ｜ V25.0")
+    st.caption(f"🕒 {get_now_tw_str()} ｜ V26.0 (10秒自動更新)")
     sb_mode = st.radio("🧭 功能切換", PAGES, key="nav_radio")
-    if st.button("🔄 立即更新最新行情", use_container_width=True): st.cache_data.clear(); st.rerun()
+    if st.button("🔄 立即強制清除快取", use_container_width=True): st.cache_data.clear(); st.rerun()
     cstyle = st.radio("K線配色", ["台股（紅漲綠跌）", "美股（綠漲紅跌）"])
     preset = st.radio("🎨 主圖疊加模式", ["🌊 僅卡爾曼趨勢", "🧱 僅 LuxAlgo 訂單塊", "⚡ 雙開：卡爾曼＋訂單塊", "🛠️ 自訂"], index=2)
     with st.expander("📊 細部指標開關", False):
@@ -87,7 +88,7 @@ with st.sidebar:
 
 top_c1, top_c2 = st.columns([4, 1])
 mode = top_c1.selectbox("切換功能", PAGES, index=PAGES.index(sb_mode), label_visibility="collapsed")
-if top_c2.button("🔄 刷新最新", use_container_width=True): st.cache_data.clear(); st.rerun()
+if top_c2.button("⚡ 立即刷新", use_container_width=True): st.cache_data.clear(); st.rerun()
 
 def symbol_selector(kp, idx=0):
     c1, c2 = st.columns([1.3, 1.0])
@@ -117,18 +118,22 @@ if "K線看盤" in mode:
     chg = lat['close'] - prv['close']; chg_pct = (chg / prv['close'] * 100) if prv['close'] > 0 else 0
     fg = lat['FEAR_GREED']; fg_lbl = "極度貪婪" if fg >= 75 else ("貪婪" if fg >= 55 else ("極度恐懼 💀" if fg <= 25 else ("恐懼" if fg <= 45 else "中性")))
     p_col = "#f23645" if chg >= 0 else "#089981"
-    st.markdown(f"<div class='tv-bar'><div><b style='font-size:1.1rem;'>{format_sym_name(tk)}</b> <span style='background:#eef2ff;color:#2962ff;padding:2px 6px;border-radius:4px;font-size:.8rem;'>{tf} ｜ SQZ爆發指數:{lv['sqz_idx']}</span></div><div><b style='font-size:1.15rem;color:{p_col};'>{lat['close']:.2f}</b> <span style='color:{p_col};font-size:.9rem;'>({chg:+.2f} / {chg_pct:+.2f}%)</span></div><div style='font-size:.85rem;'>情緒：<b>{fg}</b> ({fg_lbl})</div></div>", unsafe_allow_html=True)
+    st.markdown(f"<div class='tv-bar'><div><b style='font-size:1.1rem;'>{format_sym_name(tk)}</b> <span style='background:#eef2ff;color:#2962ff;padding:2px 6px;border-radius:4px;font-size:.8rem;'>{tf} ｜ SQZ爆發指數:{lv['sqz_idx']} ｜ 🔄 每10秒自動更新</span></div><div><b style='font-size:1.15rem;color:{p_col};'>{lat['close']:.2f}</b> <span style='color:{p_col};font-size:.9rem;'>({chg:+.2f} / {chg_pct:+.2f}%)</span></div><div style='font-size:.85rem;'>情緒：<b>{fg}</b> ({fg_lbl}) ｜ 更新：{get_now_tw_str()[-8:]}</div></div>", unsafe_allow_html=True)
 
-    # 4個核心看板欄位：停利與停損合併為同一欄，新增全參數各時間段多空預測欄
+    # 4個核心看板欄位：全參數時段預測已挪至「全策略研判」正右邊
     m = st.columns(4)
     m[0].metric("全策略研判", lv["regime"], f"多{lv['bull_cnt']}票 vs 空{lv['bear_cnt']}票")
-    m[1].metric("做多建議進場", f"{lv['pred_entry']}", f"POC籌碼支撐 {lv['poc']}")
-    m[2].metric("停利(+5%) / 停損(-3%)", f"{lv['pred_target']} / {lv['pred_stop']}", f"第二目標 {lv['pred_tp2']}")
-    m[3].metric("全參數時段預測", lv["short_session"], "早盤 / 盤中 / 尾盤")
+    m[1].metric("全參數時段預測", lv["short_session"], "早盤 / 盤中 / 尾盤")
+    m[2].metric("做多建議進場", f"{lv['pred_entry']}", f"POC籌碼支撐 {lv['poc']}")
+    m[3].metric("停利(+5%) / 停損(-3%)", f"{lv['pred_target']} / {lv['pred_stop']}", f"第二目標 {lv['pred_tp2']}")
 
     st.markdown(f"<div class='sess-bar'>⏱️ <b>全參數各時間段預測：</b>{lv['session_summary']}</div>", unsafe_allow_html=True)
     st.caption(f"🔍 6大指標明細：{lv['detail']} ｜ 主圖標示：★1~5=買賣星級、◆數字=SQZMOM爆發指數、💀=極度恐懼")
     st.plotly_chart(build_tv_chart(pdf, obs, k_boxes, lv, cstyle, cfg), use_container_width=True, config={"scrollZoom": True, "displayModeBar": True, "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d", "toImage"]})
+
+    # 預設常駐每 10 秒自動輪詢刷新（與快取 TTL 同步）
+    time.sleep(10)
+    st.rerun()
 
 elif "AI 隔日當沖標的" in mode:
     st.subheader("🤖 AI 隔日當沖標的推薦（結合最後營業日法人/自營商籌碼＋個股與ETF）")
@@ -198,7 +203,7 @@ elif "全網域大數據情報中心" in mode:
             use_container_width=True, hide_index=True
         )
     else:
-        st.info("目前暫無抓取到最新網路情報，請點擊右上角「刷新最新」重試。")
+        st.info("目前暫無抓取到最新網路情報，請點擊右上角「立即刷新」重試。")
 
 elif "主力雷達" in mode:
     td = datetime.now(TW_TZ).date(); fc1, fc2 = st.columns([1.4, 1.0])
