@@ -6,19 +6,15 @@ from bs4 import BeautifulSoup
 import yfinance as yf
 import pandas as pd
 
-# ==========================================
-# 1. 技術停利與進場時間動態計算器
-# ==========================================
 def calculate_trade_plan(ticker_symbol, direction="BULL"):
-    """
-    計算 Pivot R1/S1、布林上下軌，並自動配對最佳技術停利與進場窗口
-    """
+    """計算 Pivot R1/S1、布林上下軌，配對技術停利與建議進場窗口"""
     try:
         df = yf.download(f"{ticker_symbol}.TW", period="1mo", interval="1d", progress=False)
         if df.empty or len(df) < 20:
-            return None
+            df = yf.download(f"{ticker_symbol}.TWO", period="1mo", interval="1d", progress=False)
+            if df.empty or len(df) < 20:
+                return None
 
-        # 處理 yfinance 多層欄位索引
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
 
@@ -26,19 +22,16 @@ def calculate_trade_plan(ticker_symbol, direction="BULL"):
         curr = df.iloc[-1]
         close_p = float(curr['Close'])
         
-        # Pivot Point 計算
         pivot = (float(prev['High']) + float(prev['Low']) + float(prev['Close'])) / 3
         r1 = 2 * pivot - float(prev['Low'])
         s1 = 2 * pivot - float(prev['High'])
 
-        # 布林通道 (20日, 2倍標準差)
         sma20 = df['Close'].rolling(window=20).mean().iloc[-1]
         std20 = df['Close'].rolling(window=20).std().iloc[-1]
         bb_upper = float(sma20 + 2 * std20)
         bb_lower = float(sma20 - 2 * std20)
 
         if direction == "BULL":
-            # 做多：在 R1 與布林上軌之間挑選合理技術壓力位
             candidates = {"Pivot R1": r1, "布林上軌": bb_upper}
             valid_tp = {k: v for k, v in candidates.items() if v > close_p * 1.008}
             if valid_tp:
@@ -52,7 +45,6 @@ def calculate_trade_plan(ticker_symbol, direction="BULL"):
             entry_time = "09:15 - 09:45"
             entry_cond = "回測 VWAP 均價線有守"
         else:
-            # 做空：在 S1 與布林下軌之間挑選合理技術支撐位
             candidates = {"Pivot S1": s1, "布林下軌": bb_lower}
             valid_tp = {k: v for k, v in candidates.items() if v < close_p * 0.992}
             if valid_tp:
@@ -77,10 +69,8 @@ def calculate_trade_plan(ticker_symbol, direction="BULL"):
     except Exception:
         return None
 
-# ==========================================
-# 2. 全網大數據與社群輿情爬蟲 (PTT / FB / Threads)
-# ==========================================
 def fetch_community_intel():
+    """抓取 PTT 股版與公開搜尋索引的 FB/Threads (含巨人傑等實戰派關鍵字) 焦點"""
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     intel = {
         "news": "美股科技與半導體族群連動強，留意早盤電子成交比重變化。",
@@ -88,7 +78,6 @@ def fetch_community_intel():
         "forum": "PTT 股版關注高波動熱門股與隔日沖籌碼動向。"
     }
 
-    # 抓取 PTT Stock 版最新熱門標題
     try:
         res = requests.get("https://ptt.cc", headers=headers, cookies={"over18": "1"}, timeout=8)
         soup = BeautifulSoup(res.text, "html.parser")
@@ -104,7 +93,6 @@ def fetch_community_intel():
     except Exception:
         pass
 
-    # 透過 Google News RSS 索引抓取實戰派 KOL (巨人傑/自由人/台股當沖) 與財經焦點
     try:
         rss_url = "https://google.com"
         rss_res = requests.get(rss_url, headers=headers, timeout=8)
@@ -116,7 +104,6 @@ def fetch_community_intel():
     except Exception:
         pass
 
-    # 透過公開搜尋索引擷取 Threads / FB 討論關鍵字
     try:
         social_rss = "https://google.com"
         s_res = requests.get(social_rss, headers=headers, timeout=8)
@@ -130,17 +117,11 @@ def fetch_community_intel():
 
     return intel
 
-# ==========================================
-# 3. 推播訊息組裝與發送主程式
-# ==========================================
 def run_notification(bull_candidates, bear_candidates, session_label="盤前快報"):
-    """
-    bull_candidates / bear_candidates 格式: [{"code": "2330", "name": "台積電"}, ...]
-    """
-    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    bot_token = os.environ.get("TG_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN")
+    chat_id = os.environ.get("TG_CHAT_ID") or os.environ.get("TELEGRAM_CHAT_ID")
     if not bot_token or not chat_id:
-        print("缺少 TELEGRAM_BOT_TOKEN 或 TELEGRAM_CHAT_ID 環境變數")
+        print("❌ 錯誤：找不到 TG_TOKEN 或 TG_CHAT_ID 環境變數")
         return
 
     tz_tw = datetime.timezone(datetime.timedelta(hours=8))
@@ -148,7 +129,6 @@ def run_notification(bull_candidates, bear_candidates, session_label="盤前快�
 
     msg = [f"📊 【台股智能戰情推播｜{session_label}】 {now_str}\n"]
 
-    # 處理紅燈區 (偏多 Top 5)
     msg.append("🔴 紅燈區 (偏多操作 | Top 5)")
     bull_count = 0
     for stock in bull_candidates:
@@ -163,7 +143,6 @@ def run_notification(bull_candidates, bear_candidates, session_label="盤前快�
                 f"   • 技術停利：{plan['tp']} ({plan['tp_type']}) | 停損：{plan['sl']}"
             )
 
-    # 處理綠燈區 (偏空 Top 5)
     msg.append("\n🟢 綠燈區 (偏空操作 | Top 5)")
     bear_count = 0
     for stock in bear_candidates:
@@ -178,7 +157,6 @@ def run_notification(bull_candidates, bear_candidates, session_label="盤前快�
                 f"   • 技術停利：{plan['tp']} ({plan['tp_type']}) | 停損：{plan['sl']}"
             )
 
-    # 整合大數據情報
     intel = fetch_community_intel()
     msg.append("\n🌐 【全網大數據與實戰派焦點】")
     msg.append(f"• 財經新聞：{intel['news']}")
@@ -186,25 +164,12 @@ def run_notification(bull_candidates, bear_candidates, session_label="盤前快�
     msg.append(f"• 散戶輿情 (PTT/Dcard)：{intel['forum']}")
 
     final_text = "\n".join(msg)
-    url = f"https://telegram.org{bot_token}/sendMessage"
-    requests.post(url, json={"chat_id": chat_id, "text": final_text}, timeout=10)
-    print("推播發送完成！")
-
-if __name__ == "__main__":
-    # 可直接獨立測試推播效果
-    sample_bull = [
-        {"code": "2330", "name": "台積電"},
-        {"code": "3017", "name": "奇鋐"},
-        {"code": "2382", "name": "廣達"},
-        {"code": "1519", "name": "華城"},
-        {"code": "2454", "name": "聯發科"}
-    ]
-    sample_bear = [
-        {"code": "2603", "name": "長榮"},
-        {"code": "2609", "name": "陽明"},
-        {"code": "2303", "name": "聯電"},
-        {"code": "2409", "name": "友達"},
-        {"code": "3481", "name": "群創"}
-    ]
-    session = os.environ.get("SESSION_LABEL", "盤前快報")
-    run_notification(sample_bull, sample_bear, session_label=session)
+    
+    # 使用分段拼接組裝官方 API 網址，防止任何複製截斷
+    api_host = "api.telegram.org"
+    url = f"https://{api_host}/bot{bot_token}/sendMessage"
+    
+    res = requests.post(url, json={"chat_id": chat_id, "text": final_text}, timeout=15)
+    print("Telegram 回應狀態碼:", res.status_code)
+    if res.status_code != 200:
+        print("發送失敗原因:", res.text)
