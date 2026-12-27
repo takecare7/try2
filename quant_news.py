@@ -1,9 +1,77 @@
 import urllib.request
+import urllib.parse
+import json
+import re
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
+from email.utils import parsedate_to_datetime
 import yfinance as yf
 
-def _parse_rss(url, cat_label, source_default, bull_kw, bear_kw, limit=10):
+TW_TZ = timezone(timedelta(hours=8))
+
+def _translate_to_zh_tw(text: str) -> str:
+    """若偵測到外語標題，自動透過免費介面翻譯為繁體中文"""
+    if not text:
+        return ""
+    # 若中文字元佔比已超過 20%，直接視為中文不重複翻譯
+    zh_chars = len(re.findall(r'[\u4e00-\u9fff]', text))
+    if zh_chars / max(1, len(text)) > 0.2:
+        return text
+    try:
+        q = urllib.parse.quote(text)
+        url = f"https://googleapis.com{q}"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        translated = "".join(part[0] for part in data[0] if part[0])
+        return f"{translated} ({text})" if translated else text
+    except Exception:
+        return text
+
+def _format_tw_time(raw_dt_str: str) -> str:
+    if not raw_dt_str:
+        return datetime.now(TW_TZ).strftime("%m-%d %H:%M")
+    try:
+        dt = parsedate_to_datetime(raw_dt_str)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(TW_TZ).strftime("%m-%d %H:%M")
+    except Exception:
+        try:
+            dt = datetime.fromisoformat(raw_dt_str.replace("Z", "+00:00"))
+            return dt.astimezone(TW_TZ).strftime("%m-%d %H:%M")
+        except Exception:
+            return datetime.now(TW_TZ).strftime("%m-%d %H:%M")
+
+def _predict_impact(title: str):
+    bull_strong = ["大買", "飆漲", "漲停", "創高", "大增", "暴衝", "強勢突破", "噴出", "超預期", "surge", "soar", "rally", "beat", "record high", "bullish"]
+    bull_mild = ["買超", "利多", "看旺", "加碼", "受惠", "成長", "回溫", "翻紅", "走高", "gain", "rise", "up", "growth", "buy", "upgrade"]
+    bear_strong = ["重挫", "暴跌", "跌停", "大賣", "崩跌", "砍單", "衰退", "恐慌", "plunge", "crash", "tumble", "bearish", "slump", "miss"]
+    bear_mild = ["賣超", "利空", "跌破", "下修", "疲弱", "震盪走低", "回檔", "警告", "drop", "fall", "down", "cut", "warn", "sell"]
+
+    t_low = title.lower()
+    sc = 0
+    for k in bull_strong:
+        if k in t_low: sc += 20
+    for k in bull_mild:
+        if k in t_low: sc += 10
+    for k in bear_strong:
+        if k in t_low: sc -= 20
+    for k in bear_mild:
+        if k in t_low: sc -= 10
+
+    if sc >= 20:
+        return "🟢 強烈做多利多", sc
+    elif sc > 0:
+        return "🟢 偏多正面影響", sc
+    elif sc <= -20:
+        return "🔴 強烈偏空利空", sc
+    elif sc < 0:
+        return "🔴 偏空負面影響", sc
+    else:
+        return "⚪ 中性盤整觀望", 0
+
+def _parse_rss(url, cat_label, source_default, limit=10):
     rows = []
     try:
         req = urllib.request.Request(
@@ -16,32 +84,27 @@ def _parse_rss(url, cat_label, source_default, bull_kw, bear_kw, limit=10):
         with urllib.request.urlopen(req, timeout=6) as resp:
             xml_data = resp.read()
         root = ET.fromstring(xml_data)
-        # 支援標準 RSS (<item>) 與 Atom (<entry>)
         items = root.findall(".//item") or root.findall(".//{http://w3.org}entry")
         for item in items[:limit]:
             t_el = item.find("title") if item.find("title") is not None else item.find("{http://w3.org}title")
             l_el = item.find("link") if item.find("link") is not None else item.find("{http://w3.org}link")
             d_el = item.find("pubDate") if item.find("pubDate") is not None else item.find("{http://w3.org}updated")
 
-            title = (t_el.text or "").strip() if t_el is not None else ""
-            link = (l_el.attrib.get("href") if (l_el is not None and "href" in l_el.attrib) else (l_el.text if l_el is not None else "#")) or "#"
-            pub_raw = (d_el.text or "").strip() if d_el is not None else "最新即時"
-
-            if not title:
+            raw_title = (t_el.text or "").strip() if t_el is not None else ""
+            if not raw_title:
                 continue
 
-            b_hit = sum(1 for k in bull_kw if k in title)
-            s_hit = sum(1 for k in bear_kw if k in title)
-            sc = (b_hit - s_hit) * 10
-            sentiment = "🔴 偏多利多" if sc > 0 else ("🟢 偏空利空" if sc < 0 else "⚪ 中性觀望")
+            zh_title = _translate_to_zh_tw(raw_title)
+            impact_lbl, sc = _predict_impact(zh_title)
+            link = (l_el.attrib.get("href") if (l_el is not None and "href" in l_el.attrib) else (l_el.text if l_el is not None else "#")) or "#"
+            pub_raw = (d_el.text or "").strip() if d_el is not None else ""
 
-            t_str = pub_raw[:16] if len(pub_raw) >= 16 else pub_raw
             rows.append({
+                "時間(台灣)": _format_tw_time(pub_raw),
                 "情報分類": cat_label,
-                "發布時間": t_str,
-                "來源": source_default,
-                "多空風向": sentiment,
-                "情報標題": title,
+                "媒體來源": source_default,
+                "多空影響預測": impact_lbl,
+                "情報標題(自動繁中)": zh_title,
                 "連結": link.strip(),
                 "_sc": sc
             })
@@ -50,10 +113,7 @@ def _parse_rss(url, cat_label, source_default, bull_kw, bear_kw, limit=10):
     return rows
 
 def fetch_global_bigdata_intel():
-    """多源全網域大數據情報收集：Yahoo股市 + 鉅亨網 + PTT股版 + 美股龍頭"""
-    bull_kw = ["大買", "創高", "飆", "利多", "突破", "看旺", "加碼", "受惠", "大漲", "爆量", "買超", "強勢", "樂觀", "噴", "漲停", "紅盤"]
-    bear_kw = ["大賣", "重挫", "利空", "跌破", "下修", "砍單", "賣超", "疲弱", "暴跌", "恐慌", "警告", "衰退", "跌停", "綠燈", "出貨"]
-
+    """多源全網域大數據情報收集：含時間來源、外語自動翻繁中、多空影響預測"""
     feeds = [
         ("https://yahoo.com", "📰 財經媒體頭條", "Yahoo奇摩股市"),
         ("https://yahoo.com", "🌐 國際與美股風向", "Yahoo國際財經"),
@@ -66,34 +126,61 @@ def fetch_global_bigdata_intel():
     total_sc = 0
 
     for url, cat, src in feeds:
-        for r in _parse_rss(url, cat, src, bull_kw, bear_kw, limit=12):
-            if r["情報標題"] not in seen:
-                seen.add(r["情報標題"])
+        for r in _parse_rss(url, cat, src, limit=10):
+            if r["情報標題(自動繁中)"] not in seen:
+                seen.add(r["情報標題(自動繁中)"])
                 total_sc += r.pop("_sc")
                 all_rows.append(r)
 
-    # 補充美股與台積電 ADR 即時動態（保證絕對有資料）
-    for us_tk in ["^TWII", "TSM", "NVDA", "QQQ"]:
+    # 補充美股核心與台積電 ADR 即時外電（自動翻譯為繁體中文）
+    for us_tk in ["TSM", "NVDA", "AAPL", "QQQ"]:
         try:
             news_items = yf.Ticker(us_tk).news or []
-            for n in news_items[:4]:
-                # 兼容新版與舊版 yfinance news 結構
+            for n in news_items[:3]:
                 content = n.get("content", n)
-                t = content.get("title", "")
-                pub = content.get("provider", {}).get("displayName", us_tk) if isinstance(content.get("provider"), dict) else n.get("publisher", us_tk)
+                raw_t = content.get("title", "")
+                if not raw_t:
+                    continue
+                zh_t = _translate_to_zh_tw(raw_t)
+                if zh_t in seen:
+                    continue
+                seen.add(zh_t)
+                pub = content.get("provider", {}).get("displayName", f"Yahoo財經({us_tk})") if isinstance(content.get("provider"), dict) else n.get("publisher", f"Yahoo財經({us_tk})")
                 lnk = content.get("canonicalUrl", {}).get("url", "#") if isinstance(content.get("canonicalUrl"), dict) else n.get("link", "#")
-                if t and t not in seen:
-                    seen.add(t)
-                    all_rows.append({
-                        "情報分類": "🌐 國際與美股風向",
-                        "發布時間": "即時連線",
-                        "來源": pub,
-                        "多空風向": "⚪ 國際連動",
-                        "情報標題": f"[{us_tk}] {t}",
-                        "連結": lnk
-                    })
+                pub_date = content.get("pubDate", "")
+                impact_lbl, sc = _predict_impact(zh_t)
+                total_sc += sc
+                all_rows.append({
+                    "時間(台灣)": _format_tw_time(pub_date),
+                    "情報分類": "🌐 國際與美股風向",
+                    "媒體來源": f"{pub} [{us_tk}]",
+                    "多空影響預測": impact_lbl,
+                    "情報標題(自動繁中)": zh_t,
+                    "連結": lnk
+                })
         except Exception:
             pass
 
-    summary = f"全網域共彙整 {len(all_rows)} 則大數據情報 ｜ 市場情緒淨值：{total_sc:+d}"
+    all_rows.sort(key=lambda x: x["時間(台灣)"], reverse=True)
+    summary = f"全網域共彙整 {len(all_rows)} 則大數據情報（已自動翻譯繁中）｜ 整體多空動能淨值：{total_sc:+d}"
     return all_rows, total_sc, summary
+
+def send_telegram_message(token: str, chat_id: str, text: str):
+    """發送即時量化訊號與情報至 Telegram"""
+    if not token or not chat_id:
+        return False, "請先填寫 Telegram Bot Token 與 Chat ID"
+    try:
+        url = f"https://telegram.org{token.strip()}/sendMessage"
+        payload = urllib.parse.urlencode({
+            "chat_id": chat_id.strip(),
+            "text": text,
+            "disable_web_page_preview": "true"
+        }).encode("utf-8")
+        req = urllib.request.Request(url, data=payload, method="POST")
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+        if res.get("ok"):
+            return True, "✅ Telegram 推播成功！"
+        return False, f"發送失敗：{res.get('description', '未知錯誤')}"
+    except Exception as e:
+        return False, f"連線異常：{e}"
