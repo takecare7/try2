@@ -7,9 +7,9 @@ from quant_chips import fetch_institutional_period_chips, fetch_twse_top25_raw, 
 from quant_engine import compute_indicators, compute_luxalgo_msb_ob, compute_kalman_trend_levels, analyze_full_strategy_consensus, scan_realtime_swing_signals, generate_ai_nextday_daytrade_picks
 from quant_backtest import run_single_stock_backtest, run_weekly_single_reset_backtest, run_weekly_ai_auto_backtest
 from quant_chart import build_tv_chart
-from quant_news import fetch_global_bigdata_intel
+from quant_news import fetch_global_bigdata_intel, send_telegram_message
 
-st.set_page_config(page_title="TradingView 亮色量化 V26.0", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="TradingView 亮色量化 V27.0", layout="wide", initial_sidebar_state="collapsed")
 st.markdown("<style>.stApp{background:#fff;color:#131722;}section[data-testid='stSidebar']{background:#f8fafc;}.block-container{padding:.35rem .6rem 1rem .6rem!important;}div[data-testid='stMetric']{background:#f8fafc;border:1px solid #e0e3eb;border-radius:6px;padding:4px 8px;}div[data-testid='stMetricValue']{font-size:1.0rem!important;font-weight:700;}.tv-bar{background:#f8fafc;border:1px solid #e0e3eb;border-radius:8px;padding:6px 10px;margin-bottom:6px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;}.sess-bar{background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;padding:5px 10px;margin-bottom:6px;font-size:.86rem;color:#14532d;}</style>", unsafe_allow_html=True)
 
 @st.cache_data(ttl=300)
@@ -36,6 +36,10 @@ def c_hist(s, tf, sd, ed, p): return fetch_history_raw(s, tf, sd, ed, p)
 @st.cache_data(ttl=300)
 def c_global_intel(): return fetch_global_bigdata_intel()
 
+# 讀取 Secrets 或側邊欄輸入的 Telegram 設定
+default_tg_token = st.secrets.get("TG_TOKEN", "") if hasattr(st, "secrets") else ""
+default_tg_chat = st.secrets.get("TG_CHAT_ID", "") if hasattr(st, "secrets") else ""
+
 hot_list = c_hot()
 PAGES = [
     "📈 TradingView K線看盤",
@@ -53,9 +57,17 @@ KERNEL_LIST = [
 ]
 
 with st.sidebar:
-    st.caption(f"🕒 {get_now_tw_str()} ｜ V26.0 (10秒自動更新)")
+    st.caption(f"🕒 {get_now_tw_str()} ｜ V27.0")
     sb_mode = st.radio("🧭 功能切換", PAGES, key="nav_radio")
     if st.button("🔄 立即強制清除快取", use_container_width=True): st.cache_data.clear(); st.rerun()
+
+    with st.expander("📲 Telegram 機器人連動設定", False):
+        tg_token = st.text_input("Bot Token", value=default_tg_token, type="password", placeholder="貼上 @BotFather 給的 Token")
+        tg_chat_id = st.text_input("Chat ID", value=default_tg_chat, placeholder="貼上 @userinfobot 給的數字 ID")
+        if st.button("🔔 發送測試訊息到 Telegram", use_container_width=True):
+            ok, msg = send_telegram_message(tg_token, tg_chat_id, f"✅ 量化看盤系統連線成功！\n時間：{get_now_tw_str()}")
+            st.success(msg) if ok else st.error(msg)
+
     cstyle = st.radio("K線配色", ["台股（紅漲綠跌）", "美股（綠漲紅跌）"])
     preset = st.radio("🎨 主圖疊加模式", ["🌊 僅卡爾曼趨勢", "🧱 僅 LuxAlgo 訂單塊", "⚡ 雙開：卡爾曼＋訂單塊", "🛠️ 自訂"], index=2)
     with st.expander("📊 細部指標開關", False):
@@ -120,18 +132,22 @@ if "K線看盤" in mode:
     p_col = "#f23645" if chg >= 0 else "#089981"
     st.markdown(f"<div class='tv-bar'><div><b style='font-size:1.1rem;'>{format_sym_name(tk)}</b> <span style='background:#eef2ff;color:#2962ff;padding:2px 6px;border-radius:4px;font-size:.8rem;'>{tf} ｜ SQZ爆發指數:{lv['sqz_idx']} ｜ 🔄 每10秒自動更新</span></div><div><b style='font-size:1.15rem;color:{p_col};'>{lat['close']:.2f}</b> <span style='color:{p_col};font-size:.9rem;'>({chg:+.2f} / {chg_pct:+.2f}%)</span></div><div style='font-size:.85rem;'>情緒：<b>{fg}</b> ({fg_lbl}) ｜ 更新：{get_now_tw_str()[-8:]}</div></div>", unsafe_allow_html=True)
 
-    # 4個核心看板欄位：全參數時段預測已挪至「全策略研判」正右邊
     m = st.columns(4)
     m[0].metric("全策略研判", lv["regime"], f"多{lv['bull_cnt']}票 vs 空{lv['bear_cnt']}票")
     m[1].metric("全參數時段預測", lv["short_session"], "早盤 / 盤中 / 尾盤")
     m[2].metric("做多建議進場", f"{lv['pred_entry']}", f"POC籌碼支撐 {lv['poc']}")
     m[3].metric("停利(+5%) / 停損(-3%)", f"{lv['pred_target']} / {lv['pred_stop']}", f"第二目標 {lv['pred_tp2']}")
 
-    st.markdown(f"<div class='sess-bar'>⏱️ <b>全參數各時間段預測：</b>{lv['session_summary']}</div>", unsafe_allow_html=True)
+    sc1, sc2 = st.columns([4.5, 1])
+    sc1.markdown(f"<div class='sess-bar'>⏱️ <b>全參數各時間段預測：</b>{lv['session_summary']}</div>", unsafe_allow_html=True)
+    if sc2.button("📲 推播此檔訊號", use_container_width=True):
+        tg_msg = f"📈 【量化看盤訊號】{format_sym_name(tk)} ({tf})\n現價：{lat['close']:.2f} ({chg_pct:+.2f}%)\n研判：{lv['regime']}\n做多進場：{lv['pred_entry']}\n停利(+5%)：{lv['pred_target']} ｜ 停損(-3%)：{lv['pred_stop']}\nSQZ爆發指數：{lv['sqz_idx']}\n{lv['session_summary']}"
+        ok, res_m = send_telegram_message(tg_token, tg_chat_id, tg_msg)
+        st.toast(res_m)
+
     st.caption(f"🔍 6大指標明細：{lv['detail']} ｜ 主圖標示：★1~5=買賣星級、◆數字=SQZMOM爆發指數、💀=極度恐懼")
     st.plotly_chart(build_tv_chart(pdf, obs, k_boxes, lv, cstyle, cfg), use_container_width=True, config={"scrollZoom": True, "displayModeBar": True, "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d", "toImage"]})
 
-    # 預設常駐每 10 秒自動輪詢刷新（與快取 TTL 同步）
     time.sleep(10)
     st.rerun()
 
@@ -144,9 +160,19 @@ elif "AI 隔日當沖標的" in mode:
             bc, sc, cstat = c_chips_smart(1, td)
             dt_df, _ = c_prev_dt()
             ai_picks_df = generate_ai_nextday_daytrade_picks(bc, sc, dt_df)
+        st.session_state["last_ai_picks"] = (ai_picks_df, cstat)
+
+    if "last_ai_picks" in st.session_state:
+        ai_picks_df, cstat = st.session_state["last_ai_picks"]
         st.caption(f"📊 籌碼基準：{cstat}")
         if not ai_picks_df.empty:
             st.dataframe(ai_picks_df, use_container_width=True, hide_index=True)
+            if st.button("📲 一鍵推播「AI 隔日當沖精選名單」到 Telegram", use_container_width=True):
+                lines = [f"🤖 【AI 隔日當沖推薦】({cstat})"]
+                for _, r in ai_picks_df.head(6).iterrows():
+                    lines.append(f"• {r['標的']}｜{r['隔日AI策略']}｜進:{r['參考進場價']} 利:{r['停利價(+5%)']} 損:{r['停損價(-3%)']}")
+                ok, res_m = send_telegram_message(tg_token, tg_chat_id, "\n".join(lines))
+                st.success(res_m) if ok else st.error(res_m)
         else:
             st.warning("目前無符合嚴格法人與量能條件之標的。")
 
@@ -188,17 +214,25 @@ elif "純量價回測模型" in mode:
             if not wdf.empty: st.metric("累計淨損益", f"{int(wdf['淨損益'].sum()):+,} 元"); st.dataframe(wdf, use_container_width=True, hide_index=True)
 
 elif "全網域大數據情報中心" in mode:
-    st.subheader("🌐 全網域大數據情報中心（台股大盤／財經媒體／PTT社群／國際美股）")
-    with st.spinner("正在全網域掃描最新財經新聞、社群熱議與國際風向..."):
+    st.subheader("🌐 全網域大數據情報中心（台股／國際外電自動繁中／多空影響預測）")
+    with st.spinner("正在全網域掃描新聞並將外語自動翻譯成繁體中文..."):
         intel_rows, _, summary_txt = c_global_intel()
-    st.caption(f"📡 {summary_txt}（獨立分析，不干擾回測模型）")
-    cat_pick = st.radio("情報分類檢視", ["全部情報", "📰 財經媒體頭條", "💬 社群 / 小道熱議", "🌐 國際與美股風向"], horizontal=True)
+    ic1, ic2 = st.columns([4, 1])
+    ic1.caption(f"📡 {summary_txt}")
+    if ic2.button("📲 推播頭條到 TG", use_container_width=True) and intel_rows:
+        top_lines = [f"🌐 【全網域大數據重點情報】"]
+        for r in intel_rows[:6]:
+            top_lines.append(f"[{r['時間(台灣)']}] {r['多空影響預測']}｜{r['媒體來源']}\n{r['情報標題(自動繁中)']}")
+        ok, res_m = send_telegram_message(tg_token, tg_chat_id, "\n\n".join(top_lines))
+        st.success(res_m) if ok else st.error(res_m)
+
+    cat_pick = st.radio("情報分類篩選", ["全部情報", "📰 財經媒體頭條", "💬 社群 / 小道熱議", "🌐 國際與美股風向"], horizontal=True)
     if intel_rows:
         idf = pd.DataFrame(intel_rows)
         if cat_pick != "全部情報":
             idf = idf[idf["情報分類"] == cat_pick]
         st.dataframe(
-            idf[["情報分類", "發布時間", "來源", "多空風向", "情報標題", "連結"]],
+            idf[["時間(台灣)", "媒體來源", "情報分類", "多空影響預測", "情報標題(自動繁中)", "連結"]],
             column_config={"連結": st.column_config.LinkColumn("原文連結", display_text="開啟閱讀")},
             use_container_width=True, hide_index=True
         )
