@@ -22,7 +22,6 @@ def c_prev_dt(): return fetch_prev_day_trading_top(25)
 
 @st.cache_data(ttl=600)
 def c_chips_smart(d_cnt, end_date_obj):
-    """自動回溯最近實際有開市的交易日，解決假日/盤前抓不到歷史籌碼的問題"""
     for offset in range(10):
         try_date = end_date_obj - timedelta(days=offset)
         bc, sc, cstat = fetch_institutional_period_chips(d_cnt, try_date.strftime("%Y%m%d"))
@@ -85,7 +84,6 @@ def symbol_selector(kp, idx=0):
     mn = c2.text_input("手動", value=st.session_state.get("custom_sym", ""), placeholder="手動輸入(如 NVDA/2330)", key=f"{kp}_t", label_visibility="collapsed").strip()
     return mn if mn else (pk.split()[0] if pk != "✍️ 手動輸入..." else hot_list[0].split()[0])
 
-# 統一風控常數：3% 停損 / 5% 停利 (風報比 5/3 = 1.67)
 FIXED_SL = 0.03
 FIXED_TP = 0.05
 FIXED_RR = round(FIXED_TP / FIXED_SL, 2)
@@ -192,32 +190,32 @@ elif "主力雷達" in mode:
     plbl = fc1.radio("統計週期", ["📅 指定日單日", "📆 往前一週(5交易日)", "🗓️ 往前一個月(20交易日)"], horizontal=True)
     edp = fc2.date_input("歷史截止基準日（遇假日將自動回溯最近開市日）", td, min_value=td - timedelta(days=365), max_value=td)
     dcnt = 1 if "單日" in plbl else (5 if "一週" in plbl else 20)
-    with st.spinner("正在回溯最近開市日
-之三大法人與自營商歷史籌碼..."):
-bc, sc, cstat = c_chips_smart(dcnt, edp)
-st.caption(f"📊 {cstat}")
-if not bc.empty or not sc.empty:
-rc = st.columns( [1.0, 1.0, 1.5]); rtf, rlv = rc [0].selectbox("週期", ["15m", "60m", "5m"]), rc [1].slider("最低級數", 1, 5, 3)
-if rc [2].button("📡 掃描主力重倉股訊號 (-3%損/+5%利)", type="primary", use_container_width=True):
-syms = list(dict.fromkeys((bc["代號"].tolist() if not bc.empty else []) + (sc["代號"].tolist() if not sc.empty else [])))
-with st.spinner("掃描中..."): rdf = scan_realtime_swing_signals(syms[:25], rtf, rlv)
-st.dataframe(rdf, use_container_width=True, hide_index=True) if not rdf.empty else st.info("目前無達標標的。")
-cl, cr = st.columns(2)
-cl.markdown("#### 🟡 買超前 25 強"); cl.dataframe(bc.drop(columns=["代號"], errors="ignore"), use_container_width=True, hide_index=True)
-cr.markdown("#### ⚪ 賣超前 25 強"); cr.dataframe(sc.drop(columns=["代號"], errors="ignore"), use_container_width=True, hide_index=True)
+    with st.spinner("正在回溯最近開市日之三大法人與自營商歷史籌碼..."):
+        bc, sc, cstat = c_chips_smart(dcnt, edp)
+    st.caption(f"📊 {cstat}")
+    if not bc.empty or not sc.empty:
+        rc = st.columns([1.0, 1.0, 1.5]); rtf, rlv = rc[0].selectbox("週期", ["15m", "60m", "5m"]), rc[1].slider("最低級數", 1, 5, 3)
+        if rc[2].button("📡 掃描主力重倉股訊號 (-3%損/+5%利)", type="primary", use_container_width=True):
+            syms = list(dict.fromkeys((bc["代號"].tolist() if not bc.empty else []) + (sc["代號"].tolist() if not sc.empty else [])))
+            with st.spinner("掃描中..."): rdf = scan_realtime_swing_signals(syms[:25], rtf, rlv)
+            st.dataframe(rdf, use_container_width=True, hide_index=True) if not rdf.empty else st.info("目前無達標標的。")
+        cl, cr = st.columns(2)
+        cl.markdown("#### 🟡 買超前 25 強"); cl.dataframe(bc.drop(columns=["代號"], errors="ignore"), use_container_width=True, hide_index=True)
+        cr.markdown("#### ⚪ 賣超前 25 強"); cr.dataframe(sc.drop(columns=["代號"], errors="ignore"), use_container_width=True, hide_index=True)
+    else:
+        st.warning(cstat)
+
 else:
-st.warning(cstat)
-else:
-st_type = st.radio("排行榜", ["⚡ 昨日當沖最多(含法人/自營)", "🔥 盤中成交量前 25 強", "🚀 盤中漲幅前 25 強"], horizontal=True)
-if "昨日當沖" in st_type:
-dt_df, dt_stat = c_prev_dt(); st.caption(f"📊 {dt_stat}")
-if not dt_df.empty:
-st.dataframe(dt_df.drop(columns=["代號"]), use_container_width=True, hide_index=True)
-pk = st.selectbox("帶入 K 線看盤", dt_df["標的名稱"].tolist())
-if st.button("📈 帶入看盤", use_container_width=True): st.session_state["custom_sym"] = pk.split() [0]; st.success(f"已設定 {pk}，請切換至「📈 TradingView K線看盤」！")
-else:
-t25, ft = c_top25("volume" if "成交量" in st_type else "gainer"); st.caption(f"🕒 {ft}")
-if not t25.empty:
-st.dataframe(t25.drop(columns=["代號"]), use_container_width=True, hide_index=True)
-pk2 = st.selectbox("帶入 K 線分析", t25["標的名稱"].tolist())
-if st.button("📈 帶入看盤", use_container_width=True): st.session_state["custom_sym"] = pk2.split() [0]; st.success(f"已設定 {pk2}，請切換至「📈 TradingView K線看盤」！")
+    st_type = st.radio("排行榜", ["⚡ 昨日當沖最多(含法人/自營)", "🔥 盤中成交量前 25 強", "🚀 盤中漲幅前 25 強"], horizontal=True)
+    if "昨日當沖" in st_type:
+        dt_df, dt_stat = c_prev_dt(); st.caption(f"📊 {dt_stat}")
+        if not dt_df.empty:
+            st.dataframe(dt_df.drop(columns=["代號"]), use_container_width=True, hide_index=True)
+            pk = st.selectbox("帶入 K 線看盤", dt_df["標的名稱"].tolist())
+            if st.button("📈 帶入看盤", use_container_width=True): st.session_state["custom_sym"] = pk.split()[0]; st.success(f"已設定 {pk}，請切換至「📈 TradingView K線看盤」！")
+    else:
+        t25, ft = c_top25("volume" if "成交量" in st_type else "gainer"); st.caption(f"🕒 {ft}")
+        if not t25.empty:
+            st.dataframe(t25.drop(columns=["代號"]), use_container_width=True, hide_index=True)
+            pk2 = st.selectbox("帶入 K 線分析", t25["標的名稱"].tolist())
+            if st.button("📈 帶入看盤", use_container_width=True): st.session_state["custom_sym"] = pk2.split()[0]; st.success(f"已設定 {pk2}，請切換至「📈 TradingView K線看盤」！")
