@@ -23,7 +23,8 @@ jobs:
           python-version: '3.11'
       - name: Install dependencies
         run: |
-          pip install -r requirements.txt || pip install pandas numpy yfinance requests pytz lxml beautifulsoup4
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          pip install pandas numpy yfinance requests pytz lxml beautifulsoup4
       - name: Run Telegram Auto Push
         run: |
           CURRENT_HOUR=$(TZ='Asia/Taipei' date +%H)
