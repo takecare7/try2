@@ -10,10 +10,8 @@ import yfinance as yf
 TW_TZ = timezone(timedelta(hours=8))
 
 def _translate_to_zh_tw(text: str) -> str:
-    """若偵測到外語標題，自動透過免費介面翻譯為繁體中文"""
     if not text:
         return ""
-    # 若中文字元佔比已超過 20%，直接視為中文不重複翻譯
     zh_chars = len(re.findall(r'[\u4e00-\u9fff]', text))
     if zh_chars / max(1, len(text)) > 0.2:
         return text
@@ -113,7 +111,6 @@ def _parse_rss(url, cat_label, source_default, limit=10):
     return rows
 
 def fetch_global_bigdata_intel():
-    """多源全網域大數據情報收集：含時間來源、外語自動翻繁中、多空影響預測"""
     feeds = [
         ("https://yahoo.com", "📰 財經媒體頭條", "Yahoo奇摩股市"),
         ("https://yahoo.com", "🌐 國際與美股風向", "Yahoo國際財經"),
@@ -132,7 +129,6 @@ def fetch_global_bigdata_intel():
                 total_sc += r.pop("_sc")
                 all_rows.append(r)
 
-    # 補充美股核心與台積電 ADR 即時外電（自動翻譯為繁體中文）
     for us_tk in ["TSM", "NVDA", "AAPL", "QQQ"]:
         try:
             news_items = yf.Ticker(us_tk).news or []
@@ -166,11 +162,13 @@ def fetch_global_bigdata_intel():
     return all_rows, total_sc, summary
 
 def send_telegram_message(token: str, chat_id: str, text: str):
-    """發送即時量化訊號與情報至 Telegram"""
     if not token or not chat_id:
         return False, "請先填寫 Telegram Bot Token 與 Chat ID"
     try:
-        url = f"https://telegram.org{token.strip()}/sendMessage"
+        clean_token = token.strip()
+        if not clean_token.startswith("bot"):
+            clean_token = f"bot{clean_token}"
+        url = f"https://telegram.org{clean_token}/sendMessage"
         payload = urllib.parse.urlencode({
             "chat_id": chat_id.strip(),
             "text": text,
