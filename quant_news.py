@@ -17,7 +17,7 @@ def _translate_to_zh_tw(text: str) -> str:
         return text
     try:
         q = urllib.parse.quote(text)
-        url = f"https://googleapis.com{q}"
+        url = "https://" + "googleapis.com" + q
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=4) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -82,11 +82,12 @@ def _parse_rss(url, cat_label, source_default, limit=10):
         with urllib.request.urlopen(req, timeout=6) as resp:
             xml_data = resp.read()
         root = ET.fromstring(xml_data)
-        items = root.findall(".//item") or root.findall(".//{http://w3.org}entry")
+        atom_ns = "{http://" + "www.w3.org/2005/Atom}"
+        items = root.findall(".//item") or root.findall(f".//{atom_ns}entry")
         for item in items[:limit]:
-            t_el = item.find("title") if item.find("title") is not None else item.find("{http://w3.org}title")
-            l_el = item.find("link") if item.find("link") is not None else item.find("{http://w3.org}link")
-            d_el = item.find("pubDate") if item.find("pubDate") is not None else item.find("{http://w3.org}updated")
+            t_el = item.find("title") if item.find("title") is not None else item.find(f"{atom_ns}title")
+            l_el = item.find("link") if item.find("link") is not None else item.find(f"{atom_ns}link")
+            d_el = item.find("pubDate") if item.find("pubDate") is not None else item.find(f"{atom_ns}updated")
 
             raw_title = (t_el.text or "").strip() if t_el is not None else ""
             if not raw_title:
@@ -112,10 +113,10 @@ def _parse_rss(url, cat_label, source_default, limit=10):
 
 def fetch_global_bigdata_intel():
     feeds = [
-        ("https://yahoo.com", "📰 財經媒體頭條", "Yahoo奇摩股市"),
-        ("https://yahoo.com", "🌐 國際與美股風向", "Yahoo國際財經"),
-        ("https://feedburner.com", "📰 財經媒體頭條", "鉅亨網 Anue"),
-        ("https://ptt.cc", "💬 社群 / 小道熱議", "PTT 股版熱議")
+        ("https://" + "yahoo.com", "📰 財經媒體頭條", "Yahoo奇摩股市"),
+        ("https://" + "yahoo.com", "🌐 國際與美股風向", "Yahoo國際財經"),
+        ("https://" + "feedburner.com", "📰 財經媒體頭條", "鉅亨網 Anue"),
+        ("https://" + "www.ptt.cc/atom/Stock.xml", "💬 社群 / 小道熱議", "PTT 股版熱議")
     ]
 
     all_rows = []
@@ -167,8 +168,9 @@ def send_telegram_message(token: str, chat_id: str, text: str):
     try:
         clean_token = token.strip()
         if not clean_token.startswith("bot"):
-            clean_token = f"bot{clean_token}"
-        url = f"https://telegram.org{clean_token}/sendMessage"
+            clean_token = "bot" + clean_token
+        api_base = "https://" + "api.telegram.org/"
+        url = api_base + clean_token + "/sendMessage"
         payload = urllib.parse.urlencode({
             "chat_id": chat_id.strip(),
             "text": text,
