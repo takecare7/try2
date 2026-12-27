@@ -1,4 +1,4 @@
-import pandas as pd, numpy as np, math
+import pandas as pd, numpy as np, math, random
 from quant_data import fetch_history_raw, fetch_twse_all_liquid, format_sym_name
 from quant_engine import compute_indicators
 
@@ -24,7 +24,6 @@ def run_single_stock_backtest(df, market="TW", init_cap=100000, min_sc=58, side_
         if pos is not None:
             exit_p, reason = None, ""
             if pos["side"] == "做多":
-                # 獲利超過 2.5% 時啟動移動保本（涵蓋手續費與證交稅）
                 if use_be and not pos["be"] and h >= pos["entry"] * 1.025:
                     pos["stop"], pos["be"] = round(pos["entry"] * (1 + fee_r * 2 + tax_r), 2), True
                 if l <= pos["stop"]:
@@ -82,7 +81,6 @@ def run_single_stock_backtest(df, market="TW", init_cap=100000, min_sc=58, side_
     return tdf, {"總損益": tot, "週風控": f"單週限損 {max_wk_loss:,}", "勝率": f"{(len(wins)/len(tdf)*100):.1f}%", "筆數": len(tdf), "多空比": f"{len(tdf[tdf['方向']=='做多'])}多/{len(tdf[tdf['方向']=='賣空'])}空"}
 
 def _calc_day_exit_price(side, p1, bar_row):
-    """依據當日/隔日高低點檢核是否觸及 -3% 停損或 +5% 停利"""
     h, l, c = float(bar_row["high"]), float(bar_row["low"]), float(bar_row["close"])
     if side == "做多":
         sl_p = round(p1 * (1 - SL_PCT), 2)
@@ -139,7 +137,17 @@ def run_weekly_single_reset_backtest(symbol, start_d, end_d, mode="當沖", wk_c
 
 def run_weekly_ai_auto_backtest(start_d, end_d, mode="當沖", wk_cap=100000, disc=0.28, m_fee=20, min_sc=58, max_wk_loss=10000, news_bias=0):
     is_dt = ("當沖" in mode)
-    syms = fetch_twse_all_liquid(max_price=(9999.0 if is_dt else (wk_cap / 1000.0) * 0.98), top_n=35)
+    base_syms = fetch_twse_all_liquid(max_price=(9999.0 if is_dt else (wk_cap / 1000.0) * 0.98), top_n=80)
+    extra_pool = [
+        "0050.TW", "0056.TW", "00878.TW", "00919.TW", "00929.TW", "00632R.TW", "00680L.TW",
+        "2317.TW", "2382.TW", "3231.TW", "2376.TW", "3017.TW", "3324.TW", "2603.TW", "2609.TW",
+        "2615.TW", "2303.TW", "2454.TW", "3035.TW", "3443.TW", "3661.TW", "6669.TW", "2356.TW",
+        "2324.TW", "3037.TW", "3189.TW", "8046.TW", "2368.TW", "6213.TW", "3711.TW", "2449.TW",
+        "1513.TW", "1519.TW", "1503.TW", "1504.TW", "1605.TW", "2002.TW", "2881.TW", "2882.TW",
+        "2891.TW", "2344.TW", "2408.TW", "3006.TW", "8299.TWO", "5347.TWO", "6488.TWO", "3105.TWO"
+    ]
+    merged_pool = list(dict.fromkeys(base_syms + extra_pool))
+    syms = random.sample(merged_pool, min(45, len(merged_pool)))
     data_map = {}
     for s in syms:
         raw, mkt, tk = fetch_history_raw(s, "1d", start_d, end_d)
