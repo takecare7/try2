@@ -57,30 +57,23 @@ def compute_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=6):
     return df, obs[-max_obs:], (round((mit / tot) * 100, 1) if tot > 0 else 0.0)
 
 def compute_squeeze_momentum(df, length=20, mult=2.0, length_kc=20, mult_kc=1.5):
-    """LazyBear Squeeze Momentum Indicator (SQZMOM_LB) 完整移植"""
     c, h, l = df["close"], df["high"], df["low"]
-    # Bollinger Bands (依照原碼 dev = multKC * stdev)
     basis = c.rolling(length, min_periods=1).mean()
     dev = mult_kc * c.rolling(length, min_periods=1).std().fillna(0)
-    upper_bb = basis + dev
-    lower_bb = basis - dev
+    upper_bb, lower_bb = basis + dev, basis - dev
 
-    # Keltner Channels (True Range)
     pc = c.shift(1)
     tr = pd.concat([h - l, (h - pc).abs(), (l - pc).abs()], axis=1).max(axis=1)
     ma_kc = c.rolling(length_kc, min_periods=1).mean()
     rangema = tr.rolling(length_kc, min_periods=1).mean()
-    upper_kc = ma_kc + rangema * mult_kc
-    lower_kc = ma_kc - rangema * mult_kc
+    upper_kc, lower_kc = ma_kc + rangema * mult_kc, ma_kc - rangema * mult_kc
 
     sqz_on = (lower_bb > lower_kc) & (upper_bb < upper_kc)
     sqz_off = (lower_bb < lower_kc) & (upper_bb > upper_kc)
 
-    # linreg(source - avg(avg(highest(high, lengthKC), lowest(low, lengthKC)), sma(close, lengthKC)), lengthKC, 0)
     hh = h.rolling(length_kc, min_periods=1).max()
     ll = l.rolling(length_kc, min_periods=1).min()
-    mid_hl = (hh + ll) / 2.0
-    delta = c - ((mid_hl + ma_kc) / 2.0)
+    delta = c - (((hh + ll) / 2.0 + ma_kc) / 2.0)
 
     def _linreg_end(arr):
         n = len(arr)
@@ -92,23 +85,89 @@ def compute_squeeze_momentum(df, length=20, mult=2.0, length_kc=20, mult_kc=1.5)
     val = delta.rolling(length_kc, min_periods=1).apply(_linreg_end, raw=True).fillna(0.0)
     prev_val = val.shift(1).fillna(0.0)
 
-    # 4色動能柱：lime(亮綠), green(深綠), red(亮紅), maroon(暗紅)
-    bcolor = np.where(
-        val > 0,
-        np.where(val > prev_val, "#00e676", "#00897b"),
-        np.where(val < prev_val, "#ff1744", "#880e4f")
-    )
-    # 零軸擠壓點顏色：黑點=擠壓中(sqzOn), 灰點=擠壓釋放(sqzOff), 藍點=無擠壓(noSqz)
+    bcolor = np.where(val > 0, np.where(val > prev_val, "#00e676", "#00897b"), np.where(val < prev_val, "#ff1744", "#880e4f"))
     scolor = np.where(sqz_on, "#131722", np.where(sqz_off, "#94a3b8", "#2962ff"))
 
-    df["SQZ_VAL"] = val
-    df["SQZ_BCOLOR"] = bcolor
-    df["SQZ_SCOLOR"] = scolor
-    df["SQZ_ON"] = sqz_on
-    df["SQZ_OFF"] = sqz_off
+    df["SQZ_VAL"], df["SQZ_BCOLOR"], df["SQZ_SCOLOR"], df["SQZ_ON"], df["SQZ_OFF"] = val, bcolor, scolor, sqz_on, sqz_off
     return df
 
-def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_buy=25, bb_std=2.0, min_lvl=1, st_p=10, st_m=3.0, piv_len=7, msb_z=0.5, k_short=50, k_long=150):
+def _eval_kernel(u, style="Laplace"):
+    au = np.abs(u)
+    if style == "Gaussian":
+        return np.exp(-0.5 * (u ** 2)) / np.sqrt(2.0 * np.pi)
+    elif style == "Triangular":
+        return np.where(au <= 1.0, 1.0 - au, 0.0)
+    elif style == "Epanechnikov":
+        return np.where(au <= 1.0, 0.75 * (1.0 - u ** 2), 0.0)
+    elif style == "Quartic":
+        return np.where(au <= 1.0, (15.0 / 16.0) * ((1.0 - u ** 2) ** 2), 0.0)
+    elif style == "Logistic":
+        return 1.0 / (np.exp(np.clip(u, -20, 20)) + 2.0 + np.exp(np.clip(-u, -20, 20)))
+    elif style == "Cosine":
+        return np.where(au <= 1.0, (np.pi / 4.0) * np.cos((np.pi / 2.0) * u), 0.0)
+    elif style == "Exponential":
+        return np.exp(-au)
+    elif style == "Silverman":
+        return np.where(au <= 0.5, 0.5 * np.exp(-u / 2.0) * np.sin(u / 2.0 + np.pi / 4.0), 0.0)
+    elif style == "Tent":
+        return np.where(au <= 1.0, 1.0 - au, 0.0)
+    elif style == "Cauchy":
+        return 1.0 / (np.pi * (1.0 + u ** 2))
+    elif style == "Sinc":
+        return np.where(u == 0, 1.0, np.sin(np.pi * np.where(u == 0, 1e-9, u)) / (np.pi * np.where(u == 0, 1e-9, u)))
+    elif style == "Wave":
+        return np.where(au <= 1.0, (1.0 - au) * np.cos(np.pi * u), 0.0)
+    elif style == "Parabolic":
+        return np.where(au <= 1.0, 1.0 - u ** 2, 0.0)
+    elif style == "Power":
+        return np.where(au <= 1.0, (1.0 - au ** 3) ** 3, 0.0)
+    elif style == "Log Logistic":
+        return 1.0 / ((1.0 + au) ** 2)
+    elif style == "Morters":
+        return np.where(au <= np.pi, (1.0 + np.cos(u)) / (2.0 * np.pi), 0.0)
+    else:  # Laplace (預設)
+        return 0.5 * np.exp(-au)
+
+def compute_multi_kernel_regression(df, bandwidth=14, kernel_style="Laplace", deviations=2.0):
+    """ChartPrime Multi Kernel Regression 完整移植"""
+    src = df["close"].to_numpy(dtype=float)
+    n = len(src)
+    bw = max(2, int(bandwidth))
+    lags = np.arange(bw, dtype=float)
+    # 對應 Pine Script: j = i^2 / bandwidth^2
+    j_vals = (lags ** 2) / (bw ** 2)
+    weights = _eval_kernel(j_vals, kernel_style)
+    if np.sum(weights) == 0:
+        weights = np.ones(bw)
+    weights = weights / np.sum(weights)
+
+    mkr_est = np.copy(src)
+    mkr_std = np.zeros(n)
+    for idx in range(n):
+        k_len = min(idx + 1, bw)
+        w_sub = weights[:k_len]
+        w_sub = w_sub / np.sum(w_sub)
+        window = src[idx - k_len + 1 : idx + 1][::-1]
+        est_val = float(np.sum(window * w_sub))
+        mkr_est[idx] = est_val
+        if k_len > 1:
+            mkr_std[idx] = float(np.sqrt(np.mean((window - est_val) ** 2)) * deviations)
+
+    est_s = pd.Series(mkr_est, index=df.index)
+    diff = est_s.diff().fillna(0.0)
+    up_dir = diff > 0
+    mkr_up_sig = up_dir & (~up_dir.shift(1, fill_value=False))
+    mkr_dn_sig = (~up_dir) & (up_dir.shift(1, fill_value=True))
+
+    df["MKR_EST"] = est_s
+    df["MKR_UPPER"] = est_s + mkr_std
+    df["MKR_LOWER"] = est_s - mkr_std
+    df["MKR_DIR"] = up_dir
+    df["MKR_UP_SIG"] = mkr_up_sig
+    df["MKR_DN_SIG"] = mkr_dn_sig
+    return df
+
+def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_buy=25, bb_std=2.0, min_lvl=1, st_p=10, st_m=3.0, piv_len=7, msb_z=0.5, k_short=50, k_long=150, mkr_bw=14, mkr_kernel="Laplace", mkr_dev=2.0):
     df = df.copy(); df["vol_display"] = df["volume"] / 1000.0 if market == "TW" else df["volume"]
     for n in [20, 50, 200]: df[f"EMA{n}"] = df["close"].ewm(span=n, adjust=False).mean()
     df["MA20"], df["VOL_MA5"] = df["close"].rolling(20).mean(), df["vol_display"].rolling(5).mean()
@@ -146,6 +205,7 @@ def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_
     df, obs, _ = compute_luxalgo_msb_ob(df, piv_len, msb_z)
     df, _ = compute_kalman_trend_levels(df, k_short, k_long)
     df = compute_squeeze_momentum(df)
+    df = compute_multi_kernel_regression(df, mkr_bw, mkr_kernel, mkr_dev)
     df.attrs["obs"] = obs
 
     vp = np.where(df["vol_display"] > df["VOL_MA5"] * vol_mult, 14.0, np.where(df["vol_display"] > df["VOL_MA5"], 8.0, 0.0))
@@ -153,9 +213,11 @@ def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_
     rx = np.where(df["K_RET_X"] | df["K_RET_X"].shift(1, fill_value=False), 14, 0)
     sqz_b = np.where((df["SQZ_VAL"] > 0) & df["SQZ_OFF"], 8, 0)
     sqz_s = np.where((df["SQZ_VAL"] < 0) & df["SQZ_OFF"], 8, 0)
+    mkr_b = np.where(df["MKR_DIR"], 6, 0)
+    mkr_s = np.where(~df["MKR_DIR"], 6, 0)
 
-    df["LONG_SCORE"] = np.clip(np.where(df["close"] >= df["VWAP"], 16, 0) + np.where(df["ST_DIR"] == 1, 16, 0) + np.where(df["close"] > df["EMA20"], 14, 0) + np.where(df["MACD_DIF"] >= df["MACD_DEA"], 12, 0) + vp + np.where((df["RSI"] >= 48) & (df["RSI"] < rsi_sell), 10, 0) + np.where(df["K_TREND_UP"], 14, 0) + np.where(df["MSB_BULL"], 10, 0) + rp + sqz_b, 0, 100).astype(int)
-    df["SHORT_SCORE"] = np.clip(np.where(df["close"] <= df["VWAP"], 16, 0) + np.where(df["ST_DIR"] == -1, 16, 0) + np.where(df["close"] < df["EMA20"], 14, 0) + np.where(df["MACD_DIF"] <= df["MACD_DEA"], 12, 0) + vp + np.where((df["RSI"] <= 52) & (df["RSI"] > rsi_buy), 10, 0) + np.where(~df["K_TREND_UP"], 14, 0) + np.where(df["MSB_BEAR"], 10, 0) + rx + sqz_s, 0, 100).astype(int)
+    df["LONG_SCORE"] = np.clip(np.where(df["close"] >= df["VWAP"], 16, 0) + np.where(df["ST_DIR"] == 1, 16, 0) + np.where(df["close"] > df["EMA20"], 14, 0) + np.where(df["MACD_DIF"] >= df["MACD_DEA"], 12, 0) + vp + np.where((df["RSI"] >= 48) & (df["RSI"] < rsi_sell), 10, 0) + np.where(df["K_TREND_UP"], 14, 0) + np.where(df["MSB_BULL"], 10, 0) + rp + sqz_b + mkr_b, 0, 100).astype(int)
+    df["SHORT_SCORE"] = np.clip(np.where(df["close"] <= df["VWAP"], 16, 0) + np.where(df["ST_DIR"] == -1, 16, 0) + np.where(df["close"] < df["EMA20"], 14, 0) + np.where(df["MACD_DIF"] <= df["MACD_DEA"], 12, 0) + vp + np.where((df["RSI"] <= 52) & (df["RSI"] > rsi_buy), 10, 0) + np.where(~df["K_TREND_UP"], 14, 0) + np.where(df["MSB_BEAR"], 10, 0) + rx + sqz_s + mkr_s, 0, 100).astype(int)
 
     to_l = lambda s: np.select([s >= 80, s >= 66, s >= 52, s >= 38], [5, 4, 3, 2], default=1)
     df["BUY_LVL"], df["SELL_LVL"] = to_l(df["LONG_SCORE"]), to_l(df["SHORT_SCORE"])
@@ -169,34 +231,28 @@ def compute_indicators(df, market, tf_code="5m", vol_mult=1.3, rsi_sell=80, rsi_
     return df
 
 def analyze_full_strategy_consensus(pdf, obs, sl_pct=0.03, tp_pct=0.05):
+    """以做多為主設定標記：上方為 +5% 停利線，中間為進場價，下方為 -3% 停損線"""
     lat = pdf.iloc[-1]; c = float(lat["close"]); atr = float(lat["ATR14"] if pd.notna(lat["ATR14"]) and lat["ATR14"] > 0 else c * 0.015)
     poc, vwap = float(lat.get("POC", c)), float(lat["VWAP"])
     bob, sob = [o for o in obs if o["bull"] and not o["mit"]], [o for o in obs if (not o["bull"]) and not o["mit"]]
-    votes = [("Kalman", 1 if lat["K_TREND_UP"] else -1), ("Supertrend", 1 if lat["ST_DIR"] == 1 else -1), ("EMA均線", 1 if (c > lat["EMA20"] and lat["EMA20"] >= lat["EMA50"]) else (-1 if (c < lat["EMA20"] and lat["EMA20"] <= lat["EMA50"]) else 0)), ("VWAP", 1 if c >= vwap else -1), ("SQZMOM擠壓", 1 if lat.get("SQZ_VAL", 0) > 0 else -1), ("訂單塊", 1 if len(bob) > len(sob) else (-1 if len(sob) > len(bob) else 0))]
+    votes = [("Kalman", 1 if lat["K_TREND_UP"] else -1), ("多核回歸", 1 if lat.get("MKR_DIR", True) else -1), ("EMA均線", 1 if (c > lat["EMA20"] and lat["EMA20"] >= lat["EMA50"]) else (-1 if (c < lat["EMA20"] and lat["EMA20"] <= lat["EMA50"]) else 0)), ("VWAP", 1 if c >= vwap else -1), ("SQZMOM擠壓", 1 if lat.get("SQZ_VAL", 0) > 0 else -1), ("訂單塊", 1 if len(bob) > len(sob) else (-1 if len(sob) > len(bob) else 0))]
     bc, sc = sum(1 for _, v in votes if v == 1), sum(1 for _, v in votes if v == -1)
     lsc, ssc = int(lat["LONG_SCORE"]), int(lat["SHORT_SCORE"])
 
     if bc >= 4 and lsc >= ssc:
-        reg, act = "🟢 強勢多頭共振", "建議偏多操作"
-        ent = round(max(bob[-1]["top"] if bob else min(vwap, poc), min(c, (vwap + lat["EMA20"]) / 2.0)), 2)
-        if abs(ent - c) > atr * 1.2: ent = round(c, 2)
-        stp = round(ent * (1 - sl_pct), 2)
-        tp1 = round(ent * (1 + tp_pct), 2)
-        tp2 = round(ent * (1 + tp_pct * 1.5), 2)
+        reg, act = "🟢 強勢多頭共振", "建議偏多買進"
     elif sc >= 4 and ssc > lsc:
-        reg, act = "🔴 強勢空頭共振", "建議偏空操作"
-        ent = round(min(sob[-1]["bot"] if sob else max(vwap, poc), max(c, (vwap + lat["EMA20"]) / 2.0)), 2)
-        if abs(ent - c) > atr * 1.2: ent = round(c, 2)
-        stp = round(ent * (1 + sl_pct), 2)
-        tp1 = round(ent * (1 - tp_pct), 2)
-        tp2 = round(ent * (1 - tp_pct * 1.5), 2)
+        reg, act = "🔴 短線偏空警戒", "等待回測支撐低接"
     else:
-        is_b = lsc >= ssc
-        reg, act = "🟡 震盪整理", "區間低買(偏多)" if is_b else "區間高空(偏空)"
-        ent = round(min(vwap, poc) if is_b else max(vwap, poc), 2)
-        stp = round(ent * (1 - sl_pct) if is_b else ent * (1 + sl_pct), 2)
-        tp1 = round(ent * (1 + tp_pct) if is_b else ent * (1 - tp_pct), 2)
-        tp2 = round(ent * (1 + tp_pct * 1.4) if is_b else ent * (1 - tp_pct * 1.4), 2)
+        reg, act = "🟡 震盪整理", "回測支撐偏多操作"
+
+    # 統一以做多為主計算進場、停利(+5%在上方)、停損(-3%在下方)
+    ent = round(max(bob[-1]["top"] if bob else min(vwap, poc), min(c, (vwap + lat["EMA20"]) / 2.0)), 2)
+    if abs(ent - c) > atr * 1.2:
+        ent = round(c, 2)
+    stp = round(ent * (1 - sl_pct), 2)          # 下方 -3% 停損
+    tp1 = round(ent * (1 + tp_pct), 2)          # 上方 +5% 停利
+    tp2 = round(ent * (1 + tp_pct * 1.5), 2)    # 上方 +7.5% 第二目標
 
     return {"regime": reg, "action": act, "bull_cnt": bc, "bear_cnt": sc, "pred_entry": ent, "pred_stop": stp, "pred_target": tp1, "pred_tp2": tp2, "poc": round(poc, 2), "detail": "｜".join([f"{k}:{'多' if v==1 else ('空' if v==-1 else '平')}" for k, v in votes])}
 
@@ -208,7 +264,7 @@ def scan_realtime_swing_signals(syms, tf="15m", min_lvl=3):
         df = compute_indicators(raw, mkt, tf, min_lvl=min_lvl); lat = df.iloc[-1]; bl, sl = int(lat["BUY_LVL"]), int(lat["SELL_LVL"])
         z = analyze_full_strategy_consensus(df.tail(60), df.attrs.get("obs", []))
         if bl >= min_lvl and lat["LONG_SCORE"] > lat["SHORT_SCORE"]: act, sc = f"🟡 買進 {bl}級", int(lat["LONG_SCORE"])
-        elif sl >= min_lvl and lat["SHORT_SCORE"] > lat["LONG_SCORE"]: act, sc = f"⚪ 賣空 {sl}級", int(lat["SHORT_SCORE"])
+        elif sl >= min_lvl and lat["SHORT_SCORE"] > lat["LONG_SCORE"]: act, sc = f"⚪ 警戒 {sl}級", int(lat["SHORT_SCORE"])
         else: continue
         rows.append({"訊號": act, "標的": format_sym_name(tk), "綜合研判": z["regime"], "報價": round(float(lat["close"]), 2), "情緒": int(lat["FEAR_GREED"]), "總分": f"{sc}分", "建議進場": z["pred_entry"], "停利(+5%)": z["pred_target"], "停損(-3%)": z["pred_stop"]})
     return pd.DataFrame(rows)
