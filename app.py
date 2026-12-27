@@ -8,7 +8,7 @@ from quant_backtest import run_single_stock_backtest, run_weekly_single_reset_ba
 from quant_chart import build_tv_chart
 from quant_news import fetch_global_bigdata_intel
 
-st.set_page_config(page_title="TradingView 亮色量化 V23.0", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="TradingView 亮色量化 V24.0", layout="wide", initial_sidebar_state="collapsed")
 st.markdown("<style>.stApp{background:#fff;color:#131722;}section[data-testid='stSidebar']{background:#f8fafc;}.block-container{padding:.35rem .6rem 1rem .6rem!important;}div[data-testid='stMetric']{background:#f8fafc;border:1px solid #e0e3eb;border-radius:6px;padding:4px 8px;}div[data-testid='stMetricValue']{font-size:1.02rem!important;font-weight:700;}.tv-bar{background:#f8fafc;border:1px solid #e0e3eb;border-radius:8px;padding:6px 10px;margin-bottom:6px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;}</style>", unsafe_allow_html=True)
 
 @st.cache_data(ttl=300)
@@ -45,25 +45,36 @@ PAGES = [
     "🔥 熱門 25 強與昨日當沖"
 ]
 
+KERNEL_LIST = [
+    "Laplace", "Gaussian", "Triangular", "Epanechnikov", "Logistic",
+    "Log Logistic", "Cosine", "Sinc", "Quartic", "Parabolic",
+    "Exponential", "Silverman", "Cauchy", "Tent", "Wave", "Power", "Morters"
+]
+
 with st.sidebar:
-    st.caption(f"🕒 {get_now_tw_str()} ｜ V23.0")
+    st.caption(f"🕒 {get_now_tw_str()} ｜ V24.0")
     sb_mode = st.radio("🧭 功能切換", PAGES, key="nav_radio")
     if st.button("🔄 立即更新最新行情", use_container_width=True): st.cache_data.clear(); st.rerun()
     cstyle = st.radio("K線配色", ["台股（紅漲綠跌）", "美股（綠漲紅跌）"])
     preset = st.radio("🎨 主圖疊加模式", ["🌊 僅卡爾曼趨勢", "🧱 僅 LuxAlgo 訂單塊", "⚡ 雙開：卡爾曼＋訂單塊", "🛠️ 自訂"], index=2)
     with st.expander("📊 細部指標開關", False):
         cfg = {
+            "mkr": st.checkbox("📈 Multi Kernel 多核回歸", True),
+            "mkr_lbl": st.checkbox("🏷️ MKR Up/Down 標籤", True),
+            "mkr_dev": st.checkbox("〰️ MKR 標準差上下軌", False),
             "kalman": st.checkbox("🌊 卡爾曼趨勢", ("卡爾曼" in preset) or ("雙開" in preset)),
             "kret": st.checkbox("📍 回踩訊號", True),
             "ob": st.checkbox("🧱 LuxAlgo 訂單塊", ("訂單塊" in preset) or ("雙開" in preset)),
-            "zones": st.checkbox("🎯 進場/停利/停損線", True),
+            "zones": st.checkbox("🎯 做多進場/停利/停損線", True),
             "ema": st.checkbox("EMA 20/50/200", True),
             "vwap": st.checkbox("VWAP 成本線", True),
             "poc": st.checkbox("POC 籌碼密集區", True),
             "star": st.checkbox("⭐ 1~5級星標", True)
         }
-    with st.expander("🎛️ 風控與指標參數 (固定 -3%損 / +5%利)", False):
-        st.info("系統已統一鎖定：虧損 3% 停損 ｜ 盈利 5% 停利")
+    with st.expander("🎛️ Multi Kernel 與風控參數", False):
+        mkr_kernel = st.selectbox("Kernel 核函數", KERNEL_LIST, index=0)
+        mkr_bw = st.slider("MKR Bandwidth 帶寬", 5, 50, 14)
+        mkr_dev = st.slider("MKR Deviation 倍數", 0.5, 4.0, 2.0, 0.25)
         max_wk_loss = st.number_input("🛑 當沖單週最大虧損(元)", 2000, 100000, 10000, 1000)
         use_be = st.checkbox("🛡️ 啟動移動保本", True)
         filter_chop = st.checkbox("🚫 過濾盤整洗盤", True)
@@ -97,7 +108,7 @@ if "K線看盤" in mode:
     elif tf in ["1m", "3m"] and pp in ["1mo", "3mo", "1y"]: pp = "5d"
     raw, mkt, tk = c_hist(sym, tf, None, None, pp)
     if len(raw) < 2: st.error(f"查無 {sym} 資料。"); st.stop()
-    df = compute_indicators(raw, mkt, tf, vm, rs, rb, bbs, min_lv, int(st_p), float(st_m), piv_len, msb_z, k_short, k_long)
+    df = compute_indicators(raw, mkt, tf, vm, rs, rb, bbs, min_lv, int(st_p), float(st_m), piv_len, msb_z, k_short, k_long, mkr_bw, mkr_kernel, mkr_dev)
     pdf = df.tail(bars).reset_index(drop=True)
     pdf, obs, _ = compute_luxalgo_msb_ob(pdf, piv_len, msb_z, max_obs)
     pdf, k_boxes = compute_kalman_trend_levels(pdf, k_short, k_long)
@@ -106,12 +117,12 @@ if "K線看盤" in mode:
     chg = lat['close'] - prv['close']; chg_pct = (chg / prv['close'] * 100) if prv['close'] > 0 else 0
     fg = lat['FEAR_GREED']; fg_lbl = "極度貪婪" if fg >= 75 else ("貪婪" if fg >= 55 else ("極度恐懼 💀" if fg <= 25 else ("恐懼" if fg <= 45 else "中性")))
     p_col = "#f23645" if chg >= 0 else "#089981"
-    st.markdown(f"<div class='tv-bar'><div><b style='font-size:1.1rem;'>{format_sym_name(tk)}</b> <span style='background:#eef2ff;color:#2962ff;padding:2px 6px;border-radius:4px;font-size:.8rem;'>{tf}</span></div><div><b style='font-size:1.15rem;color:{p_col};'>{lat['close']:.2f}</b> <span style='color:{p_col};font-size:.9rem;'>({chg:+.2f} / {chg_pct:+.2f}%)</span></div><div style='font-size:.85rem;'>情緒：<b>{fg}</b> ({fg_lbl})</div></div>", unsafe_allow_html=True)
+    st.markdown(f"<div class='tv-bar'><div><b style='font-size:1.1rem;'>{format_sym_name(tk)}</b> <span style='background:#eef2ff;color:#2962ff;padding:2px 6px;border-radius:4px;font-size:.8rem;'>{tf} ｜ Kernel:{mkr_kernel}</span></div><div><b style='font-size:1.15rem;color:{p_col};'>{lat['close']:.2f}</b> <span style='color:{p_col};font-size:.9rem;'>({chg:+.2f} / {chg_pct:+.2f}%)</span></div><div style='font-size:.85rem;'>情緒：<b>{fg}</b> ({fg_lbl})</div></div>", unsafe_allow_html=True)
     m = st.columns(4)
     m[0].metric("全策略研判", lv["regime"], f"多{lv['bull_cnt']}票 vs 空{lv['bear_cnt']}票")
-    m[1].metric("建議進場", f"{lv['pred_entry']}", lv["action"])
-    m[2].metric("停利 (+5%)", f"{lv['pred_target']}", f"第二目標 {lv['pred_tp2']}")
-    m[3].metric("停損 (-3%) / POC", f"{lv['pred_stop']} / {lv['poc']}")
+    m[1].metric("做多建議進場", f"{lv['pred_entry']}", lv["action"])
+    m[2].metric("上方停利 (+5%)", f"{lv['pred_target']}", f"第二目標 {lv['pred_tp2']}")
+    m[3].metric("下方停損 (-3%) / POC", f"{lv['pred_stop']} / {lv['poc']}")
     st.caption(f"🔍 6大策略共振：{lv['detail']} ｜ 手機可單指左右拖曳、雙指縮放")
     st.plotly_chart(build_tv_chart(pdf, obs, k_boxes, lv, cstyle, cfg), use_container_width=True, config={"scrollZoom": True, "displayModeBar": True, "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d", "toImage"]})
 
@@ -141,7 +152,7 @@ elif "純量價回測模型" in mode:
         if st.button(f"🚀 執行 {format_sym_name(bsym)} 回測 (-3%損 / +5%利)", type="primary", use_container_width=True):
             raw, mkt, tk = c_hist(bsym, btf, None, None, bper)
             if len(raw) > 20:
-                df = compute_indicators(raw, mkt, btf, vm, rs, rb, bbs, min_lv, int(st_p), float(st_m), piv_len, msb_z, k_short, k_long)
+                df = compute_indicators(raw, mkt, btf, vm, rs, rb, bbs, min_lv, int(st_p), float(st_m), piv_len, msb_z, k_short, k_long, mkr_bw, mkr_kernel, mkr_dev)
                 tdf, sr = run_single_stock_backtest(df, mkt, 100000, bt_min_sc, "雙向", FIXED_RR, 0.28, use_be, filter_chop, bloss, news_bias=0)
                 k = st.columns(4)
                 k[0].metric("總淨損益", f"{sr['總損益']:+,} 元", sr["週風控"])
