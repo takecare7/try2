@@ -39,24 +39,50 @@ def fetch_twse_full_directory():
             continue
     return directory
 
+def _search_yahoo_tw_fallback(query):
+    """備援機制：透過 Yahoo Finance 搜尋 API 查詢任何台股中文名稱或代號"""
+    try:
+        url = "https://yahoo.com"
+        params = {"q": query, "quotesCount": 10, "newsCount": 0}
+        headers = {"User-Agent": "Mozilla/5.0"}
+        res = requests.get(url, params=params, headers=headers, timeout=8).json()
+        for q in res.get("quotes", []):
+            sym = q.get("symbol", "")
+            if sym.endswith(".TW") or sym.endswith(".TWO"):
+                name = q.get("shortname") or q.get("longname") or sym
+                code = sym.split(".")[0]
+                return f"{code} {name}", sym
+    except Exception:
+        pass
+    return None, None
+
 def resolve_free_query(user_input):
-    """純自由輸入解析器：完全不限制檔數，支援任何中文名稱或代號"""
+    """純自由輸入解析器：支援任何中文名稱（如：鴻海、台積電、高股息）或任何代號"""
     query = str(user_input).strip()
     if not query:
         return "2330 台積電", "2330.TW"
 
     directory = fetch_twse_full_directory()
-    # 1. 完全符合或中文/代號模糊搜尋
     if query in directory:
         return query, directory[query]
 
+    # 1. 在全市場對照表中模糊比對中文名稱或代號
     matches = [k for k in directory.keys() if query.upper() in k.upper()]
     if matches:
+        # 優先比對完全符合名稱或代號開頭的標的
+        exact_name = [m for m in matches if m.split(" ", 1)[-1] == query]
+        if exact_name:
+            return exact_name[0], directory[exact_name[0]]
         matches.sort(key=lambda x: (not x.startswith(query), len(x)))
         best = matches[0]
         return best, directory[best]
 
-    # 2. 直接當作代號向 Yahoo Finance 查詢 (自動判斷 .TW 或 .TWO)
+    # 2. 透過 Yahoo Finance 搜尋 API 解析中文名稱
+    yf_label, yf_sym = _search_yahoo_tw_fallback(query)
+    if yf_sym:
+        return yf_label, yf_sym
+
+    # 3. 直接當作代號向 Yahoo Finance 測試上市(.TW)與上櫃(.TWO)
     code = query.split()[0].upper()
     if code.endswith(".TW") or code.endswith(".TWO"):
         return code, code
@@ -194,7 +220,7 @@ def calc_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=8):
     return msbs, obs[-max_obs:], msb_bull_arr, msb_bear_arr
 
 def fetch_popco1_model(yf_symbol, period="6mo", interval="1d"):
-    """自創【POPCO 1號】全模型解析 + K線逐日紅綠菱形(1~5級)強弱計算"""
+    """自創【POPCO 1號】全模型解析 + 精簡不雜亂菱形標記"""
     try:
         df = yf.download(yf_symbol, period=period, interval=interval, progress=False)
         if df is None or df.empty:
@@ -219,9 +245,9 @@ def fetch_popco1_model(yf_symbol, period="6mo", interval="1d"):
         # 4. LuxAlgo MSB & 機構訂單塊 (OB)
         msbs, obs, msb_bull_arr, msb_bear_arr = calc_luxalgo_msb_ob(df)
 
-        # 5. 逐根 K 棒計算【紅/綠菱形 + 1~5級】強弱值，直接繪製於 K 線圖上
+        # 5. 計算逐日【紅/綠菱形 + 1~5級】強弱值，並過濾出「關鍵轉折點 / Lv.4~5 高強度訊號 / 最新K棒」才顯示於圖表
         n = len(df)
-        diamond_lvl = np.zeros(n, dtype=int)     # +1~+5 為紅菱形偏多，-1~-5 為綠菱形偏空
+        diamond_lvl = np.zeros(n, dtype=int)
         for i in range(n):
             v1 = 1 if df['ST10_Trend'].iloc[i] == 1 else -1
             v2 = 1 if (df['ST50_Trend'].iloc[i] == 1 and df['ST100_Trend'].iloc[i] == 1) else (-1 if (df['ST50_Trend'].iloc[i] == -1 and df['ST100_Trend'].iloc[i] == -1) else 0)
@@ -235,6 +261,17 @@ def fetch_popco1_model(yf_symbol, period="6mo", interval="1d"):
 
         df['Diamond_Lvl'] = diamond_lvl
 
+        # 乾淨版圖表顯示濾網：只在「多空方向切換的第一根」、「達到 Lv.5 最高級的第一根」或「最新一根 K 棒」顯示菱形，避免洗版遮擋K線
+        show_plot_diamond = np.zeros(n, dtype=int)
+        for i in range(1, n):
+            curr_v = diamond_lvl[i]
+            prev_v = diamond_lvl[i - 1]
+            flipped = (curr_v > 0 and prev_v < 0) or (curr_v < 0 and prev_v > 0)
+            reached_peak = (abs(curr_v) == 5 and abs(prev_v) < 5)
+            if flipped or reached_peak or i == n - 1:
+                show_plot_diamond[i] = curr_v
+        df['Plot_Diamond'] = show_plot_diamond
+
         last = df.iloc[-1]
         close = float(last['Close'])
         st10, st50, st100 = int(last['ST10_Trend']), int(last['ST50_Trend']), int(last['ST100_Trend'])
@@ -245,11 +282,8 @@ def fetch_popco1_model(yf_symbol, period="6mo", interval="1d"):
         sqz_on = bool(last['SQZ_On'])
         cur_dlvl = int(last['Diamond_Lvl'])
 
-        # 彙整 ST 三線狀態
         st_bull_cnt = sum([1 for x in [st10, st50, st100] if x == 1])
         st_summary_text = f"{st_bull_cnt}多{3 - st_bull_cnt}空 ({'多' if st10==1 else '空'}/{'多' if st50==1 else '空'}/{'多' if st100==1 else '空'})"
-
-        # 彙整其他核心模型摘要（供頂部指標列展示）
         kr_summary_text = f"{'多頭向上' if kr_bull else '空頭向下'} ({kr_val:.2f})"
         active_bull_obs = [o for o in obs if o['is_bull'] and not o['mit']]
         active_bear_obs = [o for o in obs if not o['is_bull'] and not o['mit']]
@@ -261,7 +295,6 @@ def fetch_popco1_model(yf_symbol, period="6mo", interval="1d"):
             ob_summary_text = "無未回補 OB"
         sqz_summary_text = f"{'蓄力擠壓⚫' if sqz_on else '動能釋放⚪'} ({sqz_val:+.2f})"
 
-        # 菱形卡片標題
         abs_lvl = abs(cur_dlvl)
         if cur_dlvl > 0:
             diamonds = "♦️" * abs_lvl + "▫️" * (5 - abs_lvl)
