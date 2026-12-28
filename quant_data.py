@@ -253,9 +253,7 @@ def calc_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=8):
     return msbs, obs[-max_obs:], msb_bull_arr, msb_bear_arr
 
 def fetch_popco_v1_model(yf_symbol, period="6mo", interval="1d"):
-    """POPCO V1 多維度分析引擎（支援 5m / 15m / 30m / 60m / 1d / 1wk）"""
     try:
-        # 針對分鐘線自動匹配 Yahoo Finance 合法最大區間，避免報錯
         if interval == "5m":
             valid_period = "5d" if period in ["5d", "1mo", "3mo"] else "1mo"
         elif interval in ["15m", "30m", "60m"]:
@@ -272,7 +270,6 @@ def fetch_popco_v1_model(yf_symbol, period="6mo", interval="1d"):
         if len(df) < 15:
             return None, None
 
-        # 轉換為台灣時區並生成連續無縫 X 軸時間標籤（徹底消除休市空白斷層）
         if df.index.tz is not None:
             df.index = df.index.tz_convert('Asia/Taipei')
         if interval in ["5m", "15m", "30m", "60m"]:
@@ -388,12 +385,15 @@ def fetch_popco_v1_model(yf_symbol, period="6mo", interval="1d"):
     except Exception:
         return None, None
 
-@st.cache_data(ttl=1800, show_spinner=False)
+@st.cache_data(ttl=900, show_spinner=False)
 def fetch_institutional_data():
-    headers = {"User-Agent": "Mozilla/5.0"}
+    """抓取證交所最新交易日三大法人買賣超明細（自動往回搜尋至最新有效交易日）"""
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     base_t86 = "https://" + "www." + "twse.com.tw/rwd/zh/fund/T86"
-    for days_back in range(0, 6):
-        target_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y%m%d")
+    tw_now = datetime.utcnow() + timedelta(hours=8)
+
+    for days_back in range(0, 10):
+        target_date = (tw_now - timedelta(days=days_back)).strftime("%Y%m%d")
         url = f"{base_t86}?date={target_date}&selectType=ALLBUT0999&response=json"
         try:
             res = requests.get(url, headers=headers, timeout=10, verify=False).json()
@@ -406,7 +406,7 @@ def fetch_institutional_data():
                 df['外資張數'] = (pd.to_numeric(df[foreign_col].str.replace(',', ''), errors='coerce').fillna(0) / 1000).round(0)
                 df['投信張數'] = (pd.to_numeric(df[trust_col].str.replace(',', ''), errors='coerce').fillna(0) / 1000).round(0)
                 df['法人合計張數'] = (df['外資張數'] + df['投信張數']).round(0)
-                df['資料日期'] = target_date
+                df['資料日期'] = f"{target_date[:4]}-{target_date[4:6]}-{target_date[6:]}"
                 return df[['證券代號', '證券名稱', '外資張數', '投信張數', '法人合計張數', '資料日期']]
         except Exception:
             continue
