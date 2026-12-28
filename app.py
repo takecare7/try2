@@ -1,5 +1,6 @@
 import streamlit as st
 import numpy as np
+import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import pytz
@@ -14,20 +15,33 @@ st.markdown("""
 <style>
     .stApp { background-color: #ffffff; color: #0f172a; }
     [data-testid="stSidebar"] { background-color: #f8fafc; border-right: 1px solid #e2e8f0; }
-    .popco-card {
-        background: linear-gradient(135deg, #f8fafc 0%, #eff6ff 100%);
-        border-left: 5px solid #2563eb;
-        border-top: 1px solid #dbeafe;
-        border-right: 1px solid #dbeafe;
-        border-bottom: 1px solid #dbeafe;
+    .diamond-bull {
+        background: linear-gradient(135deg, #fff1f2 0%, #ffe4e6 100%);
+        border-left: 6px solid #e11d48;
+        border: 1px solid #fecdd3;
         border-radius: 10px;
         padding: 14px 18px;
         margin-bottom: 12px;
-        line-height: 1.65;
+        line-height: 1.7;
+    }
+    .diamond-bear {
+        background: linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%);
+        border-left: 6px solid #16a34a;
+        border: 1px solid #bbf7d0;
+        border-radius: 10px;
+        padding: 14px 18px;
+        margin-bottom: 12px;
+        line-height: 1.7;
+    }
+    .diamond-title {
+        font-size: 1.2rem;
+        font-weight: 800;
+        letter-spacing: 0.5px;
     }
     @media (max-width: 768px) {
         .block-container { padding: 0.75rem 0.55rem 2rem 0.55rem !important; }
         h1 { font-size: 1.3rem !important; margin-bottom: 0.3rem !important; }
+        .diamond-title { font-size: 1.05rem !important; }
         [data-testid="stMetricValue"] { font-size: 1.1rem !important; }
         .stTabs [data-baseweb="tab"] { padding: 6px 8px !important; font-size: 0.8rem !important; }
     }
@@ -48,22 +62,22 @@ start_scheduler()
 
 st.title("🚀 POPCO 1號 — 台股全市場 AI 量化戰情室")
 
-# --- 全市場無限制搜尋列（支援選單搜尋 + 直接輸入任何代號） ---
+# --- 全市場無限制搜尋列（支援中文模糊查詢 + 代號查詢 + 全市場清單） ---
 all_tickers = get_all_tw_tickers()
 ticker_names = sorted(list(all_tickers.keys()))
 default_idx = ticker_names.index("2330 台積電") if "2330 台積電" in ticker_names else 0
 
-c1, c2, c3, c4 = st.columns([2.2, 1.5, 1, 1])
+c1, c2, c3, c4 = st.columns([2.0, 1.8, 1, 1])
 with c1:
     selected_from_list = st.selectbox(f"📋 全市場清單選取 (共 {len(ticker_names)} 檔)", ticker_names, index=default_idx) if ticker_names else "2330 台積電"
 with c2:
-    custom_code = st.text_input("✍️ 或直接輸入任何代號 (無限制)", placeholder="例如: 00919 / 8069 / 2330")
+    custom_query = st.text_input("🔍 自由輸入【中文名稱】或【代號】查詢", placeholder="輸入：台積、高股息、元太、00919...")
 with c3:
     period = st.selectbox("📅 K線區間", ["3mo", "6mo", "1y", "2y"], index=1)
 with c4:
     interval = st.selectbox("⏱️ K線週期", ["1d", "1wk", "60m", "15m"], index=0)
 
-raw_target = custom_code.strip() if custom_code.strip() else selected_from_list
+raw_target = custom_query.strip() if custom_query.strip() else selected_from_list
 display_label, yf_symbol = resolve_custom_ticker(raw_target, all_tickers)
 
 # --- 側邊欄：三段式 Supertrend 與圖層開關 ---
@@ -85,13 +99,13 @@ with st.sidebar:
         st.toast("已發送" if job_1530() else "請檢查 Token")
 
 tab1, tab2, tab3, tab4 = st.tabs([
-    "📊 POPCO 1號 K線圖",
+    "📊 POPCO 1號 K線與強弱儀",
     "⚡ 每日10萬(百筆當沖回測)",
     "🔥 昨日當沖排行",
     "🏦 三大法人雷達"
 ])
 
-# === 分頁 1：POPCO 1號全功能 K 線圖 ===
+# === 分頁 1：POPCO 1號全功能 K 線圖 + 紅綠菱形 5 級強弱儀 + 全模型清單 ===
 with tab1:
     fetch_period = "1mo" if interval in ["60m", "15m"] else period
     df, meta = fetch_popco1_model(yf_symbol, period=fetch_period, interval=interval)
@@ -102,16 +116,18 @@ with tab1:
         prev_c = df['Close'].iloc[-2]
         chg_pct = ((last['Close'] - prev_c) / prev_c) * 100
 
+        # 1. 全新【紅/綠菱形 + 1~5級】股市強弱能量儀卡片
+        card_class = "diamond-bull" if p_info['side'] == "BULL" else "diamond-bear"
         st.markdown(f"""
-        <div class="popco-card">
-            <b>{p_info['label']} — 能量指數：{p_info['score']} / 100 分</b><br>
+        <div class="{card_class}">
+            <div class="diamond-title">{p_info['strength_title']}</div>
             🎯 <b>建議進場區間：</b><code>{p_info['entry']}</code> ｜
             ✅ <b>動態停利目標：</b><code>{p_info['tp']}</code> ｜
-            🛑 <b>ATR 移動停損：</b><code>{p_info['sl']}</code><br>
-            <small>🧩 共振結構：{' ｜ '.join(p_info['tags'])}</small>
+            🛑 <b>ATR 移動停損：</b><code>{p_info['sl']}</code>
         </div>
         """, unsafe_allow_html=True)
 
+        # 2. 關鍵指標數據列
         m1, m2, m3, m4, m5 = st.columns(5)
         m1.metric("最新收盤", f"{last['Close']:.2f}", f"{chg_pct:+.2f}%")
         m2.metric("ST 10 (短線)", "多頭" if last['ST10_Trend'] == 1 else "空頭")
@@ -119,6 +135,12 @@ with tab1:
         m4.metric("ST 100 (長線)", "多頭" if last['ST100_Trend'] == 1 else "空頭")
         m5.metric("Epanechnikov 核線", f"{last['Kernel_MA']:.2f}")
 
+        # 3. 全模型逐項解析清單（涵蓋 ST 10/50/100、Kernel、LuxAlgo MSB/OB、LazyBear SQZ）
+        with st.expander("📋 查看【全模型多維度解析清單】（點擊展開/收合）", expanded=True):
+            model_df = pd.DataFrame(meta['model_list'])
+            st.dataframe(model_df, use_container_width=True, hide_index=True)
+
+        # 4. 三層式 K 線圖表
         fig = make_subplots(
             rows=3, cols=1, shared_xaxes=True,
             vertical_spacing=0.03, row_heights=[0.65, 0.13, 0.22],
@@ -147,8 +169,12 @@ with tab1:
         if show_kr:
             fig.add_trace(go.Scatter(x=df.index, y=df['Kernel_MA'], mode='lines', name='Epanechnikov 核線', line=dict(color='#2563eb', width=2.4)), row=1, col=1)
 
-        # LuxAlgo OB 機構訂單塊
+        # LuxAlgo MSB 與 OB 機構訂單塊
         if show_lux:
+            for msb in meta['msbs'][-8:]:
+                x0, x1 = df.index[msb['start_idx']], df.index[msb['idx']]
+                col_m = '#089981' if msb['is_bull'] else '#f23645'
+                fig.add_shape(type="line", x0=x0, y0=msb['level'], x1=x1, y1=msb['level'], line=dict(color=col_m, width=1.2), row=1, col=1)
             for ob in meta['obs']:
                 x0, x1 = df.index[ob['start']], df.index[ob['end']]
                 fill_c = "rgba(148, 163, 184, 0.1)" if ob['mit'] else ("rgba(16, 185, 129, 0.18)" if ob['is_bull'] else "rgba(239, 68, 68, 0.18)")
@@ -173,7 +199,7 @@ with tab1:
         fig.update_yaxes(fixedrange=False)
         st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": True, "displayModeBar": False, "responsive": True})
     else:
-        st.warning(f"查無 `{raw_target}` 的有效行情資料，請確認代號是否正確（例如：2330、00919、8069）。")
+        st.warning(f"查無 `{raw_target}` 的有效行情資料，請確認中文名稱或代號是否正確。")
 
 # === 分頁 2：每日 10 萬重置 + 每日至少 100 筆當沖模擬 ===
 with tab2:
@@ -186,7 +212,7 @@ with tab2:
     trades_df, day_df, bt_sum = run_daily_100_trades_backtest(
         yf_symbol, period=bt_period, daily_capital=100000, trades_per_day=int(trades_per_day), fee_discount=fee_disc
     )
-    if trades_df is not None and not trades_df.empty:
+    if trades_df is not None and not trades_df.empty and bt_sum:
         s1, s2, s3, s4, s5 = st.columns(5)
         s1.metric("總模擬天數", f"{bt_sum['回測天數']} 天")
         s2.metric("累計總交易筆數", f"{bt_sum['總模擬筆數']:,} 筆")
@@ -201,7 +227,7 @@ with tab2:
         sel_day = st.selectbox("選擇查看特定交易日明細", day_df['交易日'].iloc[::-1].tolist())
         st.dataframe(trades_df[trades_df['交易日'] == sel_day], use_container_width=True, hide_index=True)
     else:
-        st.info("無法取得足夠資料進行模擬，請確認標的代號。")
+        st.info("目前無法取得足夠的歷史 K 棒進行百筆模擬，請嘗試切換其他標的或區間。")
 
 # === 分頁 3：昨日當沖排行 ===
 with tab3:
