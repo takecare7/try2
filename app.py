@@ -62,8 +62,8 @@ start_scheduler()
 
 st.title("🚀 POPCO V1 — 台股 & 美股全市場 AI 量化戰情室")
 
-# --- 純自由輸入搜尋列（支援台股中文如「欣興」、台股代號「3037」、美股「NVDA」「輝達」） ---
-c1, c2, c3 = st.columns([2.5, 1, 1])
+# --- 純自由輸入搜尋列 + 完整時間週期選單（含 5分、15分、30分、60分、日K、週K） ---
+c1, c2, c3 = st.columns([2.4, 1, 1.1])
 with c1:
     user_query = st.text_input(
         "🔍 自由查詢台股 & 美股任何個股/ETF（支援中文名稱或代號，無限制）",
@@ -71,9 +71,18 @@ with c1:
         placeholder="台股輸入：欣興、鴻海、3037、00919 ｜ 美股輸入：NVDA、AAPL、TSLA、輝達..."
     )
 with c2:
-    period = st.selectbox("📅 K線區間", ["3mo", "6mo", "1y", "2y"], index=1)
+    period = st.selectbox("📅 K線區間", ["5d", "1mo", "3mo", "6mo", "1y", "2y"], index=3)
 with c3:
-    interval = st.selectbox("⏱️ K線週期", ["1d", "1wk", "60m", "15m"], index=0)
+    interval_map = {
+        "日線 (1d)": "1d",
+        "週線 (1wk)": "1wk",
+        "60分鐘 (60m)": "60m",
+        "30分鐘 (30m)": "30m",
+        "15分鐘 (15m)": "15m",
+        "5分鐘 (5m)": "5m"
+    }
+    interval_label = st.selectbox("⏱️ 時間分段", list(interval_map.keys()), index=0)
+    interval = interval_map[interval_label]
 
 display_label, yf_symbol = resolve_free_query(user_query)
 
@@ -110,10 +119,9 @@ tab1, tab2, tab3, tab4 = st.tabs([
     "🏦 三大法人雷達"
 ])
 
-# === 分頁 1：POPCO V1 全功能 K 線圖 + 清爽版紅綠菱形 5 級強弱 ===
+# === 分頁 1：POPCO V1 全功能 K 線圖（無休市空白間隔，K 棒飽滿緊密） ===
 with tab1:
-    fetch_period = "1mo" if interval in ["60m", "15m"] else period
-    df, meta = fetch_popco_v1_model(yf_symbol, period=fetch_period, interval=interval)
+    df, meta = fetch_popco_v1_model(yf_symbol, period=period, interval=interval)
 
     if df is not None and meta is not None:
         p_info = meta['popco']
@@ -133,7 +141,7 @@ with tab1:
         </div>
         """, unsafe_allow_html=True)
 
-        # 2. 關鍵指標數據列（ST三線彙整成一個 + 展示 Kernel、OB、SQZ 分析結果）
+        # 2. 關鍵指標數據列
         m1, m2, m3, m4, m5 = st.columns(5)
         m1.metric("最新收盤", f"{last['Close']:.2f}", f"{chg_pct:+.2f}%")
         m2.metric("ST 三線共振 (10/50/100)", cards['st'])
@@ -145,41 +153,43 @@ with tab1:
         with st.expander("📋 查看【全模型多維度解析清單】", expanded=True):
             st.dataframe(pd.DataFrame(meta['model_list']), use_container_width=True, hide_index=True)
 
-        # 4. 三層式 K 線圖表
+        # 4. 使用連續交易序列（Bar_Label）作為 X 軸，徹底消除休市巨大間隔，讓每根 K 棒緊密飽滿
+        x_axis = df['Bar_Label']
+
         fig = make_subplots(
             rows=3, cols=1, shared_xaxes=True,
             vertical_spacing=0.03, row_heights=[0.65, 0.13, 0.22],
-            subplot_titles=(f"{display_label} ({yf_symbol})", "成交量", "Squeeze Momentum 擠壓動能")
+            subplot_titles=(f"{display_label} ({yf_symbol}) - {interval_label}", "成交量", "Squeeze Momentum 擠壓動能")
         )
 
         # K線 (紅漲綠跌)
         fig.add_trace(go.Candlestick(
-            x=df.index, open=df['Open'], high=df['High'], low=df['Low'], close=df['Close'],
+            x=x_axis, open=df['Open'], high=df['High'], low=df['Low'], close=df['Close'],
             name="K線", increasing_line_color='#ef5350', decreasing_line_color='#26a69a',
             increasing_fillcolor='#ef5350', decreasing_fillcolor='#26a69a'
         ), row=1, col=1)
 
         # 清爽版：僅在「方向翻轉、達到 Lv.5 最高級、或最新一根 K 棒」繪製【紅/綠菱形 + 級數數字】
         if show_diamonds and 'Plot_Diamond' in df.columns:
-            bull_d = df[df['Plot_Diamond'] > 0]
-            bear_d = df[df['Plot_Diamond'] < 0]
-            if not bull_d.empty:
+            bull_mask = df['Plot_Diamond'] > 0
+            bear_mask = df['Plot_Diamond'] < 0
+            if bull_mask.any():
                 fig.add_trace(go.Scatter(
-                    x=bull_d.index,
-                    y=bull_d['Low'] * 0.985,
+                    x=x_axis[bull_mask],
+                    y=df.loc[bull_mask, 'Low'] * 0.992,
                     mode='markers+text',
-                    text=[f"Lv.{int(v)}" for v in bull_d['Plot_Diamond']],
+                    text=[f"Lv.{int(v)}" for v in df.loc[bull_mask, 'Plot_Diamond']],
                     textposition='bottom center',
                     textfont=dict(color='#e11d48', size=10, family='Arial Black'),
                     name='紅菱形(偏多轉折/Lv.5)',
                     marker=dict(symbol='diamond', size=11, color='#e11d48', line=dict(color='#ffffff', width=1.2))
                 ), row=1, col=1)
-            if not bear_d.empty:
+            if bear_mask.any():
                 fig.add_trace(go.Scatter(
-                    x=bear_d.index,
-                    y=bear_d['High'] * 1.015,
+                    x=x_axis[bear_mask],
+                    y=df.loc[bear_mask, 'High'] * 1.008,
                     mode='markers+text',
-                    text=[f"Lv.{abs(int(v))}" for v in bear_d['Plot_Diamond']],
+                    text=[f"Lv.{abs(int(v))}" for v in df.loc[bear_mask, 'Plot_Diamond']],
                     textposition='top center',
                     textfont=dict(color='#16a34a', size=10, family='Arial Black'),
                     name='綠菱形(偏空轉折/Lv.5)',
@@ -188,37 +198,40 @@ with tab1:
 
         # 三段式 Supertrend (10 / 50 / 100)
         if show_st10:
-            fig.add_trace(go.Scatter(x=df.index, y=df['ST10_Up'], mode='lines', name='ST10 多', line=dict(color='#16a34a', width=1.8)), row=1, col=1)
-            fig.add_trace(go.Scatter(x=df.index, y=df['ST10_Dn'], mode='lines', name='ST10 空', line=dict(color='#dc2626', width=1.8)), row=1, col=1)
+            fig.add_trace(go.Scatter(x=x_axis, y=df['ST10_Up'], mode='lines', name='ST10 多', line=dict(color='#16a34a', width=1.8)), row=1, col=1)
+            fig.add_trace(go.Scatter(x=x_axis, y=df['ST10_Dn'], mode='lines', name='ST10 空', line=dict(color='#dc2626', width=1.8)), row=1, col=1)
         if show_st50:
-            fig.add_trace(go.Scatter(x=df.index, y=df['ST50_Up'], mode='lines', name='ST50 多', line=dict(color='#0d9488', width=2.2, dash='dash')), row=1, col=1)
-            fig.add_trace(go.Scatter(x=df.index, y=df['ST50_Dn'], mode='lines', name='ST50 空', line=dict(color='#ea580c', width=2.2, dash='dash')), row=1, col=1)
+            fig.add_trace(go.Scatter(x=x_axis, y=df['ST50_Up'], mode='lines', name='ST50 多', line=dict(color='#0d9488', width=2.2, dash='dash')), row=1, col=1)
+            fig.add_trace(go.Scatter(x=x_axis, y=df['ST50_Dn'], mode='lines', name='ST50 空', line=dict(color='#ea580c', width=2.2, dash='dash')), row=1, col=1)
         if show_st100:
-            fig.add_trace(go.Scatter(x=df.index, y=df['ST100_Up'], mode='lines', name='ST100 長多', line=dict(color='#15803d', width=2.8, dash='dot')), row=1, col=1)
-            fig.add_trace(go.Scatter(x=df.index, y=df['ST100_Dn'], mode='lines', name='ST100 長空', line=dict(color='#991b1b', width=2.8, dash='dot')), row=1, col=1)
+            fig.add_trace(go.Scatter(x=x_axis, y=df['ST100_Up'], mode='lines', name='ST100 長多', line=dict(color='#15803d', width=2.8, dash='dot')), row=1, col=1)
+            fig.add_trace(go.Scatter(x=x_axis, y=df['ST100_Dn'], mode='lines', name='ST100 長空', line=dict(color='#991b1b', width=2.8, dash='dot')), row=1, col=1)
 
         # Epanechnikov 核回歸線
         if show_kr:
-            fig.add_trace(go.Scatter(x=df.index, y=df['Kernel_MA'], mode='lines', name='Epanechnikov 核線', line=dict(color='#2563eb', width=2.4)), row=1, col=1)
+            fig.add_trace(go.Scatter(x=x_axis, y=df['Kernel_MA'], mode='lines', name='Epanechnikov 核線', line=dict(color='#2563eb', width=2.4)), row=1, col=1)
 
-        # LuxAlgo MSB 與 OB 機構訂單塊
+        # LuxAlgo MSB 與 OB 機構訂單塊（對應連續序列座標）
         if show_lux:
             for msb in meta['msbs'][-8:]:
-                x0, x1 = df.index[msb['start_idx']], df.index[msb['idx']]
+                x0, x1 = x_axis.iloc[msb['start_idx']], x_axis.iloc[msb['idx']]
                 col_m = '#089981' if msb['is_bull'] else '#f23645'
                 fig.add_shape(type="line", x0=x0, y0=msb['level'], x1=x1, y1=msb['level'], line=dict(color=col_m, width=1.2), row=1, col=1)
             for ob in meta['obs']:
-                x0, x1 = df.index[ob['start']], df.index[ob['end']]
+                x0, x1 = x_axis.iloc[ob['start']], x_axis.iloc[ob['end']]
                 fill_c = "rgba(148, 163, 184, 0.1)" if ob['mit'] else ("rgba(16, 185, 129, 0.18)" if ob['is_bull'] else "rgba(239, 68, 68, 0.18)")
                 line_c = "#94a3b8" if ob['mit'] else ("#10b981" if ob['is_bull'] else "#ef4444")
                 fig.add_shape(type="rect", x0=x0, y0=ob['bot'], x1=x1, y1=ob['top'], fillcolor=fill_c, line=dict(color=line_c, width=1, dash="dot"), row=1, col=1)
 
         # 成交量 & Squeeze Momentum
         vol_colors = ['#ef5350' if c >= o else '#26a69a' for c, o in zip(df['Close'], df['Open'])]
-        fig.add_trace(go.Bar(x=df.index, y=df['Volume'], name='成交量', marker_color=vol_colors), row=2, col=1)
-        fig.add_trace(go.Bar(x=df.index, y=df['SQZ_Val'], name='SQZ動能', marker_color=df['SQZ_Color']), row=3, col=1)
-        fig.add_trace(go.Scatter(x=df.index, y=np.zeros(len(df)), mode='markers', name='擠壓點', marker=dict(symbol='cross', size=5, color=df['SQZ_DotColor'])), row=3, col=1)
+        fig.add_trace(go.Bar(x=x_axis, y=df['Volume'], name='成交量', marker_color=vol_colors), row=2, col=1)
+        fig.add_trace(go.Bar(x=x_axis, y=df['SQZ_Val'], name='SQZ動能', marker_color=df['SQZ_Color']), row=3, col=1)
+        fig.add_trace(go.Scatter(x=x_axis, y=np.zeros(len(df)), mode='markers', name='擠壓點', marker=dict(symbol='cross', size=5, color=df['SQZ_DotColor'])), row=3, col=1)
 
+        # 設定 X 軸為連續交易類別（消除休市空白斷層），並自動稀疏化刻度標籤避免重疊
+        fig.update_xaxes(type='category', nticks=10)
+        fig.update_yaxes(fixedrange=False)
         fig.update_layout(
             template="plotly_white",
             xaxis_rangeslider_visible=False,
@@ -228,10 +241,9 @@ with tab1:
             margin=dict(l=8, r=8, t=75, b=15),
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, font=dict(size=10))
         )
-        fig.update_yaxes(fixedrange=False)
         st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": True, "displayModeBar": False, "responsive": True})
     else:
-        st.warning(f"查無 `{user_query}` 的有效行情資料，請確認中文名稱或代號是否正確（台股如：欣興、3037、00919；美股如：NVDA、AAPL、TSLA）。")
+        st.warning(f"查無 `{user_query}` 在 `{interval_label}` 下的有效行情資料，請確認名稱或切換較長區間。")
 
 # === 分頁 2：每日 10 萬重置 + 每日至少 100 筆當沖模擬 ===
 with tab2:
