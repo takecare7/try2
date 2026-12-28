@@ -18,11 +18,9 @@ US_CN_ALIAS = {
 
 @st.cache_data(ttl=43200, show_spinner=False)
 def _load_tw_market_directory():
-    """多源備援抓取台股上市(.TW)與上櫃(.TWO)完整股票與ETF中文對照表"""
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     directory = {}
 
-    # 來源 1：證交所與櫃買中心 ISIN 國際證券辨識碼完整清單 (補齊 isin. 子網域)
     isin_base = "https://" + "isin." + "twse.com.tw/isin/C_public.jsp?strMode="
     for suffix, mode in [("TW", "2"), ("TWO", "4")]:
         try:
@@ -41,7 +39,6 @@ def _load_tw_market_directory():
         except Exception:
             continue
 
-    # 來源 2：若 ISIN 連線受阻，改用證交所與櫃買中心 OpenAPI JSON 備援
     if len(directory) < 500:
         try:
             tw_api = "https://" + "openapi." + "twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
@@ -65,7 +62,6 @@ def _load_tw_market_directory():
     return directory
 
 def _search_yahoo_global(query):
-    """全球即時搜尋備援 (補齊 query2.finance. 子網域)"""
     try:
         url = "https://" + "query2.finance." + "yahoo.com"
         params = {"q": query, "quotesCount": 12, "newsCount": 0}
@@ -87,7 +83,6 @@ def _search_yahoo_global(query):
     return None, None
 
 def resolve_free_query(user_input):
-    """POPCO V1 全市場無限制解析器：支援台股中文(如欣興、鴻海)、台股代號(3037、00919)、美股(NVDA、輝達)"""
     query = str(user_input).strip()
     if not query:
         return "3037 欣興", "3037.TW"
@@ -100,7 +95,6 @@ def resolve_free_query(user_input):
     if query in directory:
         return query, directory[query]
 
-    # 精準與模糊比對台股全市場中文名稱或代號
     matches = [k for k in directory.keys() if query.upper() in k.upper()]
     if matches:
         exact_name = [m for m in matches if m.split(" ", 1)[-1] == query]
@@ -112,19 +106,16 @@ def resolve_free_query(user_input):
         matches.sort(key=lambda x: (not x.startswith(query), len(x)))
         return matches[0], directory[matches[0]]
 
-    # 純英文字母優先視為美股查詢
     token = query.split()[0].upper()
     if token.isalpha() and 1 <= len(token) <= 6:
         test_us = yf.download(token, period="5d", progress=False)
         if test_us is not None and not test_us.empty:
             return f"{token} (美股)", token
 
-    # Yahoo 全球搜尋 API 備援
     yf_label, yf_sym = _search_yahoo_global(query)
     if yf_sym:
         return yf_label, yf_sym
 
-    # 數字代號自動測試上市(.TW)與上櫃(.TWO)
     if token.endswith(".TW") or token.endswith(".TWO"):
         return token, token
     for suffix in ["TW", "TWO"]:
@@ -136,7 +127,6 @@ def resolve_free_query(user_input):
     return query, token
 
 def calc_epanechnikov_kernel(series, bandwidth=14):
-    """理論最優 Epanechnikov 核函數回歸 (無重繪 NRP 版)"""
     bw = max(2, int(bandwidth))
     weights = np.array([max(0.0, 0.75 * (1.0 - ((i ** 2) / (bw ** 2)) ** 2)) for i in range(bw)])
     sumw = weights.sum() if weights.sum() > 0 else 1.0
@@ -153,7 +143,6 @@ def calc_epanechnikov_kernel(series, bandwidth=14):
     return out, (out > out.shift(1))
 
 def calc_supertrend_multi(df, periods=10, multiplier=3.0):
-    """多週期 Supertrend 運算 (ATR 10 / 50 / 100)"""
     hl2 = (df['High'] + df['Low']) / 2.0
     tr = pd.concat([
         df['High'] - df['Low'],
@@ -181,26 +170,25 @@ def calc_supertrend_multi(df, periods=10, multiplier=3.0):
     return np.where(trend == 1, up, np.nan), np.where(trend == -1, dn, np.nan), trend
 
 def calc_sqzmom_lb(df, length=20, lengthKC=20, multKC=1.5):
-    """LazyBear Squeeze Momentum 擠壓動能指標"""
     src = df['Close']
-    basis = src.rolling(length).mean()
-    dev = multKC * src.rolling(length).std(ddof=0)
+    basis = src.rolling(length, min_periods=5).mean()
+    dev = multKC * src.rolling(length, min_periods=5).std(ddof=0)
     upperBB, lowerBB = basis + dev, basis - dev
 
-    ma = src.rolling(lengthKC).mean()
+    ma = src.rolling(lengthKC, min_periods=5).mean()
     tr = pd.concat([
         df['High'] - df['Low'],
         (df['High'] - df['Close'].shift(1)).abs(),
         (df['Low'] - df['Close'].shift(1)).abs()
     ], axis=1).max(axis=1)
-    rangema = tr.rolling(lengthKC).mean()
+    rangema = tr.rolling(lengthKC, min_periods=5).mean()
     upperKC, lowerKC = ma + rangema * multKC, ma - rangema * multKC
 
     sqzOn = (lowerBB > lowerKC) & (upperBB < upperKC)
     sqzOff = (lowerBB < lowerKC) & (upperBB > upperKC)
 
-    mid = ((df['High'].rolling(lengthKC).max() + df['Low'].rolling(lengthKC).min()) / 2.0 + ma) / 2.0
-    delta = (src - mid).values
+    mid = ((df['High'].rolling(lengthKC, min_periods=5).max() + df['Low'].rolling(lengthKC, min_periods=5).min()) / 2.0 + ma) / 2.0
+    delta = (src - mid).fillna(0).values
     val = np.zeros(len(df))
     x = np.arange(lengthKC)
     for i in range(lengthKC - 1, len(df)):
@@ -216,7 +204,6 @@ def calc_sqzmom_lb(df, length=20, lengthKC=20, multKC=1.5):
     return val_s, colors, dot_colors, sqzOn
 
 def calc_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=8):
-    """LuxAlgo 機構訂單塊 (OB) 與市場結構突破 (MSB)"""
     chg = df['Close'].diff()
     mom_z = ((chg - chg.rolling(50, min_periods=5).mean()) / chg.rolling(50, min_periods=5).std(ddof=0).replace(0, np.nan)).fillna(0).values
     vol_pct = df['Volume'].rolling(100, min_periods=1).rank(pct=True).values * 100.0
@@ -266,16 +253,32 @@ def calc_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=8):
     return msbs, obs[-max_obs:], msb_bull_arr, msb_bear_arr
 
 def fetch_popco_v1_model(yf_symbol, period="6mo", interval="1d"):
-    """最強量化分析引擎：【POPCO V1】多維度共振分析模型"""
+    """POPCO V1 多維度分析引擎（支援 5m / 15m / 30m / 60m / 1d / 1wk）"""
     try:
-        df = yf.download(yf_symbol, period=period, interval=interval, progress=False)
+        # 針對分鐘線自動匹配 Yahoo Finance 合法最大區間，避免報錯
+        if interval == "5m":
+            valid_period = "5d" if period in ["5d", "1mo", "3mo"] else "1mo"
+        elif interval in ["15m", "30m", "60m"]:
+            valid_period = "1mo"
+        else:
+            valid_period = period
+
+        df = yf.download(yf_symbol, period=valid_period, interval=interval, progress=False)
         if df is None or df.empty:
             return None, None
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
         df = df.dropna(subset=['Open', 'High', 'Low', 'Close', 'Volume']).copy()
-        if len(df) < 25:
+        if len(df) < 15:
             return None, None
+
+        # 轉換為台灣時區並生成連續無縫 X 軸時間標籤（徹底消除休市空白斷層）
+        if df.index.tz is not None:
+            df.index = df.index.tz_convert('Asia/Taipei')
+        if interval in ["5m", "15m", "30m", "60m"]:
+            df['Bar_Label'] = df.index.strftime("%m/%d %H:%M")
+        else:
+            df['Bar_Label'] = df.index.strftime("%Y-%m-%d")
 
         df['Kernel_MA'], df['Kernel_Bull'] = calc_epanechnikov_kernel(df['Close'], bandwidth=14)
         df['ST10_Up'], df['ST10_Dn'], df['ST10_Trend'] = calc_supertrend_multi(df, 10, 3.0)
@@ -284,10 +287,9 @@ def fetch_popco_v1_model(yf_symbol, period="6mo", interval="1d"):
         df['SQZ_Val'], df['SQZ_Color'], df['SQZ_DotColor'], df['SQZ_On'] = calc_sqzmom_lb(df)
         msbs, obs, msb_bull_arr, msb_bear_arr = calc_luxalgo_msb_ob(df)
 
-        # POPCO V1 逐日五維度強弱評級 (+1~+5 紅菱形偏多, -1~-5 綠菱形偏空)
         n = len(df)
         diamond_lvl = np.zeros(n, dtype=int)
-        vol_ma5 = df['Volume'].rolling(5).mean().bfill()
+        vol_ma5 = df['Volume'].rolling(5, min_periods=1).mean().bfill()
 
         for i in range(n):
             v1 = 1 if df['ST10_Trend'].iloc[i] == 1 else -1
@@ -302,7 +304,6 @@ def fetch_popco_v1_model(yf_symbol, period="6mo", interval="1d"):
 
         df['Diamond_Lvl'] = diamond_lvl
 
-        # 清爽版 K 線標記濾網：僅在「多空方向翻轉」、「首次達到 Lv.5 最高級」或「最新一根 K 棒」標記
         show_plot_diamond = np.zeros(n, dtype=int)
         for i in range(1, n):
             curr_v, prev_v = diamond_lvl[i], diamond_lvl[i - 1]
@@ -354,7 +355,7 @@ def fetch_popco_v1_model(yf_symbol, period="6mo", interval="1d"):
             {"分析模型": "5. LazyBear 擠壓動能 (SQZMOM)", "多空判定": "🔴 多方動能增強" if (sqz_val > 0 and sqz_val >= sqz_prev) else ("🟢 空方動能增強" if (sqz_val < 0 and sqz_val <= sqz_prev) else "🟡 動能收斂"), "關鍵數據與解讀": f"{sqz_summary_text}｜量比 {vol_ratio:.2f}x"}
         ]
 
-        atr_14 = float((df['High'] - df['Low']).rolling(14).mean().iloc[-1])
+        atr_14 = float((df['High'] - df['Low']).rolling(14, min_periods=1).mean().iloc[-1])
         if strength_side == "BULL":
             entry_zone = f"{round(close - 0.3 * atr_14, 2)} ~ {round(close, 2)}"
             tp_price = round(close + 2.2 * atr_14, 2)
