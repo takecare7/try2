@@ -37,7 +37,13 @@ def _get_tg_credentials(custom_token="", custom_chat_id=""):
         token = os.getenv("TELEGRAM_BOT_TOKEN", "")
     if not chat_id:
         chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
-    return token.strip(), chat_id.strip()
+
+    # 自動清除誤貼的引號、隱藏空白或重複的 "bot" 前綴
+    token = str(token).strip().strip('"').strip("'")
+    if token.lower().startswith("bot"):
+        token = token[3:].strip()
+    chat_id = str(chat_id).strip().strip('"').strip("'")
+    return token, chat_id
 
 def send_telegram_msg(text, custom_token="", custom_chat_id=""):
     token, chat_id = _get_tg_credentials(custom_token, custom_chat_id)
@@ -52,6 +58,10 @@ def send_telegram_msg(text, custom_token="", custom_chat_id=""):
         )
         if res.status_code == 200:
             return True, "推播發送成功！請檢查您的 Telegram 訊息。"
+        if res.status_code == 404:
+            return False, "Telegram 回傳 404 Not Found：請至 @BotFather 確認並複製最新有效的 Bot Token。"
+        if res.status_code == 400:
+            return False, "Telegram 回傳 400 Bad Request：請先在 Telegram 點擊您的機器人並按「Start / 開始」，或確認 Chat ID 是否正確。"
         return False, f"Telegram API 錯誤 ({res.status_code})：{res.text}"
     except Exception as e:
         return False, f"連線異常：{e}"
