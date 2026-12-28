@@ -21,7 +21,7 @@ DEFAULT_TICKERS = {
 
 @st.cache_data(ttl=86400)
 def get_all_tw_tickers():
-    """動態抓取台股全市場(上市/上櫃一般股票 + 全部ETF)代號與名稱清單"""
+    """動態抓取台股全市場(上市/上櫃一般股票 + 全部ETF)代號清單"""
     urls = {
         "TW": "https://twse.com.tw",
         "TWO": "https://twse.com.tw"
@@ -52,140 +52,262 @@ def get_all_tw_tickers():
 
     return ticker_dict if len(ticker_dict) >= 100 else DEFAULT_TICKERS
 
-def compute_kalman_filter(series, gain=0.15):
-    """BigBeluga Kalman Trend Levels 趨勢平滑演算法"""
-    vals = series.values
-    est = np.zeros_like(vals, dtype=float)
-    est[0] = vals[0]
-    for i in range(1, len(vals)):
-        est[i] = est[i - 1] + gain * (vals[i] - est[i - 1])
-    return pd.Series(est, index=series.index)
+def _kernel_weight(j, kernel_name="Laplace"):
+    if kernel_name == "Gaussian":
+        return np.exp(-(j ** 2) / 2.0) / np.sqrt(2.0 * np.pi)
+    elif kernel_name == "Epanechnikov":
+        return 0.75 * (1.0 - j ** 2) if abs(j) <= 1.0 else 0.0
+    elif kernel_name == "Logistic":
+        return 1.0 / (np.exp(j) + 2.0 + np.exp(-j))
+    elif kernel_name == "Cosine":
+        return (np.pi / 4.0) * np.cos((np.pi / 2.0) * j) if abs(j) <= 1.0 else 0.0
+    elif kernel_name == "Cauchy":
+        return 1.0 / (np.pi * (1.0 + j ** 2))
+    else:  # 預設 Laplace (與您腳本一致)
+        return 0.5 * np.exp(-abs(j))
 
-def fetch_advanced_kline(yf_symbol, period="6mo", interval="1d"):
-    """下載K線並計算完整分析模型：Pivot、Order Block、Z-Score、LuxAlgo MSB、Kalman 趨勢線"""
+def calc_multi_kernel_nrp(series, bandwidth=14, kernel_name="Laplace"):
+    """1. ChartPrime Multi Kernel Regression (無重繪 NRP 精準版)"""
+    bw = max(2, int(bandwidth))
+    weights = np.array([_kernel_weight((i ** 2) / (bw ** 2), kernel_name) for i in range(bw)])
+    sumw = weights.sum() if weights.sum() != 0 else 1.0
+    vals = series.values
+    n = len(vals)
+    nrp_sum = np.full(n, np.nan)
+    for idx in range(n):
+        s = 0.0
+        for i in range(bw):
+            v = vals[idx - i] if idx - i >= 0 else vals[0]
+            s += v * weights[i]
+        nrp_sum[idx] = s / sumw
+    res = pd.Series(nrp_sum, index=series.index)
+    direction = (res - res.shift(1)) > 0
+    return res, direction
+
+def calc_supertrend(df, periods=10, multiplier=3.0):
+    """2. Supertrend 超級趨勢線與 Buy/Sell 轉折訊號"""
+    hl2 = (df['High'] + df['Low']) / 2.0
+    tr = pd.concat([
+        df['High'] - df['Low'],
+        (df['High'] - df['Close'].shift(1)).abs(),
+        (df['Low'] - df['Close'].shift(1)).abs()
+    ], axis=1).max(axis=1)
+    atr = tr.ewm(alpha=1.0 / periods, adjust=False).mean()
+
+    up = (hl2 - multiplier * atr).values.copy()
+    dn = (hl2 + multiplier * atr).values.copy()
+    close = df['Close'].values
+    n = len(df)
+    trend = np.ones(n, dtype=int)
+
+    for i in range(1, n):
+        up[i] = max(up[i], up[i - 1]) if close[i - 1] > up[i - 1] else up[i]
+        dn[i] = min(dn[i], dn[i - 1]) if close[i - 1] < dn[i - 1] else dn[i]
+        if trend[i - 1] == -1 and close[i] > dn[i - 1]:
+            trend[i] = 1
+        elif trend[i - 1] == 1 and close[i] < up[i - 1]:
+            trend[i] = -1
+        else:
+            trend[i] = trend[i - 1]
+
+    up_line = np.where(trend == 1, up, np.nan)
+    dn_line = np.where(trend == -1, dn, np.nan)
+    buy_sig = (trend == 1) & (np.roll(trend, 1) == -1)
+    sell_sig = (trend == -1) & (np.roll(trend, 1) == 1)
+    buy_sig[0] = False
+    sell_sig[0] = False
+    return up_line, dn_line, trend, buy_sig, sell_sig
+
+def calc_sqzmom_lb(df, length=20, lengthKC=20, multKC=1.5):
+    """3. LazyBear Squeeze Momentum Indicator (SQZMOM_LB)"""
+    src = df['Close']
+    basis = src.rolling(length).mean()
+    dev = multKC * src.rolling(length).std(ddof=0)
+    upperBB = basis + dev
+    lowerBB = basis - dev
+
+    ma = src.rolling(lengthKC).mean()
+    tr = pd.concat([
+        df['High'] - df['Low'],
+        (df['High'] - df['Close'].shift(1)).abs(),
+        (df['Low'] - df['Close'].shift(1)).abs()
+    ], axis=1).max(axis=1)
+    rangema = tr.rolling(lengthKC).mean()
+    upperKC = ma + rangema * multKC
+    lowerKC = ma - rangema * multKC
+
+    sqzOn = (lowerBB > lowerKC) & (upperBB < upperKC)
+    sqzOff = (lowerBB < lowerKC) & (upperBB > upperKC)
+
+    mid = ((df['High'].rolling(lengthKC).max() + df['Low'].rolling(lengthKC).min()) / 2.0 + ma) / 2.0
+    delta = (src - mid).values
+    val = np.full(len(df), np.nan)
+    x = np.arange(lengthKC)
+    for i in range(lengthKC - 1, len(df)):
+        y = delta[i - lengthKC + 1 : i + 1]
+        if not np.isnan(y).any():
+            m, b = np.polyfit(x, y, 1)
+            val[i] = m * (lengthKC - 1) + b
+
+    val_s = pd.Series(val, index=df.index).fillna(0)
+    prev_val = val_s.shift(1).fillna(0)
+    colors = []
+    for v, pv in zip(val_s, prev_val):
+        if v > 0:
+            colors.append('#22c55e' if v > pv else '#15803d')  # lime / green
+        else:
+            colors.append('#ef4444' if v < pv else '#991b1b')  # red / maroon
+    sqz_colors = ['#0f172a' if on else ('#94a3b8' if off else '#3b82f6') for on, off in zip(sqzOn, sqzOff)]
+    return val_s, colors, sqz_colors, sqzOn, sqzOff
+
+def calc_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=10):
+    """4. LuxAlgo Market Structure Break & OB Probability Toolkit"""
+    chg = df['Close'].diff()
+    avg_chg = chg.rolling(50).mean()
+    std_chg = chg.rolling(50).std(ddof=0).replace(0, np.nan)
+    mom_z = ((chg - avg_chg) / std_chg).fillna(0).values
+    vol_pct = df['Volume'].rolling(100, min_periods=1).rank(pct=True).values * 100.0
+
+    highs = df['High'].values
+    lows = df['Low'].values
+    opens = df['Open'].values
+    closes = df['Close'].values
+    n = len(df)
+
+    last_ph, last_pl = np.nan, np.nan
+    last_ph_idx, last_pl_idx = -1, -1
+    msbs = []
+    obs = []
+    total_obs, total_mit = 0, 0
+
+    for i in range(n):
+        if i >= 2 * pivot_len:
+            c_idx = i - pivot_len
+            win_h = highs[c_idx - pivot_len : c_idx + pivot_len + 1]
+            if highs[c_idx] == np.max(win_h):
+                last_ph, last_ph_idx = highs[c_idx], c_idx
+            win_l = lows[c_idx - pivot_len : c_idx + pivot_len + 1]
+            if lows[c_idx] == np.min(win_l):
+                last_pl, last_pl_idx = lows[c_idx], c_idx
+
+        is_bull = (not np.isnan(last_ph)) and (closes[i] > last_ph) and (closes[i - 1] <= last_ph) and (mom_z[i] > msb_z)
+        is_bear = (not np.isnan(last_pl)) and (closes[i] < last_pl) and (closes[i - 1] >= last_pl) and (mom_z[i] < -msb_z)
+
+        if is_bull or is_bear:
+            total_obs += 1
+            lvl = last_ph if is_bull else last_pl
+            start_idx = last_ph_idx if is_bull else last_pl_idx
+            msbs.append({"idx": i, "start_idx": max(0, start_idx), "is_bull": is_bull, "level": lvl})
+
+            ob_idx = i
+            for k in range(1, min(11, i + 1)):
+                if (is_bull and closes[i - k] < opens[i - k]) or (is_bear and closes[i - k] > opens[i - k]):
+                    ob_idx = i - k
+                    break
+
+            top, bot = highs[ob_idx], lows[ob_idx]
+            score = min(100.0, abs(mom_z[i]) * 20.0 + vol_pct[i] * 0.5)
+            obs.append({
+                "start": ob_idx, "end": n - 1, "top": top, "bot": bot,
+                "poc": (top + bot) / 2.0, "is_bull": is_bull,
+                "score": score, "hpz": score > 80.0, "mit": False
+            })
+            if is_bull:
+                last_ph = np.nan
+            else:
+                last_pl = np.nan
+
+        for ob in obs:
+            if not ob["mit"]:
+                if (ob["is_bull"] and lows[i] < ob["bot"]) or ((not ob["is_bull"]) and highs[i] > ob["top"]):
+                    ob["mit"] = True
+                    ob["end"] = i
+                    total_mit += 1
+
+    reliability = round((total_mit / total_obs) * 100.0, 1) if total_obs > 0 else 0.0
+    active_hpz = sum(1 for o in obs[-max_obs:] if o["hpz"] and not o["mit"])
+    return msbs, obs[-max_obs:], {"reliability": reliability, "hpz_count": active_hpz, "total_obs": total_obs}
+
+def fetch_full_model_data(yf_symbol, period="6mo", interval="1d", kernel_type="Laplace"):
+    """整合下載K線與四大指標運算"""
     try:
         df = yf.download(yf_symbol, period=period, interval=interval, progress=False)
         if df is None or df.empty:
-            return None
+            return None, None
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
 
         df = df.dropna(subset=['Open', 'High', 'Low', 'Close', 'Volume']).copy()
-        if len(df) < 15:
-            return None
+        if len(df) < 25:
+            return None, None
 
-        # 1. Pivot Point 樞紐壓力支撐 (R1/R2 停利目標、S1/S2 停損防守)
-        prev_h = df['High'].shift(1)
-        prev_l = df['Low'].shift(1)
-        prev_c = df['Close'].shift(1)
-        df['Pivot'] = (prev_h + prev_l + prev_c) / 3
-        df['R1'] = (2 * df['Pivot']) - prev_l
-        df['S1'] = (2 * df['Pivot']) - prev_h
-        df['R2'] = df['Pivot'] + (prev_h - prev_l)
-        df['S2'] = df['Pivot'] - (prev_h - prev_l)
+        # Pivot 停利停損基準
+        prev_h, prev_l, prev_c = df['High'].shift(1), df['Low'].shift(1), df['Close'].shift(1)
+        df['Pivot'] = (prev_h + prev_l + prev_c) / 3.0
+        df['R1'] = (2.0 * df['Pivot']) - prev_l
+        df['S1'] = (2.0 * df['Pivot']) - prev_h
 
-        # 2. BigBeluga Kalman Trend Levels & 通道
-        df['Kalman'] = compute_kalman_filter(df['Close'], gain=0.18)
-        atr = (df['High'] - df['Low']).rolling(14).mean().bfill()
-        df['ATR'] = atr
-        df['Kalman_Upper'] = df['Kalman'] + 1.5 * atr
-        df['Kalman_Lower'] = df['Kalman'] - 1.5 * atr
+        # 1. Multi Kernel Regression
+        df['Kernel_MA'], df['Kernel_Bull'] = calc_multi_kernel_nrp(df['Close'], bandwidth=14, kernel_name=kernel_type)
 
-        # 3. Z-Score 乖離率 (20日基準)
-        ma20 = df['Close'].rolling(20).mean()
-        std20 = df['Close'].rolling(20).std().replace(0, np.nan)
-        df['Z_Score'] = ((df['Close'] - ma20) / std20).fillna(0)
+        # 2. Supertrend
+        df['ST_Up'], df['ST_Dn'], df['ST_Trend'], df['ST_Buy'], df['ST_Sell'] = calc_supertrend(df, periods=10, multiplier=3.0)
 
-        # 4. LuxAlgo MSB (Market Structure Break 市場結構突破訊號)
-        swing_high = df['High'].rolling(10).max().shift(1)
-        swing_low = df['Low'].rolling(10).min().shift(1)
-        df['MSB_Bull'] = (df['Close'] > swing_high) & (df['Close'].shift(1) <= swing_high.shift(1))
-        df['MSB_Bear'] = (df['Close'] < swing_low) & (df['Close'].shift(1) >= swing_low.shift(1))
+        # 3. Squeeze Momentum
+        df['SQZ_Val'], df['SQZ_Color'], df['SQZ_DotColor'], df['SQZ_On'], df['SQZ_Off'] = calc_sqzmom_lb(df)
 
-        # 5. Order Block (機構訂單塊識別：實體大於1.3倍ATR之關鍵K棒)
-        body = (df['Close'] - df['Open']).abs()
-        df['Bull_OB'] = (df['Close'] > df['Open']) & (body > 1.3 * atr)
-        df['Bear_OB'] = (df['Close'] < df['Open']) & (body > 1.3 * atr)
+        # 4. LuxAlgo MSB & OB
+        msbs, obs, lux_stats = calc_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=10)
 
-        # 6. 量能與短中期均線
-        df['MA5'] = df['Close'].rolling(5).mean().bfill()
-        df['MA20'] = ma20.bfill()
-        df['Vol_MA5'] = df['Volume'].rolling(5).mean().bfill()
-        return df
+        # 四大指標多空共振診斷
+        last = df.iloc[-1]
+        close = float(last['Close'])
+        st_bull = int(last['ST_Trend']) == 1
+        kr_bull = bool(last['Kernel_Bull'])
+        sqz_val = float(last['SQZ_Val'])
+        sqz_on = bool(last['SQZ_On'])
+
+        score = 50 + (20 if st_bull else -20) + (15 if kr_bull else -15) + (15 if sqz_val > 0 else -15)
+        score = max(0, min(100, score))
+
+        reasons = [
+            f"Supertrend {'多頭防護' if st_bull else '空頭壓制'}",
+            f"Kernel({kernel_type}) {'向上' if kr_bull else '向下'}",
+            f"SQZ動能 {'偏多' if sqz_val > 0 else '偏空'} ({'擠壓蓄力中⚫' if sqz_on else '動能釋放⚪'})"
+        ]
+        if msbs:
+            last_msb = msbs[-1]
+            reasons.append(f"最近結構：{'多頭 MSB↑' if last_msb['is_bull'] else '空頭 MSB↓'}")
+
+        if score >= 60:
+            direction = "🔴 四大指標共振偏多（做多觀察）"
+            tp = round(max(float(last['R1']), close * 1.04), 2)
+            sl = round(float(last['ST_Up']) if not np.isnan(last['ST_Up']) else close * 0.97, 2)
+        elif score <= 40:
+            direction = "🟢 四大指標共振偏空（反彈空/觀望）"
+            tp = round(min(float(last['S1']), close * 0.96), 2)
+            sl = round(float(last['ST_Dn']) if not np.isnan(last['ST_Dn']) else close * 1.03, 2)
+        else:
+            direction = "🟡 多空指標分歧（區間震盪）"
+            tp = round(float(last['R1']), 2)
+            sl = round(float(last['S1']), 2)
+
+        meta = {
+            "msbs": msbs,
+            "obs": obs,
+            "lux_stats": lux_stats,
+            "diag": {
+                "score": score,
+                "direction": direction,
+                "entry": round(close, 2),
+                "tp": tp,
+                "sl": sl,
+                "reasons": reasons
+            }
+        }
+        return df, meta
     except Exception:
-        return None
-
-def analyze_kline_signal(df):
-    """K線多維度技術模型綜合診斷（產出多空評分、進場價、停利點、停損點與操作建議）"""
-    last = df.iloc[-1]
-    prev = df.iloc[-2]
-    close = float(last['Close'])
-    kalman = float(last['Kalman'])
-    z_score = float(last['Z_Score'])
-    r1 = float(last['R1'])
-    s1 = float(last['S1'])
-    vol_ratio = float(last['Volume']) / max(float(last['Vol_MA5']), 1)
-
-    score = 50
-    reasons = []
-
-    # Kalman 趨勢判斷
-    if close > kalman:
-        score += 18
-        reasons.append("收盤站上 Kalman 趨勢線（多頭結構）")
-    else:
-        score -= 18
-        reasons.append("收盤跌破 Kalman 趨勢線（空頭結構）")
-
-    # LuxAlgo MSB 結構突破
-    if df['MSB_Bull'].tail(3).any():
-        score += 15
-        reasons.append("近3日觸發 LuxAlgo 多頭結構突破 (MSB↑)")
-    if df['MSB_Bear'].tail(3).any():
-        score -= 15
-        reasons.append("近3日觸發 LuxAlgo 空頭結構跌破 (MSB↓)")
-
-    # Z-Score 乖離率評估
-    if z_score > 2.0:
-        score -= 10
-        reasons.append(f"Z-Score 達 {z_score:.2f}（短線正乖離過熱，防回檔）")
-    elif z_score < -2.0:
-        score += 10
-        reasons.append(f"Z-Score 達 {z_score:.2f}（短線超賣負乖離，醞釀反彈）")
-    else:
-        reasons.append(f"Z-Score 為 {z_score:.2f}（乖離率處於健康區間）")
-
-    # 量能配合
-    if vol_ratio >= 1.3:
-        score += 7 if close >= float(prev['Close']) else -7
-        reasons.append(f"成交量放大至 5 日均量 {vol_ratio:.1f} 倍")
-
-    score = max(0, min(100, score))
-
-    if score >= 60:
-        direction = "🔴 偏多操作 (做多觀察)"
-        entry_price = round(close, 2)
-        take_profit = round(max(r1, close * 1.04), 2)
-        stop_loss = round(min(s1, close * 0.97), 2)
-    elif score <= 40:
-        direction = "🟢 偏空操作 (反彈空/避開)"
-        entry_price = round(close, 2)
-        take_profit = round(min(s1, close * 0.96), 2)
-        stop_loss = round(max(r1, close * 1.03), 2)
-    else:
-        direction = "🟡 區間震盪 (高出低進)"
-        entry_price = round(float(last['Pivot']), 2)
-        take_profit = round(r1, 2)
-        stop_loss = round(s1, 2)
-
-    return {
-        "score": score,
-        "direction": direction,
-        "entry_price": entry_price,
-        "take_profit": take_profit,
-        "stop_loss": stop_loss,
-        "reasons": reasons
-    }
+        return None, None
 
 @st.cache_data(ttl=1800)
 def fetch_institutional_data():
