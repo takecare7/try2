@@ -45,7 +45,6 @@ def get_all_tw_tickers():
                 if len(parts) >= 2:
                     code = parts[0].strip()
                     name = "".join(parts[1:]).strip()
-                    # 包含一般股票(4碼數字)與全部ETF(00開頭，4~6碼)
                     if (len(code) == 4 and code.isdigit()) or (code.startswith('00') and 4 <= len(code) <= 6):
                         ticker_dict[f"{code} {name}"] = f"{code}.{suffix}"
         except Exception:
@@ -63,7 +62,7 @@ def compute_kalman_filter(series, gain=0.15):
     return pd.Series(est, index=series.index)
 
 def fetch_advanced_kline(yf_symbol, period="6mo", interval="1d"):
-    """下載K線並計算 Pivot、Order Block (OB)、Z-Score、LuxAlgo MSB、Kalman 指標"""
+    """下載K線並計算完整分析模型：Pivot、Order Block、Z-Score、LuxAlgo MSB、Kalman 趨勢線"""
     try:
         df = yf.download(yf_symbol, period=period, interval=interval, progress=False)
         if df is None or df.empty:
@@ -75,17 +74,20 @@ def fetch_advanced_kline(yf_symbol, period="6mo", interval="1d"):
         if len(df) < 15:
             return None
 
-        # 1. Pivot Point 樞紐壓力支撐
+        # 1. Pivot Point 樞紐壓力支撐 (R1/R2 停利目標、S1/S2 停損防守)
         prev_h = df['High'].shift(1)
         prev_l = df['Low'].shift(1)
         prev_c = df['Close'].shift(1)
         df['Pivot'] = (prev_h + prev_l + prev_c) / 3
         df['R1'] = (2 * df['Pivot']) - prev_l
         df['S1'] = (2 * df['Pivot']) - prev_h
+        df['R2'] = df['Pivot'] + (prev_h - prev_l)
+        df['S2'] = df['Pivot'] - (prev_h - prev_l)
 
         # 2. BigBeluga Kalman Trend Levels & 通道
         df['Kalman'] = compute_kalman_filter(df['Close'], gain=0.18)
         atr = (df['High'] - df['Low']).rolling(14).mean().bfill()
+        df['ATR'] = atr
         df['Kalman_Upper'] = df['Kalman'] + 1.5 * atr
         df['Kalman_Lower'] = df['Kalman'] - 1.5 * atr
 
@@ -100,16 +102,90 @@ def fetch_advanced_kline(yf_symbol, period="6mo", interval="1d"):
         df['MSB_Bull'] = (df['Close'] > swing_high) & (df['Close'].shift(1) <= swing_high.shift(1))
         df['MSB_Bear'] = (df['Close'] < swing_low) & (df['Close'].shift(1) >= swing_low.shift(1))
 
-        # 5. Order Block (機構訂單塊識別：實體大於1.5倍ATR之關鍵K棒)
+        # 5. Order Block (機構訂單塊識別：實體大於1.3倍ATR之關鍵K棒)
         body = (df['Close'] - df['Open']).abs()
         df['Bull_OB'] = (df['Close'] > df['Open']) & (body > 1.3 * atr)
         df['Bear_OB'] = (df['Close'] < df['Open']) & (body > 1.3 * atr)
 
-        # 6. 量能均線
+        # 6. 量能與短中期均線
+        df['MA5'] = df['Close'].rolling(5).mean().bfill()
+        df['MA20'] = ma20.bfill()
         df['Vol_MA5'] = df['Volume'].rolling(5).mean().bfill()
         return df
     except Exception:
         return None
+
+def analyze_kline_signal(df):
+    """K線多維度技術模型綜合診斷（產出多空評分、進場價、停利點、停損點與操作建議）"""
+    last = df.iloc[-1]
+    prev = df.iloc[-2]
+    close = float(last['Close'])
+    kalman = float(last['Kalman'])
+    z_score = float(last['Z_Score'])
+    r1 = float(last['R1'])
+    s1 = float(last['S1'])
+    vol_ratio = float(last['Volume']) / max(float(last['Vol_MA5']), 1)
+
+    score = 50
+    reasons = []
+
+    # Kalman 趨勢判斷
+    if close > kalman:
+        score += 18
+        reasons.append("收盤站上 Kalman 趨勢線（多頭結構）")
+    else:
+        score -= 18
+        reasons.append("收盤跌破 Kalman 趨勢線（空頭結構）")
+
+    # LuxAlgo MSB 結構突破
+    if df['MSB_Bull'].tail(3).any():
+        score += 15
+        reasons.append("近3日觸發 LuxAlgo 多頭結構突破 (MSB↑)")
+    if df['MSB_Bear'].tail(3).any():
+        score -= 15
+        reasons.append("近3日觸發 LuxAlgo 空頭結構跌破 (MSB↓)")
+
+    # Z-Score 乖離率評估
+    if z_score > 2.0:
+        score -= 10
+        reasons.append(f"Z-Score 達 {z_score:.2f}（短線正乖離過熱，防回檔）")
+    elif z_score < -2.0:
+        score += 10
+        reasons.append(f"Z-Score 達 {z_score:.2f}（短線超賣負乖離，醞釀反彈）")
+    else:
+        reasons.append(f"Z-Score 為 {z_score:.2f}（乖離率處於健康區間）")
+
+    # 量能配合
+    if vol_ratio >= 1.3:
+        score += 7 if close >= float(prev['Close']) else -7
+        reasons.append(f"成交量放大至 5 日均量 {vol_ratio:.1f} 倍")
+
+    score = max(0, min(100, score))
+
+    if score >= 60:
+        direction = "🔴 偏多操作 (做多觀察)"
+        entry_price = round(close, 2)
+        take_profit = round(max(r1, close * 1.04), 2)
+        stop_loss = round(min(s1, close * 0.97), 2)
+    elif score <= 40:
+        direction = "🟢 偏空操作 (反彈空/避開)"
+        entry_price = round(close, 2)
+        take_profit = round(min(s1, close * 0.96), 2)
+        stop_loss = round(max(r1, close * 1.03), 2)
+    else:
+        direction = "🟡 區間震盪 (高出低進)"
+        entry_price = round(float(last['Pivot']), 2)
+        take_profit = round(r1, 2)
+        stop_loss = round(s1, 2)
+
+    return {
+        "score": score,
+        "direction": direction,
+        "entry_price": entry_price,
+        "take_profit": take_profit,
+        "stop_loss": stop_loss,
+        "reasons": reasons
+    }
 
 @st.cache_data(ttl=1800)
 def fetch_institutional_data():
