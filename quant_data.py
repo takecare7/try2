@@ -9,29 +9,19 @@ from datetime import datetime, timedelta
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 DEFAULT_TICKERS = {
-    "2330 台積電": "2330.TW",
-    "2317 鴻海": "2317.TW",
-    "2454 聯發科": "2454.TW",
-    "2382 廣達": "2382.TW",
-    "3231 緯創": "3231.TW",
-    "2603 長榮": "2603.TW",
-    "2881 富邦金": "2881.TW",
-    "2882 國泰金": "2882.TW",
-    "0050 元大台灣50": "0050.TW",
-    "0056 元大高股息": "0056.TW",
-    "00878 國泰永續高股息": "00878.TW",
-    "00919 群益台灣精選高息": "00919.TW",
-    "00929 復華台灣科技優息": "00929.TW",
-    "006208 富邦台50": "006208.TW",
-    "00713 元大台灣高息低波": "00713.TW",
-    "00940 元大台灣價值高息": "00940.TW",
-    "8069 元太": "8069.TWO",
-    "3293 鈊象": "3293.TWO"
+    "2330 台積電": "2330.TW", "2317 鴻海": "2317.TW", "2454 聯發科": "2454.TW",
+    "2382 廣達": "2382.TW", "3231 緯創": "3231.TW", "2603 長榮": "2603.TW",
+    "2881 富邦金": "2881.TW", "2882 國泰金": "2882.TW", "3017 奇鋐": "3017.TW",
+    "0050 元大台灣50": "0050.TW", "0056 元大高股息": "0056.TW",
+    "00878 國泰永續高股息": "00878.TW", "00919 群益台灣精選高息": "00919.TW",
+    "00929 復華台灣科技優息": "00929.TW", "00713 元大台灣高息低波": "00713.TW",
+    "006208 富邦台50": "006208.TW", "00940 元大台灣價值高息": "00940.TW",
+    "8069 元太": "8069.TWO", "3293 鈊象": "3293.TWO"
 }
 
 @st.cache_data(ttl=86400)
 def get_all_tw_tickers():
-    """動態抓取台股全市場(上市/上櫃一般股票 + 全部ETF)代號清單"""
+    """動態抓取台股全市場(上市/上櫃一般股票 + 全部ETF)代號與名稱清單"""
     urls = {
         "TW": "https://twse.com.tw",
         "TWO": "https://twse.com.tw"
@@ -61,12 +51,19 @@ def get_all_tw_tickers():
         except Exception:
             continue
 
-    if len(ticker_dict) < 100:
-        return DEFAULT_TICKERS
-    return ticker_dict
+    return ticker_dict if len(ticker_dict) >= 100 else DEFAULT_TICKERS
 
-def fetch_kline_with_levels(yf_symbol, period="6mo", interval="1d"):
-    """下載K線並計算 Pivot 壓力支撐、Order Block 參考區間與 Kalman 趨勢線"""
+def compute_kalman_filter(series, gain=0.15):
+    """BigBeluga Kalman Trend Levels 趨勢平滑演算法"""
+    vals = series.values
+    est = np.zeros_like(vals, dtype=float)
+    est[0] = vals[0]
+    for i in range(1, len(vals)):
+        est[i] = est[i - 1] + gain * (vals[i] - est[i - 1])
+    return pd.Series(est, index=series.index)
+
+def fetch_advanced_kline(yf_symbol, period="6mo", interval="1d"):
+    """下載K線並計算 Pivot、Order Block (OB)、Z-Score、LuxAlgo MSB、Kalman 指標"""
     try:
         df = yf.download(yf_symbol, period=period, interval=interval, progress=False)
         if df is None or df.empty:
@@ -74,33 +71,51 @@ def fetch_kline_with_levels(yf_symbol, period="6mo", interval="1d"):
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
 
-        df = df.dropna(subset=['Close', 'High', 'Low', 'Open']).copy()
-        if len(df) < 2:
+        df = df.dropna(subset=['Open', 'High', 'Low', 'Close', 'Volume']).copy()
+        if len(df) < 15:
             return None
 
-        # 計算標準 Pivot Point 壓力支撐
-        prev_high = df['High'].shift(1)
-        prev_low = df['Low'].shift(1)
-        prev_close = df['Close'].shift(1)
-        df['Pivot'] = (prev_high + prev_low + prev_close) / 3
-        df['R1'] = (2 * df['Pivot']) - prev_low
-        df['S1'] = (2 * df['Pivot']) - prev_high
+        # 1. Pivot Point 樞紐壓力支撐
+        prev_h = df['High'].shift(1)
+        prev_l = df['Low'].shift(1)
+        prev_c = df['Close'].shift(1)
+        df['Pivot'] = (prev_h + prev_l + prev_c) / 3
+        df['R1'] = (2 * df['Pivot']) - prev_l
+        df['S1'] = (2 * df['Pivot']) - prev_h
 
-        # Kalman 平滑趨勢線
-        df['Kalman'] = df['Close'].ewm(span=10, adjust=False).mean()
+        # 2. BigBeluga Kalman Trend Levels & 通道
+        df['Kalman'] = compute_kalman_filter(df['Close'], gain=0.18)
+        atr = (df['High'] - df['Low']).rolling(14).mean().bfill()
+        df['Kalman_Upper'] = df['Kalman'] + 1.5 * atr
+        df['Kalman_Lower'] = df['Kalman'] - 1.5 * atr
 
-        # 均線與量比
-        df['MA5'] = df['Close'].rolling(5).mean()
-        df['MA20'] = df['Close'].rolling(20).mean()
-        df['Vol_MA5'] = df['Volume'].rolling(5).mean()
+        # 3. Z-Score 乖離率 (20日基準)
+        ma20 = df['Close'].rolling(20).mean()
+        std20 = df['Close'].rolling(20).std().replace(0, np.nan)
+        df['Z_Score'] = ((df['Close'] - ma20) / std20).fillna(0)
+
+        # 4. LuxAlgo MSB (Market Structure Break 市場結構突破訊號)
+        swing_high = df['High'].rolling(10).max().shift(1)
+        swing_low = df['Low'].rolling(10).min().shift(1)
+        df['MSB_Bull'] = (df['Close'] > swing_high) & (df['Close'].shift(1) <= swing_high.shift(1))
+        df['MSB_Bear'] = (df['Close'] < swing_low) & (df['Close'].shift(1) >= swing_low.shift(1))
+
+        # 5. Order Block (機構訂單塊識別：實體大於1.5倍ATR之關鍵K棒)
+        body = (df['Close'] - df['Open']).abs()
+        df['Bull_OB'] = (df['Close'] > df['Open']) & (body > 1.3 * atr)
+        df['Bear_OB'] = (df['Close'] < df['Open']) & (body > 1.3 * atr)
+
+        # 6. 量能均線
+        df['Vol_MA5'] = df['Volume'].rolling(5).mean().bfill()
         return df
     except Exception:
         return None
 
-def fetch_institutional_top():
-    """抓取證交所最新三大法人買賣超明細 (15:30 後資料最完整)"""
+@st.cache_data(ttl=1800)
+def fetch_institutional_data():
+    """抓取證交所最新三大法人買賣超明細 (每日 15:30 後更新最完整)"""
     headers = {"User-Agent": "Mozilla/5.0"}
-    for days_back in range(0, 5):
+    for days_back in range(0, 6):
         target_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y%m%d")
         url = f"https://twse.com.tw{target_date}&selectType=ALLBUT0999&response=json"
         try:
@@ -109,11 +124,10 @@ def fetch_institutional_top():
                 df = pd.DataFrame(res["data"], columns=res["fields"])
                 df['證券代號'] = df['證券代號'].str.strip()
                 df['證券名稱'] = df['證券名稱'].str.strip()
-                # 欄位依序解析外資與投信買賣超股數
                 foreign_col = [c for c in df.columns if '外陸資買賣超股數' in c][0]
                 trust_col = [c for c in df.columns if '投信買賣超股數' in c][0]
-                df['外資張數'] = pd.to_numeric(df[foreign_col].str.replace(',', ''), errors='coerce').fillna(0) / 1000
-                df['投信張數'] = pd.to_numeric(df[trust_col].str.replace(',', ''), errors='coerce').fillna(0) / 1000
+                df['外資張數'] = (pd.to_numeric(df[foreign_col].str.replace(',', ''), errors='coerce').fillna(0) / 1000).round(0)
+                df['投信張數'] = (pd.to_numeric(df[trust_col].str.replace(',', ''), errors='coerce').fillna(0) / 1000).round(0)
                 df['法人合計張數'] = (df['外資張數'] + df['投信張數']).round(0)
                 df['資料日期'] = target_date
                 return df[['證券代號', '證券名稱', '外資張數', '投信張數', '法人合計張數', '資料日期']]
