@@ -8,7 +8,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from quant_data import resolve_free_query, fetch_popco1_model, fetch_institutional_data
 from quant_engine import run_daily_100_trades_backtest, get_yesterday_daytrade_ranking, job_0830, job_0930, job_1530
 
-st.set_page_config(page_title="POPCO 1號全市場 AI 量化戰情室", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="POPCO 1號全球量化戰情室", layout="wide", initial_sidebar_state="collapsed")
 
 # --- 手機與電腦雙版自適應白色主題 CSS ---
 st.markdown("""
@@ -60,15 +60,15 @@ def start_scheduler():
 
 start_scheduler()
 
-st.title("🚀 POPCO 1號 — 台股全市場 AI 量化戰情室")
+st.title("🚀 POPCO 1號 — 台股 & 美股全市場 AI 量化戰情室")
 
-# --- 純自由輸入搜尋列（無任何預設檔數限制，支援任何中文名稱或代號） ---
+# --- 純自由輸入搜尋列（無任何預設檔數限制，支援台股中文/代號 & 美股中文/代號） ---
 c1, c2, c3 = st.columns([2.5, 1, 1])
 with c1:
     user_query = st.text_input(
-        "🔍 自由查詢全市場個股 & ETF（無限制，直接輸入中文名稱或代號）",
+        "🔍 自由查詢台股 & 美股任何個股/ETF（支援中文名稱或代號，無限制）",
         value="2317 鴻海",
-        placeholder="例如：鴻海、台積電、高股息、00919、0050、8069..."
+        placeholder="台股輸入：鴻海、台積電、00919 ｜ 美股輸入：NVDA、AAPL、TSLA、輝達..."
     )
 with c2:
     period = st.selectbox("📅 K線區間", ["3mo", "6mo", "1y", "2y"], index=1)
@@ -110,7 +110,7 @@ tab1, tab2, tab3, tab4 = st.tabs([
     "🏦 三大法人雷達"
 ])
 
-# === 分頁 1：POPCO 1號全功能 K 線圖 + 精簡清爽版紅綠菱形標記 ===
+# === 分頁 1：POPCO 1號全功能 K 線圖 + 清爽版紅綠菱形 5 級強弱 ===
 with tab1:
     fetch_period = "1mo" if interval in ["60m", "15m"] else period
     df, meta = fetch_popco1_model(yf_symbol, period=fetch_period, interval=interval)
@@ -152,7 +152,7 @@ with tab1:
             subplot_titles=(f"{display_label} ({yf_symbol})", "成交量", "Squeeze Momentum 擠壓動能")
         )
 
-        # K線 (台灣紅漲綠跌)
+        # K線 (紅漲綠跌)
         fig.add_trace(go.Candlestick(
             x=df.index, open=df['Open'], high=df['High'], low=df['Low'], close=df['Close'],
             name="K線", increasing_line_color='#ef5350', decreasing_line_color='#26a69a',
@@ -231,7 +231,7 @@ with tab1:
         fig.update_yaxes(fixedrange=False)
         st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": True, "displayModeBar": False, "responsive": True})
     else:
-        st.warning(f"查無 `{user_query}` 的有效行情資料，請確認中文名稱或代號是否正確（例如：鴻海、台積電、2317、00919）。")
+        st.warning(f"查無 `{user_query}` 的有效行情資料，請確認中文名稱或代號是否正確（台股如：鴻海、2317、00919；美股如：NVDA、AAPL、TSLA）。")
 
 # === 分頁 2：每日 10 萬重置 + 每日至少 100 筆當沖模擬 ===
 with tab2:
@@ -259,7 +259,7 @@ with tab2:
         sel_day = st.selectbox("選擇查看特定交易日明細", day_df['交易日'].iloc[::-1].tolist())
         st.dataframe(trades_df[trades_df['交易日'] == sel_day], use_container_width=True, hide_index=True)
     else:
-        st.info("目前無法取得足夠的歷史 K 棒進行百筆模擬，請嘗試切換其他標的或區間。")
+        st.info("目前無法取得足夠的歷史 K 棒進行百筆模擬，請確認標的代號。")
 
 # === 分頁 3：昨日當沖排行 ===
 with tab3:
