@@ -1,0 +1,51 @@
+name: Taiwan Stock Telegram Push
+
+on:
+  schedule:
+    # UTC 時間 00:30 = 台灣時間 08:30 (週一至週五)
+    - cron: '30 0 * * 1-5'
+    # UTC 時間 01:30 = 台灣時間 09:30 (週一至週五)
+    - cron: '30 1 * * 1-5'
+    # UTC 時間 07:30 = 台灣時間 15:30 (週一至週五)
+    - cron: '30 7 * * 1-5'
+  workflow_dispatch: # 支援手動在 GitHub 網頁點選立即測試
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+
+      - name: Run Telegram Push by Taiwan Time
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python -c "
+          import pytz
+          from datetime import datetime
+          from quant_engine import job_0830, job_0930, job_1530
+
+          tw_now = datetime.now(pytz.timezone('Asia/Taipei'))
+          print('目前台灣時間:', tw_now.strftime('%Y-%m-%d %H:%M'))
+
+          if tw_now.hour == 8:
+              job_0830()
+          elif tw_now.hour == 9:
+              job_0930()
+          elif tw_now.hour >= 15:
+              job_1530()
+          else:
+              # 手動觸發測試時預設發送盤後報告
+              job_1530()
+          "
