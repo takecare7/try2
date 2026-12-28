@@ -18,9 +18,225 @@ SCAN_POOL = [
     ("2603", "長榮", "2603.TW"), ("2881", "富邦金", "2881.TW"),
     ("3017", "奇鋐", "3017.TW"), ("2303", "聯電", "2303.TW"),
     ("0050", "元大台灣50", "0050.TW"), ("0056", "元大高股息", "0056.TW"),
-    ("00878", "國泰永續高股息", "00878.TW"), ("00919", "群益台灣精選高息", "00919.TW"),
+    ("00878", "國泰永續高息", "00878.TW"), ("00919", "群益台灣精選高息", "00919.TW"),
     ("00929", "復華台灣科技優息", "00929.TW"), ("8069", "元太", "8069.TWO")
 ]
+
+
+def compute_luxalgo_smc_full(
+    df: pd.DataFrame,
+    swing_length: int = 50,
+    internal_length: int = 5,
+    eq_length: int = 3,
+    eq_threshold: float = 0.1,
+    max_internal_ob: int = 5,
+    max_swing_ob: int = 5,
+    mitigation_close: bool = False
+) -> dict:
+    """
+    完整轉換 LuxAlgo Smart Money Concepts (SMC) Pine Script 核心演算法：
+    包含 Internal & Swing 的 BOS / CHoCH、ATR(200) 高波動過濾 Order Blocks、
+    EQH / EQL 流動性等高/等低線、Fair Value Gaps (FVG) 與 Premium/Discount 溢折價區。
+    """
+    if df is None or len(df) < 10:
+        return {
+            'structures': [], 'internal_obs': [], 'swing_obs': [],
+            'eq_levels': [], 'fvgs': [], 'pd_zones': None,
+            'swing_bias': 0, 'latest_tag': '無'
+        }
+
+    high = df['High'].values.astype(float)
+    low = df['Low'].values.astype(float)
+    close = df['Close'].values.astype(float)
+    n = len(df)
+
+    # 動態調整 swing_length 避免短週期 K 線不足
+    eff_swing_len = min(swing_length, max(10, n // 3))
+
+    # 1. 波動率過濾 (ATR 200) 與 parsedHighs / parsedLows
+    tr = np.zeros(n)
+    tr[0] = high[0] - low[0]
+    for i in range(1, n):
+        tr[i] = max(high[i] - low[i], abs(high[i] - close[i - 1]), abs(low[i] - close[i - 1]))
+    atr200 = pd.Series(tr).ewm(alpha=1 / 200, adjust=False).mean().values
+
+    high_vol_bar = (high - low) >= (2.0 * atr200)
+    parsed_high = np.where(high_vol_bar, low, high)
+    parsed_low = np.where(high_vol_bar, high, low)
+
+    # 2. 波段腿部狀態判定 leg(size): 0=BEARISH_LEG, 1=BULLISH_LEG
+    def compute_legs(size: int) -> np.ndarray:
+        legs = np.zeros(n, dtype=int)
+        curr_leg = 0
+        for i in range(size, n):
+            w_high = np.max(high[i - size + 1:i + 1])
+            w_low = np.min(low[i - size + 1:i + 1])
+            if high[i - size] > w_high:
+                curr_leg = 0
+            elif low[i - size] < w_low:
+                curr_leg = 1
+            legs[i] = curr_leg
+        return legs
+
+    swing_legs = compute_legs(eff_swing_len)
+    internal_legs = compute_legs(internal_length)
+    eq_legs = compute_legs(eq_length)
+
+    swing_high = {'level': np.nan, 'crossed': False, 'idx': 0}
+    swing_low = {'level': np.nan, 'crossed': False, 'idx': 0}
+    internal_high = {'level': np.nan, 'crossed': False, 'idx': 0}
+    internal_low = {'level': np.nan, 'crossed': False, 'idx': 0}
+    eq_high = {'level': np.nan, 'idx': 0}
+    eq_low = {'level': np.nan, 'idx': 0}
+
+    swing_bias = 0
+    internal_bias = 0
+    trailing_top = np.nan
+    trailing_bottom = np.nan
+
+    structures = []
+    swing_obs = []
+    internal_obs = []
+    eq_levels = []
+    fvgs = []
+
+    def store_ob(ob_list: list, pivot_idx: int, cur_idx: int, bias: int, max_keep: int):
+        if pivot_idx >= cur_idx:
+            return
+        if bias == 1:
+            rel_idx = int(np.argmin(parsed_low[pivot_idx:cur_idx])) + pivot_idx
+        else:
+            rel_idx = int(np.argmax(parsed_high[pivot_idx:cur_idx])) + pivot_idx
+        ob_list.insert(0, {
+            'top': float(parsed_high[rel_idx]),
+            'bottom': float(parsed_low[rel_idx]),
+            'start_idx': rel_idx,
+            'end_idx': n - 1,
+            'bias': bias,
+            'mitigated': False
+        })
+        if len(ob_list) > max_keep * 3:
+            ob_list.pop()
+
+    for i in range(1, n):
+        if not np.isnan(trailing_top):
+            trailing_top = max(trailing_top, high[i])
+        if not np.isnan(trailing_bottom):
+            trailing_bottom = min(trailing_bottom, low[i])
+
+        # Swing Pivot
+        if i >= eff_swing_len:
+            diff = swing_legs[i] - swing_legs[i - 1]
+            p_idx = i - eff_swing_len
+            if diff == -1:
+                swing_high.update({'level': high[p_idx], 'crossed': False, 'idx': p_idx})
+                trailing_top = high[p_idx]
+            elif diff == 1:
+                swing_low.update({'level': low[p_idx], 'crossed': False, 'idx': p_idx})
+                trailing_bottom = low[p_idx]
+
+        # Internal Pivot
+        if i >= internal_length:
+            diff = internal_legs[i] - internal_legs[i - 1]
+            p_idx = i - internal_length
+            if diff == -1:
+                internal_high.update({'level': high[p_idx], 'crossed': False, 'idx': p_idx})
+            elif diff == 1:
+                internal_low.update({'level': low[p_idx], 'crossed': False, 'idx': p_idx})
+
+        # EQH / EQL
+        if i >= eq_length:
+            diff = eq_legs[i] - eq_legs[i - 1]
+            p_idx = i - eq_length
+            if diff == -1:
+                if not np.isnan(eq_high['level']) and abs(eq_high['level'] - high[p_idx]) < eq_threshold * atr200[i]:
+                    eq_levels.append({'type': 'EQH', 'price': float(high[p_idx]), 'start_idx': eq_high['idx'], 'end_idx': p_idx})
+                eq_high.update({'level': high[p_idx], 'idx': p_idx})
+            elif diff == 1:
+                if not np.isnan(eq_low['level']) and abs(eq_low['level'] - low[p_idx]) < eq_threshold * atr200[i]:
+                    eq_levels.append({'type': 'EQL', 'price': float(low[p_idx]), 'start_idx': eq_low['idx'], 'end_idx': p_idx})
+                eq_low.update({'level': low[p_idx], 'idx': p_idx})
+
+        # Internal Structure Break (BOS / CHoCH)
+        if not np.isnan(internal_high['level']) and not internal_high['crossed'] and close[i] > internal_high['level']:
+            tag = 'CHoCH' if internal_bias == -1 else 'BOS'
+            internal_bias = 1
+            internal_high['crossed'] = True
+            structures.append({'level': 'Internal', 'tag': tag, 'bias': 1, 'price': float(internal_high['level']), 'start_idx': internal_high['idx'], 'end_idx': i})
+            store_ob(internal_obs, internal_high['idx'], i, 1, max_internal_ob)
+
+        if not np.isnan(internal_low['level']) and not internal_low['crossed'] and close[i] < internal_low['level']:
+            tag = 'CHoCH' if internal_bias == 1 else 'BOS'
+            internal_bias = -1
+            internal_low['crossed'] = True
+            structures.append({'level': 'Internal', 'tag': tag, 'bias': -1, 'price': float(internal_low['level']), 'start_idx': internal_low['idx'], 'end_idx': i})
+            store_ob(internal_obs, internal_low['idx'], i, -1, max_internal_ob)
+
+        # Swing Structure Break (BOS / CHoCH)
+        if not np.isnan(swing_high['level']) and not swing_high['crossed'] and close[i] > swing_high['level']:
+            tag = 'CHoCH' if swing_bias == -1 else 'BOS'
+            swing_bias = 1
+            swing_high['crossed'] = True
+            structures.append({'level': 'Swing', 'tag': tag, 'bias': 1, 'price': float(swing_high['level']), 'start_idx': swing_high['idx'], 'end_idx': i})
+            store_ob(swing_obs, swing_high['idx'], i, 1, max_swing_ob)
+
+        if not np.isnan(swing_low['level']) and not swing_low['crossed'] and close[i] < swing_low['level']:
+            tag = 'CHoCH' if swing_bias == 1 else 'BOS'
+            swing_bias = -1
+            swing_low['crossed'] = True
+            structures.append({'level': 'Swing', 'tag': tag, 'bias': -1, 'price': float(swing_low['level']), 'start_idx': swing_low['idx'], 'end_idx': i})
+            store_ob(swing_obs, swing_low['idx'], i, -1, max_swing_ob)
+
+        # Order Block Mitigation
+        bull_src = close[i] if mitigation_close else low[i]
+        bear_src = close[i] if mitigation_close else high[i]
+        for ob_list in (internal_obs, swing_obs):
+            for ob in ob_list:
+                if not ob['mitigated']:
+                    if ob['bias'] == 1 and bull_src < ob['bottom']:
+                        ob['mitigated'] = True
+                        ob['end_idx'] = i
+                    elif ob['bias'] == -1 and bear_src > ob['top']:
+                        ob['mitigated'] = True
+                        ob['end_idx'] = i
+
+        # Fair Value Gaps (FVG)
+        if i >= 2:
+            if low[i] > high[i - 2] and close[i - 1] > high[i - 2]:
+                fvgs.append({'bias': 1, 'top': float(low[i]), 'bottom': float(high[i - 2]), 'start_idx': i - 1, 'end_idx': min(n - 1, i + 4)})
+            elif high[i] < low[i - 2] and close[i - 1] < low[i - 2]:
+                fvgs.append({'bias': -1, 'top': float(low[i - 2]), 'bottom': float(high[i]), 'start_idx': i - 1, 'end_idx': min(n - 1, i + 4)})
+
+    active_internal = [ob for ob in internal_obs if not ob['mitigated']][:max_internal_ob]
+    active_swing = [ob for ob in swing_obs if not ob['mitigated']][:max_swing_ob]
+
+    pd_zones = None
+    if not np.isnan(trailing_top) and not np.isnan(trailing_bottom) and trailing_top > trailing_bottom:
+        pd_zones = {
+            'top': float(trailing_top),
+            'premium_bottom': float(0.95 * trailing_top + 0.05 * trailing_bottom),
+            'equilibrium': float((trailing_top + trailing_bottom) / 2.0),
+            'discount_top': float(0.95 * trailing_bottom + 0.05 * trailing_top),
+            'bottom': float(trailing_bottom)
+        }
+
+    latest_tag = "無"
+    if structures:
+        last_s = structures[-1]
+        side_str = "多頭" if last_s['bias'] == 1 else "空頭"
+        latest_tag = f"{last_s['level']} {side_str} {last_s['tag']}"
+
+    return {
+        'structures': structures[-24:],
+        'internal_obs': active_internal,
+        'swing_obs': active_swing,
+        'eq_levels': eq_levels[-10:],
+        'fvgs': fvgs[-12:],
+        'pd_zones': pd_zones,
+        'swing_bias': swing_bias,
+        'latest_tag': latest_tag
+    }
+
 
 def _get_tg_credentials(custom_token="", custom_chat_id=""):
     token = custom_token.strip() if custom_token else ""
@@ -45,6 +261,7 @@ def _get_tg_credentials(custom_token="", custom_chat_id=""):
         token = token[3:].strip()
     chat_id = str(chat_id).strip().strip('"').strip("'")
     return token, chat_id
+
 
 def send_telegram_msg(text, custom_token="", custom_chat_id=""):
     """內建自動重試與獨立連線機制，徹底解決 ConnectionResetError(104)"""
@@ -76,6 +293,7 @@ def send_telegram_msg(text, custom_token="", custom_chat_id=""):
     finally:
         session.close()
 
+
 def calc_tw_trade_pnl(entry_price, exit_price, shares, is_day_trade=True, is_etf=False, fee_discount=0.28):
     buy_val = entry_price * shares
     sell_val = exit_price * shares
@@ -84,6 +302,7 @@ def calc_tw_trade_pnl(entry_price, exit_price, shares, is_day_trade=True, is_etf
     tax_rate = 0.001 if is_etf else (0.0015 if is_day_trade else 0.003)
     sell_tax = int(sell_val * tax_rate)
     return (sell_val - buy_val) - buy_fee - sell_fee - sell_tax
+
 
 def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=100000, trades_per_day=100, fee_discount=0.28):
     try:
@@ -155,6 +374,7 @@ def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=
     except Exception:
         return pd.DataFrame(), pd.DataFrame(), {}
 
+
 def get_yesterday_daytrade_ranking():
     rows = []
     for code, name, symbol in SCAN_POOL:
@@ -176,6 +396,7 @@ def get_yesterday_daytrade_ranking():
     rank_df = pd.DataFrame(rows)
     return rank_df.sort_values(by="10萬波段當沖淨利", ascending=False) if not rank_df.empty else rank_df
 
+
 def analyze_candidates(mode="pre"):
     inst_df = fetch_institutional_data() if mode in ["pre", "post"] else None
     inst_map = dict(zip(inst_df['證券代號'], inst_df['法人合計張數'])) if (inst_df is not None and not inst_df.empty) else {}
@@ -186,21 +407,25 @@ def analyze_candidates(mode="pre"):
         if df is None or meta is None:
             continue
         popco = meta['popco']
+        smc = compute_luxalgo_smc_full(df)
         net_inst = int(inst_map.get(code, 0))
         is_bull = popco['side'] == "BULL"
         entry_t = "09:05 - 09:20" if mode == "pre" else ("09:35 站穩均價" if mode == "intraday" else "明日開盤觀察")
 
+        smc_bonus = 5 if (is_bull and smc['swing_bias'] == 1) or (not is_bull and smc['swing_bias'] == -1) else 0
         item = {
             "code": code, "name": name, "entry_time": entry_t,
             "entry_price": popco['entry'], "take_profit": popco['tp'],
-            "stop_loss": popco['sl'], "reason": f"Lv.{popco['level']} | 法人{net_inst:+d}張",
-            "score": popco['level'] * 10 + abs(net_inst) / 1000.0
+            "stop_loss": popco['sl'],
+            "reason": f"Lv.{popco['level']} | SMC:{smc['latest_tag']} | 法人{net_inst:+d}張",
+            "score": popco['level'] * 10 + smc_bonus + abs(net_inst) / 1000.0
         }
         (long_list if is_bull else short_list).append(item)
 
     long_list.sort(key=lambda x: x['score'], reverse=True)
     short_list.sort(key=lambda x: x['score'], reverse=True)
     return long_list[:5], short_list[:5]
+
 
 def format_alert_message(title, summary, long_list, short_list):
     now_str = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M")
@@ -213,13 +438,16 @@ def format_alert_message(title, summary, long_list, short_list):
         msg += f"▪️ <b>{it['code']} {it['name']}</b> ({it['reason']})\n   • 進場：{it['entry_time']} | 區間 <code>{it['entry_price']}</code>\n   • 停利：<code>{it['take_profit']}</code> | 停損：<code>{it['stop_loss']}</code>\n"
     return msg
 
+
 def job_0830(token="", chat_id=""):
     l, s = analyze_candidates("pre")
-    return send_telegram_msg(format_alert_message("08:30 盤前早報", "POPCO V1 五級菱形共振篩選", l, s), token, chat_id)
+    return send_telegram_msg(format_alert_message("08:30 盤前早報", "POPCO V1 五級菱形 + LuxAlgo SMC 結構共振篩選", l, s), token, chat_id)
+
 
 def job_0930(token="", chat_id=""):
     l, s = analyze_candidates("intraday")
-    return send_telegram_msg(format_alert_message("09:30 盤中即時動能", "早盤動能延續性確認", l, s), token, chat_id)
+    return send_telegram_msg(format_alert_message("09:30 盤中即時動能", "早盤動能與 SMC 結構延續確認", l, s), token, chat_id)
+
 
 def job_1530(token="", chat_id=""):
     l, s = analyze_candidates("post")
