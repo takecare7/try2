@@ -8,12 +8,22 @@ from datetime import datetime, timedelta
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
+# 常用美股中文別名對照（方便直接輸入中文查美股）
+US_CN_ALIAS = {
+    "輝達": "NVDA", "英偉達": "NVDA", "蘋果": "AAPL", "特斯拉": "TSLA",
+    "微軟": "MSFT", "谷歌": "GOOGL", "亞馬遜": "AMZN", "臉書": "META",
+    "超微": "AMD", "博通": "AVGO", "台積電ADR": "TSM", "美光": "MU",
+    "英特爾": "INTC", "網飛": "NFLX", "好市多": "COST", "標普500": "SPY",
+    "納斯達克": "QQQ", "費半": "SOXX"
+}
+
 @st.cache_data(ttl=86400)
 def fetch_twse_full_directory():
     """抓取證交所(上市)與櫃買中心(上櫃)完整全市場代號與中文名稱對照表"""
+    base_isin = "https://" + "twse.com.tw" + "/isin/C_public.jsp?strMode="
     urls = {
-        "TW": "https://twse.com.tw",
-        "TWO": "https://twse.com.tw"
+        "TW": base_isin + "2",
+        "TWO": base_isin + "4"
     }
     headers = {"User-Agent": "Mozilla/5.0"}
     directory = {}
@@ -39,37 +49,49 @@ def fetch_twse_full_directory():
             continue
     return directory
 
-def _search_yahoo_tw_fallback(query):
-    """備援機制：透過 Yahoo Finance 搜尋 API 查詢任何台股中文名稱或代號"""
+def _search_yahoo_global(query):
+    """備援機制：透過 Yahoo Finance 全球搜尋 API 查詢任何台股或美股"""
     try:
-        url = "https://yahoo.com"
+        url = "https://" + "yahoo.com" + "/v1/finance/search"
         params = {"q": query, "quotesCount": 10, "newsCount": 0}
         headers = {"User-Agent": "Mozilla/5.0"}
         res = requests.get(url, params=params, headers=headers, timeout=8).json()
-        for q in res.get("quotes", []):
+        quotes = res.get("quotes", [])
+        # 1. 優先找台股 (.TW / .TWO)
+        for q in quotes:
             sym = q.get("symbol", "")
             if sym.endswith(".TW") or sym.endswith(".TWO"):
                 name = q.get("shortname") or q.get("longname") or sym
                 code = sym.split(".")[0]
                 return f"{code} {name}", sym
+        # 2. 其次找美股/全球股票與 ETF (EQUITY / ETF)
+        for q in quotes:
+            if q.get("quoteType") in ["EQUITY", "ETF", "INDEX"]:
+                sym = q.get("symbol", "")
+                name = q.get("shortname") or q.get("longname") or sym
+                return f"{sym} ({name})", sym
     except Exception:
         pass
     return None, None
 
 def resolve_free_query(user_input):
-    """純自由輸入解析器：支援任何中文名稱（如：鴻海、台積電、高股息）或任何代號"""
+    """全市場無限制解析器：支援台股中文、台股代號、美股代號、美股中文"""
     query = str(user_input).strip()
     if not query:
-        return "2330 台積電", "2330.TW"
+        return "2317 鴻海", "2317.TW"
 
+    # 1. 檢查美股中文別名 (如輸入：輝達、蘋果、特斯拉)
+    if query in US_CN_ALIAS:
+        sym = US_CN_ALIAS[query]
+        return f"{sym} {query}", sym
+
+    # 2. 比對台股全市場中文與代號清單
     directory = fetch_twse_full_directory()
     if query in directory:
         return query, directory[query]
 
-    # 1. 在全市場對照表中模糊比對中文名稱或代號
     matches = [k for k in directory.keys() if query.upper() in k.upper()]
     if matches:
-        # 優先比對完全符合名稱或代號開頭的標的
         exact_name = [m for m in matches if m.split(" ", 1)[-1] == query]
         if exact_name:
             return exact_name[0], directory[exact_name[0]]
@@ -77,21 +99,28 @@ def resolve_free_query(user_input):
         best = matches[0]
         return best, directory[best]
 
-    # 2. 透過 Yahoo Finance 搜尋 API 解析中文名稱
-    yf_label, yf_sym = _search_yahoo_tw_fallback(query)
+    # 3. 若為純英文字母 (如 NVDA, AAPL, TSLA, QQQ)，優先當作美股查詢
+    token = query.split()[0].upper()
+    if token.isalpha() and 1 <= len(token) <= 6:
+        test_us = yf.download(token, period="5d", progress=False)
+        if test_us is not None and not test_us.empty:
+            return f"{token} (美股)", token
+
+    # 4. 透過 Yahoo 全球搜尋 API 比對任何台股/美股中文與名稱
+    yf_label, yf_sym = _search_yahoo_global(query)
     if yf_sym:
         return yf_label, yf_sym
 
-    # 3. 直接當作代號向 Yahoo Finance 測試上市(.TW)與上櫃(.TWO)
-    code = query.split()[0].upper()
-    if code.endswith(".TW") or code.endswith(".TWO"):
-        return code, code
+    # 5. 若為數字代號，測試台股上市(.TW)與上櫃(.TWO)
+    if token.endswith(".TW") or token.endswith(".TWO"):
+        return token, token
     for suffix in ["TW", "TWO"]:
-        sym = f"{code}.{suffix}"
+        sym = f"{token}.{suffix}"
         test_df = yf.download(sym, period="5d", progress=False)
         if test_df is not None and not test_df.empty:
-            return f"{code} ({suffix})", sym
-    return f"{code}.TW", f"{code}.TW"
+            return f"{token} ({suffix})", sym
+
+    return token, token
 
 def calc_epanechnikov_kernel(series, bandwidth=14):
     bw = max(2, int(bandwidth))
@@ -220,7 +249,6 @@ def calc_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=8):
     return msbs, obs[-max_obs:], msb_bull_arr, msb_bear_arr
 
 def fetch_popco1_model(yf_symbol, period="6mo", interval="1d"):
-    """自創【POPCO 1號】全模型解析 + 精簡不雜亂菱形標記"""
     try:
         df = yf.download(yf_symbol, period=period, interval=interval, progress=False)
         if df is None or df.empty:
@@ -231,21 +259,13 @@ def fetch_popco1_model(yf_symbol, period="6mo", interval="1d"):
         if len(df) < 25:
             return None, None
 
-        # 1. Epanechnikov 核回歸
         df['Kernel_MA'], df['Kernel_Bull'] = calc_epanechnikov_kernel(df['Close'], bandwidth=14)
-
-        # 2. 三段式 Supertrend (ATR 10 / 50 / 100)
         df['ST10_Up'], df['ST10_Dn'], df['ST10_Trend'] = calc_supertrend_multi(df, 10, 3.0)
         df['ST50_Up'], df['ST50_Dn'], df['ST50_Trend'] = calc_supertrend_multi(df, 50, 3.0)
         df['ST100_Up'], df['ST100_Dn'], df['ST100_Trend'] = calc_supertrend_multi(df, 100, 3.0)
-
-        # 3. LazyBear 擠壓動能
         df['SQZ_Val'], df['SQZ_Color'], df['SQZ_DotColor'], df['SQZ_On'] = calc_sqzmom_lb(df)
-
-        # 4. LuxAlgo MSB & 機構訂單塊 (OB)
         msbs, obs, msb_bull_arr, msb_bear_arr = calc_luxalgo_msb_ob(df)
 
-        # 5. 計算逐日【紅/綠菱形 + 1~5級】強弱值，並過濾出「關鍵轉折點 / Lv.4~5 高強度訊號 / 最新K棒」才顯示於圖表
         n = len(df)
         diamond_lvl = np.zeros(n, dtype=int)
         for i in range(n):
@@ -261,11 +281,10 @@ def fetch_popco1_model(yf_symbol, period="6mo", interval="1d"):
 
         df['Diamond_Lvl'] = diamond_lvl
 
-        # 乾淨版圖表顯示濾網：只在「多空方向切換的第一根」、「達到 Lv.5 最高級的第一根」或「最新一根 K 棒」顯示菱形，避免洗版遮擋K線
+        # 精簡版圖表顯示濾網：只在多空翻轉、達到最高 5 級、或最新一根 K 棒標記
         show_plot_diamond = np.zeros(n, dtype=int)
         for i in range(1, n):
-            curr_v = diamond_lvl[i]
-            prev_v = diamond_lvl[i - 1]
+            curr_v, prev_v = diamond_lvl[i], diamond_lvl[i - 1]
             flipped = (curr_v > 0 and prev_v < 0) or (curr_v < 0 and prev_v > 0)
             reached_peak = (abs(curr_v) == 5 and abs(prev_v) < 5)
             if flipped or reached_peak or i == n - 1:
@@ -349,9 +368,10 @@ def fetch_popco1_model(yf_symbol, period="6mo", interval="1d"):
 @st.cache_data(ttl=1800)
 def fetch_institutional_data():
     headers = {"User-Agent": "Mozilla/5.0"}
+    base_t86 = "https://" + "twse.com.tw" + "/rwd/zh/fund/T86"
     for days_back in range(0, 6):
         target_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y%m%d")
-        url = f"https://twse.com.tw{target_date}&selectType=ALLBUT0999&response=json"
+        url = f"{base_t86}?date={target_date}&selectType=ALLBUT0999&response=json"
         try:
             res = requests.get(url, headers=headers, timeout=10, verify=False).json()
             if res.get("stat") == "OK" and "data" in res and len(res["data"]) > 0:
