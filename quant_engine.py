@@ -11,7 +11,6 @@ TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TG_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 TW_TZ = pytz.timezone('Asia/Taipei')
 
-# AI 全市場核心流動性掃描池（涵蓋權值股、熱門當沖股、主流 ETF）
 AI_MARKET_POOL = [
     ("2330", "台積電", "2330.TW"), ("2317", "鴻海", "2317.TW"),
     ("2454", "聯發科", "2454.TW"), ("2382", "廣達", "2382.TW"),
@@ -56,7 +55,7 @@ def run_weekly_reset_backtest(symbol="2330.TW", period="3mo", weekly_capital=100
         date_idx = df.index[i]
         curr_week = date_idx.isocalendar()[1]
         if last_week is not None and curr_week != last_week:
-            current_cap = weekly_capital  # 每週一重置 10 萬本金
+            current_cap = weekly_capital
         last_week = curr_week
 
         prev = df.iloc[i - 1]
@@ -65,16 +64,13 @@ def run_weekly_reset_backtest(symbol="2330.TW", period="3mo", weekly_capital=100
         close_p = float(curr['Close'])
         prev_close = float(prev['Close'])
 
-        # 策略訊號：收盤站上 Kalman 線且 Z-Score 未過熱 (< 2.0)
         bull_signal = (prev['Close'] >= prev['Kalman']) and (prev['Z_Score'] < 2.0)
         if not bull_signal:
             continue
 
-        # 1. 日內當沖模擬 (開盤買、收盤賣)
         shares_dt = int((current_cap * 0.95) // open_p)
         if shares_dt > 0:
-            dt_pnl, dt_cost = calc_tw_trade_pnl(open_p, close_p, shares_dt, is_day_trade=True, is_etf=is_etf, fee_discount=fee_discount)
-            # 2. 隔夜沖模擬 (前日收盤買、今日開盤賣)
+            dt_pnl, _ = calc_tw_trade_pnl(open_p, close_p, shares_dt, is_day_trade=True, is_etf=is_etf, fee_discount=fee_discount)
             shares_on = int((current_cap * 0.95) // prev_close)
             on_pnl, _ = calc_tw_trade_pnl(prev_close, open_p, shares_on, is_day_trade=False, is_etf=is_etf, fee_discount=fee_discount)
 
@@ -105,7 +101,7 @@ def run_weekly_reset_backtest(symbol="2330.TW", period="3mo", weekly_capital=100
     return res_df, summary
 
 def get_yesterday_daytrade_ranking():
-    """提取前一交易日全市場觀察池當沖表現排行（含交易預估次數、進出場價與稅後PnL）"""
+    """提取前一交易日全市場觀察池當沖表現排行"""
     rows = []
     for code, name, symbol in AI_MARKET_POOL:
         df = fetch_advanced_kline(symbol, period="1mo", interval="1d")
@@ -135,8 +131,6 @@ def get_yesterday_daytrade_ranking():
         rank_df = rank_df.sort_values(by="10萬本金當沖淨利", ascending=False)
     return rank_df
 
-# ================= Telegram 推播與三時段選股引擎 =================
-
 def send_telegram_msg(text):
     if not TG_TOKEN or not TG_CHAT_ID:
         return False
@@ -154,7 +148,6 @@ def send_telegram_msg(text):
         return False
 
 def get_intraday_vwap(symbol):
-    """抓取當日 5 分K 計算盤中均價線(VWAP)"""
     try:
         df_5m = yf.download(symbol, period="1d", interval="5m", progress=False)
         if df_5m is None or df_5m.empty:
