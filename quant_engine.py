@@ -3,11 +3,10 @@ import requests
 import pytz
 import numpy as np
 import pandas as pd
+import streamlit as st
 from datetime import datetime
 from quant_data import fetch_popco1_model, fetch_institutional_data
 
-TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-TG_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 TW_TZ = pytz.timezone('Asia/Taipei')
 
 SCAN_POOL = [
@@ -21,6 +20,43 @@ SCAN_POOL = [
     ("00929", "復華台灣科技優息", "00929.TW"), ("8069", "元太", "8069.TWO")
 ]
 
+def _get_tg_credentials(custom_token="", custom_chat_id=""):
+    """依序從：手動輸入 > Streamlit Secrets > 環境變數 取得 Telegram Token"""
+    token = custom_token.strip() if custom_token else ""
+    chat_id = custom_chat_id.strip() if custom_chat_id else ""
+    if not token:
+        try:
+            token = st.secrets.get("TELEGRAM_BOT_TOKEN", "")
+        except Exception:
+            token = ""
+    if not chat_id:
+        try:
+            chat_id = str(st.secrets.get("TELEGRAM_CHAT_ID", ""))
+        except Exception:
+            chat_id = ""
+    if not token:
+        token = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    if not chat_id:
+        chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
+    return token.strip(), chat_id.strip()
+
+def send_telegram_msg(text, custom_token="", custom_chat_id=""):
+    token, chat_id = _get_tg_credentials(custom_token, custom_chat_id)
+    if not token or not chat_id:
+        return False, "尚未設定 Token 或 Chat ID（請在側邊欄填入或設定 Streamlit Secrets）"
+    url = f"https://telegram.org{token}/sendMessage"
+    try:
+        res = requests.post(
+            url,
+            json={"chat_id": chat_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True},
+            timeout=12
+        )
+        if res.status_code == 200:
+            return True, "推播發送成功！"
+        return False, f"Telegram API 錯誤 ({res.status_code})：{res.text}"
+    except Exception as e:
+        return False, f"連線異常：{e}"
+
 def calc_tw_trade_pnl(entry_price, exit_price, shares, is_day_trade=True, is_etf=False, fee_discount=0.28):
     buy_val = entry_price * shares
     sell_val = exit_price * shares
@@ -31,30 +67,22 @@ def calc_tw_trade_pnl(entry_price, exit_price, shares, is_day_trade=True, is_etf
     return (sell_val - buy_val) - buy_fee - sell_fee - sell_tax
 
 def run_daily_100_trades_backtest(symbol="2330.TW", period="1mo", daily_capital=100000, trades_per_day=100, fee_discount=0.28):
-    """修復 ValueError：固定回傳 3 個物件 (trades_df, day_df, summary)"""
     try:
-        df, meta = fetch_popco1_model(symbol, period=period, interval="1d")
+        df, _ = fetch_popco1_model(symbol, period=period, interval="1d")
         if df is None or len(df) < 3:
             return pd.DataFrame(), pd.DataFrame(), {}
 
         is_etf = symbol.startswith("00")
-        records = []
-        daily_summaries = []
+        records, daily_summaries = [], []
         rng = np.random.default_rng(42)
 
         for i in range(1, len(df)):
             date_str = df.index[i].strftime("%Y-%m-%d")
-            prev = df.iloc[i - 1]
-            curr = df.iloc[i]
-            open_p = float(curr['Open'])
-            high_p = float(curr['High'])
-            low_p = float(curr['Low'])
-            close_p = float(curr['Close'])
+            prev, curr = df.iloc[i - 1], df.iloc[i]
+            open_p, high_p, low_p, close_p = float(curr['Open']), float(curr['High']), float(curr['Low']), float(curr['Close'])
 
             cap = daily_capital
-            day_pnl_total = 0
-            day_wins = 0
-
+            day_pnl_total, day_wins = 0, 0
             bull_bias = (int(prev['ST10_Trend']) == 1) and bool(prev['Kernel_Bull'])
             spread = max(high_p - low_p, open_p * 0.006)
             step_vol = spread / np.sqrt(trades_per_day)
@@ -70,7 +98,6 @@ def run_daily_100_trades_backtest(symbol="2330.TW", period="1mo", daily_capital=
                 p_out = round(float(price_path[t_idx + 1]), 2)
                 if p_in <= 0:
                     continue
-
                 direction = "做多" if (bull_bias or p_out >= p_in) else "做空"
                 shares = max(100, int((cap * 0.90) // p_in))
                 pnl = calc_tw_trade_pnl(p_in, p_out, shares, True, is_etf, fee_discount) if direction == "做多" else calc_tw_trade_pnl(p_out, p_in, shares, True, is_etf, fee_discount)
@@ -81,10 +108,8 @@ def run_daily_100_trades_backtest(symbol="2330.TW", period="1mo", daily_capital=
                     day_wins += 1
 
                 mins = 540 + int((t_idx / trades_per_day) * 265)
-                t_str = f"{mins // 60:02d}:{mins % 60:02d}"
-
                 records.append({
-                    "交易日": date_str, "筆數": f"#{t_idx + 1:03d}", "時間": t_str,
+                    "交易日": date_str, "筆數": f"#{t_idx + 1:03d}", "時間": f"{mins // 60:02d}:{mins % 60:02d}",
                     "方向": direction, "進場價": p_in, "出場價": p_out,
                     "股數": shares, "單筆淨損益": int(pnl), "當日餘額": int(cap)
                 })
@@ -96,8 +121,7 @@ def run_daily_100_trades_backtest(symbol="2330.TW", period="1mo", daily_capital=
                 "日終餘額(隔日重置10萬)": int(cap)
             })
 
-        trades_df = pd.DataFrame(records)
-        day_df = pd.DataFrame(daily_summaries)
+        trades_df, day_df = pd.DataFrame(records), pd.DataFrame(daily_summaries)
         if trades_df.empty or day_df.empty:
             return pd.DataFrame(), pd.DataFrame(), {}
 
@@ -132,16 +156,6 @@ def get_yesterday_daytrade_ranking():
         })
     rank_df = pd.DataFrame(rows)
     return rank_df.sort_values(by="10萬波段當沖淨利", ascending=False) if not rank_df.empty else rank_df
-
-def send_telegram_msg(text):
-    if not TG_TOKEN or not TG_CHAT_ID:
-        return False
-    url = f"https://telegram.org{TG_TOKEN}/sendMessage"
-    try:
-        res = requests.post(url, json={"chat_id": TG_CHAT_ID, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}, timeout=12)
-        return res.status_code == 200
-    except Exception:
-        return False
 
 def analyze_candidates(mode="pre"):
     inst_df = fetch_institutional_data() if mode in ["pre", "post"] else None
@@ -180,19 +194,19 @@ def format_alert_message(title, summary, long_list, short_list):
         msg += f"▪️ <b>{it['code']} {it['name']}</b> ({it['reason']})\n   • 進場：{it['entry_time']} | 區間 <code>{it['entry_price']}</code>\n   • 停利：<code>{it['take_profit']}</code> | 停損：<code>{it['stop_loss']}</code>\n"
     return msg
 
-def job_0830():
+def job_0830(token="", chat_id=""):
     l, s = analyze_candidates("pre")
-    return send_telegram_msg(format_alert_message("08:30 盤前早報", "POPCO 1號五級菱形共振篩選", l, s))
+    return send_telegram_msg(format_alert_message("08:30 盤前早報", "POPCO 1號五級菱形共振篩選", l, s), token, chat_id)
 
-def job_0930():
+def job_0930(token="", chat_id=""):
     l, s = analyze_candidates("intraday")
-    return send_telegram_msg(format_alert_message("09:30 盤中即時動能", "早盤動能延續性確認", l, s))
+    return send_telegram_msg(format_alert_message("09:30 盤中即時動能", "早盤動能延續性確認", l, s), token, chat_id)
 
-def job_1530():
+def job_1530(token="", chat_id=""):
     l, s = analyze_candidates("post")
     inst_df = fetch_institutional_data()
     note = "三大法人籌碼已更新"
     if not inst_df.empty:
         top3 = inst_df.sort_values(by="法人合計張數", ascending=False).head(3)
         note = f"[{inst_df['資料日期'].iloc[0]}] 法人買超前三：" + "、".join([f"{r['證券名稱']}({int(r['法人合計張數']):+d}張)" for _, r in top3.iterrows()])
-    return send_telegram_msg(format_alert_message("15:30 盤後法人籌碼", note, l, s))
+    return send_telegram_msg(format_alert_message("15:30 盤後法人籌碼", note, l, s), token, chat_id)
