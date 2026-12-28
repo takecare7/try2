@@ -1,5 +1,7 @@
 import os
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 import pytz
 import numpy as np
 import pandas as pd
@@ -38,7 +40,6 @@ def _get_tg_credentials(custom_token="", custom_chat_id=""):
     if not chat_id:
         chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
 
-    # 自動清除誤貼的引號、隱藏空白或重複的 "bot" 前綴
     token = str(token).strip().strip('"').strip("'")
     if token.lower().startswith("bot"):
         token = token[3:].strip()
@@ -46,25 +47,34 @@ def _get_tg_credentials(custom_token="", custom_chat_id=""):
     return token, chat_id
 
 def send_telegram_msg(text, custom_token="", custom_chat_id=""):
+    """內建自動重試與獨立連線機制，徹底解決 ConnectionResetError(104)"""
     token, chat_id = _get_tg_credentials(custom_token, custom_chat_id)
     if not token or not chat_id:
         return False, "尚未設定 Token 或 Chat ID（請在側邊欄填入或設定 Streamlit Secrets）"
+
     url = "https://" + "api." + f"telegram.org/bot{token}/sendMessage"
+    session = requests.Session()
+    retries = Retry(total=3, backoff_factor=0.8, status_forcelist=[429, 500, 502, 503, 504], allowed_methods=["POST"])
+    session.mount("https://", HTTPAdapter(max_retries=retries))
+
     try:
-        res = requests.post(
+        res = session.post(
             url,
             json={"chat_id": chat_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True},
-            timeout=12
+            headers={"Connection": "close", "User-Agent": "POPCO-Quant-Bot/1.0"},
+            timeout=15
         )
         if res.status_code == 200:
             return True, "推播發送成功！請檢查您的 Telegram 訊息。"
         if res.status_code == 404:
             return False, "Telegram 回傳 404 Not Found：請至 @BotFather 確認並複製最新有效的 Bot Token。"
         if res.status_code == 400:
-            return False, "Telegram 回傳 400 Bad Request：請先在 Telegram 點擊您的機器人並按「Start / 開始」，或確認 Chat ID 是否正確。"
+            return False, "Telegram 回傳 400 Bad Request：請先在 Telegram 點擊您的機器人並按「Start / 開始」，或確認 Chat ID。"
         return False, f"Telegram API 錯誤 ({res.status_code})：{res.text}"
     except Exception as e:
-        return False, f"連線異常：{e}"
+        return False, f"連線異常（已重試 3 次）：{e}"
+    finally:
+        session.close()
 
 def calc_tw_trade_pnl(entry_price, exit_price, shares, is_day_trade=True, is_etf=False, fee_discount=0.28):
     buy_val = entry_price * shares
