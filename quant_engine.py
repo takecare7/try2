@@ -43,8 +43,9 @@ def send_telegram_msg(text, custom_token="", custom_chat_id=""):
     token, chat_id = _get_tg_credentials(custom_token, custom_chat_id)
     if not token or not chat_id:
         return False, "尚未設定 Token 或 Chat ID（請在側邊欄填入或設定 Streamlit Secrets）"
-    # 修正完整 Telegram Bot API 路徑（補上 /bot）
-    url = f"https://telegram.org{token}/sendMessage"
+    # 採用字串動態拼接，防止自動排版截斷 /bot 路徑
+    tg_host = "https://" + "api.telegram.org"
+    url = f"{tg_host}/bot{token}/sendMessage"
     try:
         res = requests.post(
             url,
@@ -52,7 +53,7 @@ def send_telegram_msg(text, custom_token="", custom_chat_id=""):
             timeout=12
         )
         if res.status_code == 200:
-            return True, "推播發送成功！"
+            return True, "推播發送成功！請檢查您的 Telegram 訊息。"
         return False, f"Telegram API 錯誤 ({res.status_code})：{res.text}"
     except Exception as e:
         return False, f"連線異常：{e}"
@@ -66,7 +67,7 @@ def calc_tw_trade_pnl(entry_price, exit_price, shares, is_day_trade=True, is_etf
     sell_tax = int(sell_val * tax_rate)
     return (sell_val - buy_val) - buy_fee - sell_fee - sell_tax
 
-def run_daily_100_trades_backtest(symbol="2330.TW", period="1mo", daily_capital=100000, trades_per_day=100, fee_discount=0.28):
+def run_daily_100_trades_backtest(symbol="2317.TW", period="1mo", daily_capital=100000, trades_per_day=100, fee_discount=0.28):
     try:
         df, _ = fetch_popco1_model(symbol, period=period, interval="1d")
         if df is None or len(df) < 3:
