@@ -8,27 +8,15 @@ from datetime import datetime, timedelta
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-FALLBACK_TICKERS = {
-    "2330 台積電": "2330.TW", "2317 鴻海": "2317.TW", "2454 聯發科": "2454.TW",
-    "2382 廣達": "2382.TW", "3231 緯創": "3231.TW", "2603 長榮": "2603.TW",
-    "2881 富邦金": "2881.TW", "2882 國泰金": "2882.TW", "3017 奇鋐": "3017.TW",
-    "0050 元大台灣50": "0050.TW", "0056 元大高股息": "0056.TW",
-    "00878 國泰永續高股息": "00878.TW", "00919 群益台灣精選高息": "00919.TW",
-    "00929 復華台灣科技優息": "00929.TW", "00713 元大台灣高息低波": "00713.TW",
-    "006208 富邦台50": "006208.TW", "00940 元大台灣價值高息": "00940.TW",
-    "8069 元太": "8069.TWO", "3293 鈊象": "3293.TWO"
-}
-
 @st.cache_data(ttl=86400)
-def get_all_tw_tickers():
-    """動態抓取台股全市場(上市/上櫃全部個股 + 全部ETF)代號與中文名稱"""
+def fetch_twse_full_directory():
+    """抓取證交所(上市)與櫃買中心(上櫃)完整全市場代號與中文名稱對照表"""
     urls = {
         "TW": "https://twse.com.tw",
         "TWO": "https://twse.com.tw"
     }
     headers = {"User-Agent": "Mozilla/5.0"}
-    ticker_dict = {}
-
+    directory = {}
     for suffix, url in urls.items():
         try:
             res = requests.get(url, headers=headers, timeout=15, verify=False)
@@ -46,29 +34,29 @@ def get_all_tw_tickers():
                     code = parts[0].strip()
                     name = "".join(parts[1:]).strip()
                     if (len(code) == 4 and code.isdigit()) or (code.startswith('00') and 4 <= len(code) <= 6):
-                        ticker_dict[f"{code} {name}"] = f"{code}.{suffix}"
+                        directory[f"{code} {name}"] = f"{code}.{suffix}"
         except Exception:
             continue
+    return directory
 
-    return ticker_dict if len(ticker_dict) >= 100 else FALLBACK_TICKERS
-
-def resolve_custom_ticker(raw_input, ticker_dict):
-    """無限制解析器：支援中文名稱模糊搜尋（如 '台積'、'高股息'）與任何代號"""
-    query = raw_input.strip()
+def resolve_free_query(user_input):
+    """純自由輸入解析器：完全不限制檔數，支援任何中文名稱或代號"""
+    query = str(user_input).strip()
     if not query:
         return "2330 台積電", "2330.TW"
-    if query in ticker_dict:
-        return query, ticker_dict[query]
 
-    # 1. 優先進行全市場中文名稱與代號模糊比對
-    matches = [k for k in ticker_dict.keys() if query.upper() in k.upper()]
+    directory = fetch_twse_full_directory()
+    # 1. 完全符合或中文/代號模糊搜尋
+    if query in directory:
+        return query, directory[query]
+
+    matches = [k for k in directory.keys() if query.upper() in k.upper()]
     if matches:
-        # 優先回傳代號完全開頭相符或名稱最短最精準者
         matches.sort(key=lambda x: (not x.startswith(query), len(x)))
-        best_match = matches[0]
-        return best_match, ticker_dict[best_match]
+        best = matches[0]
+        return best, directory[best]
 
-    # 2. 若不在清單內，自動嘗試上市(.TW)與上櫃(.TWO)
+    # 2. 直接當作代號向 Yahoo Finance 查詢 (自動判斷 .TW 或 .TWO)
     code = query.split()[0].upper()
     if code.endswith(".TW") or code.endswith(".TWO"):
         return code, code
@@ -76,7 +64,7 @@ def resolve_custom_ticker(raw_input, ticker_dict):
         sym = f"{code}.{suffix}"
         test_df = yf.download(sym, period="5d", progress=False)
         if test_df is not None and not test_df.empty:
-            return f"{code} (自訂查詢)", sym
+            return f"{code} ({suffix})", sym
     return f"{code}.TW", f"{code}.TW"
 
 def calc_epanechnikov_kernel(series, bandwidth=14):
@@ -165,6 +153,8 @@ def calc_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=8):
     last_ph, last_pl = np.nan, np.nan
     last_ph_idx, last_pl_idx = -1, -1
     msbs, obs = [], []
+    msb_bull_arr = np.zeros(n, dtype=bool)
+    msb_bear_arr = np.zeros(n, dtype=bool)
 
     for i in range(n):
         if i >= 2 * pivot_len:
@@ -178,6 +168,10 @@ def calc_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=8):
         is_bear = (not np.isnan(last_pl)) and (closes[i] < last_pl) and (closes[i - 1] >= last_pl) and (mom_z[i] < -msb_z)
 
         if is_bull or is_bear:
+            if is_bull:
+                msb_bull_arr[i] = True
+            else:
+                msb_bear_arr[i] = True
             msbs.append({"idx": i, "start_idx": max(0, last_ph_idx if is_bull else last_pl_idx), "is_bull": is_bull, "level": last_ph if is_bull else last_pl})
             ob_idx = i
             for k in range(1, min(11, i + 1)):
@@ -197,10 +191,10 @@ def calc_luxalgo_msb_ob(df, pivot_len=7, msb_z=0.5, max_obs=8):
                 ob["mit"] = True
                 ob["end"] = i
 
-    return msbs, obs[-max_obs:]
+    return msbs, obs[-max_obs:], msb_bull_arr, msb_bear_arr
 
 def fetch_popco1_model(yf_symbol, period="6mo", interval="1d"):
-    """自創【POPCO 1號】全模型解析 + 紅綠菱形 1~5 級強弱指標 + 全模型明細清單"""
+    """自創【POPCO 1號】全模型解析 + K線逐日紅綠菱形(1~5級)強弱計算"""
     try:
         df = yf.download(yf_symbol, period=period, interval=interval, progress=False)
         if df is None or df.empty:
@@ -223,7 +217,23 @@ def fetch_popco1_model(yf_symbol, period="6mo", interval="1d"):
         df['SQZ_Val'], df['SQZ_Color'], df['SQZ_DotColor'], df['SQZ_On'] = calc_sqzmom_lb(df)
 
         # 4. LuxAlgo MSB & 機構訂單塊 (OB)
-        msbs, obs = calc_luxalgo_msb_ob(df)
+        msbs, obs, msb_bull_arr, msb_bear_arr = calc_luxalgo_msb_ob(df)
+
+        # 5. 逐根 K 棒計算【紅/綠菱形 + 1~5級】強弱值，直接繪製於 K 線圖上
+        n = len(df)
+        diamond_lvl = np.zeros(n, dtype=int)     # +1~+5 為紅菱形偏多，-1~-5 為綠菱形偏空
+        for i in range(n):
+            v1 = 1 if df['ST10_Trend'].iloc[i] == 1 else -1
+            v2 = 1 if (df['ST50_Trend'].iloc[i] == 1 and df['ST100_Trend'].iloc[i] == 1) else (-1 if (df['ST50_Trend'].iloc[i] == -1 and df['ST100_Trend'].iloc[i] == -1) else 0)
+            v3 = 1 if (df['Kernel_Bull'].iloc[i] and df['Close'].iloc[i] >= df['Kernel_MA'].iloc[i]) else (-1 if (not df['Kernel_Bull'].iloc[i] and df['Close'].iloc[i] < df['Kernel_MA'].iloc[i]) else 0)
+            v4 = 1 if msb_bull_arr[i] else (-1 if msb_bear_arr[i] else (1 if df['Close'].iloc[i] > df['Kernel_MA'].iloc[i] else -1))
+            sqz_now = df['SQZ_Val'].iloc[i]
+            sqz_pre = df['SQZ_Val'].iloc[i - 1] if i > 0 else 0
+            v5 = 1 if (sqz_now > 0 and sqz_now >= sqz_pre) else (-1 if (sqz_now < 0 and sqz_now <= sqz_pre) else 0)
+            net = v1 + v2 + v3 + v4 + v5
+            diamond_lvl[i] = max(1, min(5, net)) if net >= 0 else -max(1, min(5, abs(net)))
+
+        df['Diamond_Lvl'] = diamond_lvl
 
         last = df.iloc[-1]
         close = float(last['Close'])
@@ -233,47 +243,41 @@ def fetch_popco1_model(yf_symbol, period="6mo", interval="1d"):
         sqz_val = float(last['SQZ_Val'])
         sqz_prev = float(df['SQZ_Val'].iloc[-2])
         sqz_on = bool(last['SQZ_On'])
+        cur_dlvl = int(last['Diamond_Lvl'])
 
-        # 計算 5 大核心模型多空得分 (每項 +1 / -1)
-        votes = [
-            1 if st10 == 1 else -1,                        # 1. ST10 短線趨勢
-            1 if (st50 == 1 and st100 == 1) else (-1 if (st50 == -1 and st100 == -1) else 0),  # 2. ST50/100 中長趨勢
-            1 if (kr_bull and close >= kr_val) else (-1 if (not kr_bull and close < kr_val) else 0), # 3. Epanechnikov 核回歸
-            1 if (msbs and msbs[-1]['is_bull']) else (-1 if msbs else 0),  # 4. LuxAlgo MSB 結構
-            1 if (sqz_val > 0 and sqz_val >= sqz_prev) else (-1 if (sqz_val < 0 and sqz_val <= sqz_prev) else 0) # 5. LazyBear SQZ 動能
-        ]
-        net_vote = sum(votes)  # 範圍 -5 到 +5
+        # 彙整 ST 三線狀態
+        st_bull_cnt = sum([1 for x in [st10, st50, st100] if x == 1])
+        st_summary_text = f"{st_bull_cnt}多{3 - st_bull_cnt}空 ({'多' if st10==1 else '空'}/{'多' if st50==1 else '空'}/{'多' if st100==1 else '空'})"
 
-        # 轉換為【紅/綠菱形 + 1~5級】視覺強弱系統
-        if net_vote >= 0:
-            level = max(1, min(5, net_vote if net_vote > 0 else 1))
-            diamonds = "♦️" * level + "▫️" * (5 - level)
-            strength_side = "BULL"
-            strength_title = f"{diamonds} 偏多強勢 Lv.{level}" + ("【最高級・可積極入場】" if level == 5 else ("【次高級・順勢偏多】" if level == 4 else "【觀察區・等待共振】"))
-        else:
-            level = max(1, min(5, abs(net_vote)))
-            diamonds = "❇️" * level + "▫️" * (5 - level)
-            strength_side = "BEAR"
-            strength_title = f"{diamonds} 偏空弱勢 Lv.{level}" + ("【最高級・可反彈放空】" if level == 5 else ("【次高級・順勢偏空】" if level == 4 else "【偏弱整理・保守觀望】"))
-
-        # 建立全模型詳細分析清單（除 ST 外涵蓋所有模型）
+        # 彙整其他核心模型摘要（供頂部指標列展示）
+        kr_summary_text = f"{'多頭向上' if kr_bull else '空頭向下'} ({kr_val:.2f})"
         active_bull_obs = [o for o in obs if o['is_bull'] and not o['mit']]
         active_bear_obs = [o for o in obs if not o['is_bull'] and not o['mit']]
-        ob_desc = "無未回補訂單塊"
         if active_bull_obs:
-            top_ob = active_bull_obs[-1]
-            ob_desc = f"多方支撐 OB：{top_ob['bot']:.2f}~{top_ob['top']:.2f} (品質 {top_ob['score']:.0f}%{'・HPZ高機率' if top_ob['hpz'] else ''})"
+            ob_summary_text = f"多方支撐 {active_bull_obs[-1]['bot']:.1f}~{active_bull_obs[-1]['top']:.1f}"
         elif active_bear_obs:
-            top_ob = active_bear_obs[-1]
-            ob_desc = f"空方壓力 OB：{top_ob['bot']:.2f}~{top_ob['top']:.2f} (品質 {top_ob['score']:.0f}%{'・HPZ高機率' if top_ob['hpz'] else ''})"
+            ob_summary_text = f"空方壓力 {active_bear_obs[-1]['bot']:.1f}~{active_bear_obs[-1]['top']:.1f}"
+        else:
+            ob_summary_text = "無未回補 OB"
+        sqz_summary_text = f"{'蓄力擠壓⚫' if sqz_on else '動能釋放⚪'} ({sqz_val:+.2f})"
+
+        # 菱形卡片標題
+        abs_lvl = abs(cur_dlvl)
+        if cur_dlvl > 0:
+            diamonds = "♦️" * abs_lvl + "▫️" * (5 - abs_lvl)
+            strength_side = "BULL"
+            strength_title = f"{diamonds} 偏多強勢 Lv.{abs_lvl}" + ("【最高 5 級・可積極入場】" if abs_lvl == 5 else ("【4 級・順勢偏多】" if abs_lvl == 4 else "【觀望・等待 5 級共振】"))
+        else:
+            diamonds = "❇️" * abs_lvl + "▫️" * (5 - abs_lvl)
+            strength_side = "BEAR"
+            strength_title = f"{diamonds} 偏空弱勢 Lv.{abs_lvl}" + ("【最高 5 級・可反彈放空】" if abs_lvl == 5 else ("【4 級・順勢偏空】" if abs_lvl == 4 else "【偏弱整理・保守觀望】"))
 
         model_list = [
-            {"分析模型": "1. Supertrend 短線 (ATR 10)", "多空判定": "🔴 多頭支撐" if st10 == 1 else "🟢 空頭壓制", "關鍵數據與解讀": f"防守線：{last['ST10_Up']:.2f}" if st10 == 1 else f"壓力線：{last['ST10_Dn']:.2f}"},
-            {"分析模型": "2. Supertrend 中長線 (ATR 50/100)", "多空判定": f"ST50 {'多' if st50==1 else '空'} / ST100 {'多' if st100==1 else '空'}", "關鍵數據與解讀": "中長線雙多頭排列" if (st50==1 and st100==1) else ("中長線雙空頭排列" if (st50==-1 and st100==-1) else "中長線多空轉換期")},
-            {"分析模型": "3. Epanechnikov 最優核回歸", "多空判定": "🔴 核線向上且站穩" if (kr_bull and close >= kr_val) else "🟢 核線向下或跌破", "關鍵數據與解讀": f"核回歸均價：{kr_val:.2f}（收盤乖離 {((close-kr_val)/kr_val)*100:+.2f}%）"},
-            {"分析模型": "4. LuxAlgo 市場結構突破 (MSB)", "多空判定": "🔴 多頭結構突破" if (msbs and msbs[-1]['is_bull']) else ("🟢 空頭結構跌破" if msbs else "🟡 尚未突破"), "關鍵數據與解讀": f"最近結構突破價位：{msbs[-1]['level']:.2f}" if msbs else "區間盤整中"},
-            {"分析模型": "5. LuxAlgo 機構訂單塊 (OB/HPZ)", "多空判定": "🔴 機構買盤支撐" if active_bull_obs else ("🟢 機構賣壓壓制" if active_bear_obs else "🟡 籌碼中性"), "關鍵數據與解讀": ob_desc},
-            {"分析模型": "6. LazyBear 擠壓動能 (SQZMOM)", "多空判定": "🔴 多方動能增強" if (sqz_val > 0 and sqz_val >= sqz_prev) else ("🟢 空方動能增強" if (sqz_val < 0 and sqz_val <= sqz_prev) else "🟡 動能收斂"), "關鍵數據與解讀": f"動能值：{sqz_val:.2f}｜狀態：{'⚫ 擠壓蓄力中(即將變盤)' if sqz_on else '⚪ 動能釋放中'}"}
+            {"分析模型": "1. Supertrend 三週期共振 (10/50/100)", "多空判定": st_summary_text, "關鍵數據與解讀": f"短線防護：{last['ST10_Up']:.2f}" if st10 == 1 else f"短線壓力：{last['ST10_Dn']:.2f}"},
+            {"分析模型": "2. Epanechnikov 最優核回歸", "多空判定": "🔴 核線向上且站穩" if (kr_bull and close >= kr_val) else "🟢 核線向下或跌破", "關鍵數據與解讀": f"核回歸均價：{kr_val:.2f}（收盤乖離 {((close-kr_val)/kr_val)*100:+.2f}%）"},
+            {"分析模型": "3. LuxAlgo 市場結構突破 (MSB)", "多空判定": "🔴 多頭結構突破" if (msbs and msbs[-1]['is_bull']) else ("🟢 空頭結構跌破" if msbs else "🟡 尚未突破"), "關鍵數據與解讀": f"最近突破價位：{msbs[-1]['level']:.2f}" if msbs else "區間盤整中"},
+            {"分析模型": "4. LuxAlgo 機構訂單塊 (OB/HPZ)", "多空判定": "🔴 機構買盤支撐" if active_bull_obs else ("🟢 機構賣壓壓制" if active_bear_obs else "🟡 籌碼中性"), "關鍵數據與解讀": ob_summary_text},
+            {"分析模型": "5. LazyBear 擠壓動能 (SQZMOM)", "多空判定": "🔴 多方動能增強" if (sqz_val > 0 and sqz_val >= sqz_prev) else ("🟢 空方動能增強" if (sqz_val < 0 and sqz_val <= sqz_prev) else "🟡 動能收斂"), "關鍵數據與解讀": sqz_summary_text}
         ]
 
         atr_14 = float((df['High'] - df['Low']).rolling(14).mean().iloc[-1])
@@ -290,8 +294,15 @@ def fetch_popco1_model(yf_symbol, period="6mo", interval="1d"):
             "msbs": msbs,
             "obs": obs,
             "model_list": model_list,
+            "summary_cards": {
+                "st": st_summary_text,
+                "kernel": kr_summary_text,
+                "ob": ob_summary_text,
+                "sqz": sqz_summary_text
+            },
             "popco": {
-                "level": level,
+                "level": abs_lvl,
+                "raw_lvl": cur_dlvl,
                 "side": strength_side,
                 "strength_title": strength_title,
                 "entry": entry_zone,
