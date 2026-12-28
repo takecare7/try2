@@ -4,8 +4,8 @@ pandas
 numpy
 requests
 urllib3
-plotly
 apscheduler
 pytz
+plotly
 lxml
 html5lib
