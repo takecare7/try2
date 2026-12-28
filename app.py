@@ -20,29 +20,56 @@ st.markdown("""
         border-left: 6px solid #e11d48;
         border: 1px solid #fecdd3;
         border-radius: 10px;
-        padding: 14px 18px;
-        margin-bottom: 12px;
-        line-height: 1.7;
+        padding: 12px 16px;
+        margin-bottom: 10px;
+        line-height: 1.65;
     }
     .diamond-bear {
         background: linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%);
         border-left: 6px solid #16a34a;
         border: 1px solid #bbf7d0;
         border-radius: 10px;
-        padding: 14px 18px;
-        margin-bottom: 12px;
-        line-height: 1.7;
+        padding: 12px 16px;
+        margin-bottom: 10px;
+        line-height: 1.65;
     }
     .diamond-title {
-        font-size: 1.2rem;
+        font-size: 1.15rem;
         font-weight: 800;
-        letter-spacing: 0.5px;
+        letter-spacing: 0.4px;
+    }
+    /* 自適應核心指標小卡：字體精巧、絕不截斷文字 */
+    .kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        gap: 8px;
+        margin-bottom: 12px;
+    }
+    .kpi-card {
+        background-color: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        padding: 8px 10px;
+    }
+    .kpi-label {
+        font-size: 0.75rem;
+        color: #64748b;
+        margin-bottom: 3px;
+        font-weight: 600;
+    }
+    .kpi-val {
+        font-size: 0.95rem;
+        font-weight: 700;
+        color: #0f172a;
+        word-break: break-word;
+        line-height: 1.3;
     }
     @media (max-width: 768px) {
-        .block-container { padding: 0.75rem 0.55rem 2rem 0.55rem !important; }
-        h1 { font-size: 1.3rem !important; margin-bottom: 0.3rem !important; }
-        .diamond-title { font-size: 1.05rem !important; }
-        [data-testid="stMetricValue"] { font-size: 1.05rem !important; }
+        .block-container { padding: 0.7rem 0.5rem 2rem 0.5rem !important; }
+        h1 { font-size: 1.25rem !important; margin-bottom: 0.3rem !important; }
+        .diamond-title { font-size: 1.0rem !important; }
+        .kpi-grid { grid-template-columns: repeat(2, 1fr); gap: 6px; }
+        .kpi-val { font-size: 0.88rem !important; }
         .stTabs [data-baseweb="tab"] { padding: 6px 8px !important; font-size: 0.8rem !important; }
     }
 </style>
@@ -119,7 +146,7 @@ tab1, tab2, tab3, tab4 = st.tabs([
     "🏦 三大法人雷達"
 ])
 
-# === 分頁 1：POPCO V1 全功能 K 線圖（無休市空白間隔，K 棒飽滿緊密） ===
+# === 分頁 1：POPCO V1 全功能 K 線圖 ===
 with tab1:
     df, meta = fetch_popco_v1_model(yf_symbol, period=period, interval=interval)
 
@@ -129,6 +156,7 @@ with tab1:
         last = df.iloc[-1]
         prev_c = df['Close'].iloc[-2]
         chg_pct = ((last['Close'] - prev_c) / prev_c) * 100
+        chg_color = "#dc2626" if chg_pct >= 0 else "#16a34a"
 
         # 1. 紅/綠菱形 1~5 級強弱能量儀卡片
         card_class = "diamond-bull" if p_info['side'] == "BULL" else "diamond-bear"
@@ -141,19 +169,37 @@ with tab1:
         </div>
         """, unsafe_allow_html=True)
 
-        # 2. 關鍵指標數據列
-        m1, m2, m3, m4, m5 = st.columns(5)
-        m1.metric("最新收盤", f"{last['Close']:.2f}", f"{chg_pct:+.2f}%")
-        m2.metric("ST 三線共振 (10/50/100)", cards['st'])
-        m3.metric("Epanechnikov 核回歸", cards['kernel'])
-        m4.metric("LuxAlgo 機構訂單塊", cards['ob'])
-        m5.metric("LazyBear 擠壓動能", cards['sqz'])
+        # 2. 自適應高密度關鍵指標卡片（字體適中、絕不裁切，手機與電腦皆 100% 完整顯示）
+        st.markdown(f"""
+        <div class="kpi-grid">
+            <div class="kpi-card">
+                <div class="kpi-label">最新收盤</div>
+                <div class="kpi-val">{last['Close']:.2f} <span style="color:{chg_color}; font-size:0.82rem;">({chg_pct:+.2f}%)</span></div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label">ST 三線共振 (10/50/100)</div>
+                <div class="kpi-val">{cards['st']}</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label">Epanechnikov 核回歸</div>
+                <div class="kpi-val">{cards['kernel']}</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label">LuxAlgo 機構訂單塊</div>
+                <div class="kpi-val">{cards['ob']}</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label">LazyBear 擠壓動能</div>
+                <div class="kpi-val">{cards['sqz']}</div>
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
 
         # 3. 全模型逐項解析清單
         with st.expander("📋 查看【全模型多維度解析清單】", expanded=True):
             st.dataframe(pd.DataFrame(meta['model_list']), use_container_width=True, hide_index=True)
 
-        # 4. 使用連續交易序列（Bar_Label）作為 X 軸，徹底消除休市巨大間隔，讓每根 K 棒緊密飽滿
+        # 4. 使用連續交易序列（Bar_Label）作為 X 軸，徹底消除休市巨大間隔
         x_axis = df['Bar_Label']
 
         fig = make_subplots(
@@ -211,7 +257,7 @@ with tab1:
         if show_kr:
             fig.add_trace(go.Scatter(x=x_axis, y=df['Kernel_MA'], mode='lines', name='Epanechnikov 核線', line=dict(color='#2563eb', width=2.4)), row=1, col=1)
 
-        # LuxAlgo MSB 與 OB 機構訂單塊（對應連續序列座標）
+        # LuxAlgo MSB 與 OB 機構訂單塊
         if show_lux:
             for msb in meta['msbs'][-8:]:
                 x0, x1 = x_axis.iloc[msb['start_idx']], x_axis.iloc[msb['idx']]
@@ -229,7 +275,6 @@ with tab1:
         fig.add_trace(go.Bar(x=x_axis, y=df['SQZ_Val'], name='SQZ動能', marker_color=df['SQZ_Color']), row=3, col=1)
         fig.add_trace(go.Scatter(x=x_axis, y=np.zeros(len(df)), mode='markers', name='擠壓點', marker=dict(symbol='cross', size=5, color=df['SQZ_DotColor'])), row=3, col=1)
 
-        # 設定 X 軸為連續交易類別（消除休市空白斷層），並自動稀疏化刻度標籤避免重疊
         fig.update_xaxes(type='category', nticks=10)
         fig.update_yaxes(fixedrange=False)
         fig.update_layout(
@@ -282,14 +327,22 @@ with tab3:
 
 # === 分頁 4：三大法人雷達 ===
 with tab4:
-    st.subheader("🏦 全市場三大法人買賣超籌碼雷達")
+    col_h1, col_h2 = st.columns([3, 1])
+    with col_h1:
+        st.subheader("🏦 全市場三大法人買賣超籌碼雷達")
+    with col_h2:
+        if st.button("🔄 立即抓取最新法人資料", use_container_width=True):
+            fetch_institutional_data.clear()
+
     inst_df = fetch_institutional_data()
     if not inst_df.empty:
-        st.caption(f"證交所資料日期：{inst_df['資料日期'].iloc[0]}（單位：張）")
+        st.caption(f"最新證交所交易日：{inst_df['資料日期'].iloc[0]}（單位：張｜每個交易日 15:30 後更新）")
         ci1, ci2 = st.columns(2)
         with ci1:
-            st.markdown("#### 🔴 買超前 20 名")
+            st.markdown("#### 🔴 外資+投信買超前 20 名")
             st.dataframe(inst_df.sort_values(by="法人合計張數", ascending=False).head(20).drop(columns=['資料日期']), use_container_width=True, hide_index=True)
         with ci2:
-            st.markdown("#### 🟢 賣超前 20 名")
+            st.markdown("#### 🟢 外資+投信賣超前 20 名")
             st.dataframe(inst_df.sort_values(by="法人合計張數", ascending=True).head(20).drop(columns=['資料日期']), use_container_width=True, hide_index=True)
+    else:
+        st.warning("目前無法取得證交所三大法人數據，請點擊上方「立即抓取最新法人資料」重試。")
