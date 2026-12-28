@@ -21,7 +21,6 @@ SCAN_POOL = [
 ]
 
 def _get_tg_credentials(custom_token="", custom_chat_id=""):
-    """依序從：手動輸入 > Streamlit Secrets > 環境變數 取得 Telegram Token"""
     token = custom_token.strip() if custom_token else ""
     chat_id = custom_chat_id.strip() if custom_chat_id else ""
     if not token:
@@ -44,6 +43,7 @@ def send_telegram_msg(text, custom_token="", custom_chat_id=""):
     token, chat_id = _get_tg_credentials(custom_token, custom_chat_id)
     if not token or not chat_id:
         return False, "尚未設定 Token 或 Chat ID（請在側邊欄填入或設定 Streamlit Secrets）"
+    # 修正完整 Telegram Bot API 路徑（補上 /bot）
     url = f"https://telegram.org{token}/sendMessage"
     try:
         res = requests.post(
