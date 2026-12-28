@@ -5,15 +5,15 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 from datetime import datetime
-from quant_data import fetch_popco1_model, fetch_institutional_data
+from quant_data import fetch_popco_v1_model, fetch_institutional_data
 
 TW_TZ = pytz.timezone('Asia/Taipei')
 
 SCAN_POOL = [
     ("2330", "台積電", "2330.TW"), ("2317", "鴻海", "2317.TW"),
-    ("2454", "聯發科", "2454.TW"), ("2382", "廣達", "2382.TW"),
-    ("3231", "緯創", "3231.TW"), ("2603", "長榮", "2603.TW"),
-    ("2881", "富邦金", "2881.TW"), ("2882", "國泰金", "2882.TW"),
+    ("3037", "欣興", "3037.TW"), ("2454", "聯發科", "2454.TW"),
+    ("2382", "廣達", "2382.TW"), ("3231", "緯創", "3231.TW"),
+    ("2603", "長榮", "2603.TW"), ("2881", "富邦金", "2881.TW"),
     ("3017", "奇鋐", "3017.TW"), ("2303", "聯電", "2303.TW"),
     ("0050", "元大台灣50", "0050.TW"), ("0056", "元大高股息", "0056.TW"),
     ("00878", "國泰永續高股息", "00878.TW"), ("00919", "群益台灣精選高息", "00919.TW"),
@@ -43,9 +43,7 @@ def send_telegram_msg(text, custom_token="", custom_chat_id=""):
     token, chat_id = _get_tg_credentials(custom_token, custom_chat_id)
     if not token or not chat_id:
         return False, "尚未設定 Token 或 Chat ID（請在側邊欄填入或設定 Streamlit Secrets）"
-    # 採用字串動態拼接，防止自動排版截斷 /bot 路徑
-    tg_host = "https://" + "api.telegram.org"
-    url = f"{tg_host}/bot{token}/sendMessage"
+    url = "https://" + "api." + f"telegram.org/bot{token}/sendMessage"
     try:
         res = requests.post(
             url,
@@ -67,9 +65,9 @@ def calc_tw_trade_pnl(entry_price, exit_price, shares, is_day_trade=True, is_etf
     sell_tax = int(sell_val * tax_rate)
     return (sell_val - buy_val) - buy_fee - sell_fee - sell_tax
 
-def run_daily_100_trades_backtest(symbol="2317.TW", period="1mo", daily_capital=100000, trades_per_day=100, fee_discount=0.28):
+def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=100000, trades_per_day=100, fee_discount=0.28):
     try:
-        df, _ = fetch_popco1_model(symbol, period=period, interval="1d")
+        df, _ = fetch_popco_v1_model(symbol, period=period, interval="1d")
         if df is None or len(df) < 3:
             return pd.DataFrame(), pd.DataFrame(), {}
 
@@ -140,7 +138,7 @@ def run_daily_100_trades_backtest(symbol="2317.TW", period="1mo", daily_capital=
 def get_yesterday_daytrade_ranking():
     rows = []
     for code, name, symbol in SCAN_POOL:
-        df, _ = fetch_popco1_model(symbol, period="2mo", interval="1d")
+        df, _ = fetch_popco_v1_model(symbol, period="2mo", interval="1d")
         if df is None or len(df) < 2:
             continue
         last = df.iloc[-1]
@@ -164,7 +162,7 @@ def analyze_candidates(mode="pre"):
     long_list, short_list = [], []
 
     for code, name, symbol in SCAN_POOL:
-        df, meta = fetch_popco1_model(symbol, period="3mo", interval="1d")
+        df, meta = fetch_popco_v1_model(symbol, period="3mo", interval="1d")
         if df is None or meta is None:
             continue
         popco = meta['popco']
@@ -186,7 +184,7 @@ def analyze_candidates(mode="pre"):
 
 def format_alert_message(title, summary, long_list, short_list):
     now_str = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M")
-    msg = f"📊 <b>【POPCO 1號量化雷達】{title}</b>\n🕒 時間：{now_str} (台北時間)\n💡 <b>策略重點：</b>{summary}\n━━━━━━━━━━━━━━━━━━\n"
+    msg = f"📊 <b>【POPCO V1 量化雷達】{title}</b>\n🕒 時間：{now_str} (台北時間)\n💡 <b>策略重點：</b>{summary}\n━━━━━━━━━━━━━━━━━━\n"
     msg += "♦️ <b>紅菱形強勢區（偏多 Top 5，Lv.5 可積極入場）</b>\n"
     for it in long_list:
         msg += f"▪️ <b>{it['code']} {it['name']}</b> ({it['reason']})\n   • 進場：{it['entry_time']} | 區間 <code>{it['entry_price']}</code>\n   • 停利：<code>{it['take_profit']}</code> | 停損：<code>{it['stop_loss']}</code>\n"
@@ -197,7 +195,7 @@ def format_alert_message(title, summary, long_list, short_list):
 
 def job_0830(token="", chat_id=""):
     l, s = analyze_candidates("pre")
-    return send_telegram_msg(format_alert_message("08:30 盤前早報", "POPCO 1號五級菱形共振篩選", l, s), token, chat_id)
+    return send_telegram_msg(format_alert_message("08:30 盤前早報", "POPCO V1 五級菱形共振篩選", l, s), token, chat_id)
 
 def job_0930(token="", chat_id=""):
     l, s = analyze_candidates("intraday")
