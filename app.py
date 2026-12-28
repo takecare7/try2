@@ -67,8 +67,8 @@ c1, c2, c3 = st.columns([2.5, 1, 1])
 with c1:
     user_query = st.text_input(
         "🔍 自由查詢全市場個股 & ETF（無限制，直接輸入中文名稱或代號）",
-        value="2330 台積電",
-        placeholder="例如：台積電、高股息、元太、00919、0050、8069..."
+        value="2317 鴻海",
+        placeholder="例如：鴻海、台積電、高股息、00919、0050、8069..."
     )
 with c2:
     period = st.selectbox("📅 K線區間", ["3mo", "6mo", "1y", "2y"], index=1)
@@ -80,7 +80,7 @@ display_label, yf_symbol = resolve_free_query(user_query)
 # --- 側邊欄：圖層開關 & Telegram Token 設定與測試 ---
 with st.sidebar:
     st.header("📐 POPCO 1號圖層控制")
-    show_diamonds = st.checkbox("K線圖顯示紅/綠菱形強弱級數 (1~5)", value=True)
+    show_diamonds = st.checkbox("K線圖顯示關鍵轉折菱形標記", value=True)
     show_st10 = st.checkbox("Supertrend 短線 (ATR 10)", value=True)
     show_st50 = st.checkbox("Supertrend 中波段 (ATR 50)", value=True)
     show_st100 = st.checkbox("Supertrend 長趨勢 (ATR 100)", value=True)
@@ -110,7 +110,7 @@ tab1, tab2, tab3, tab4 = st.tabs([
     "🏦 三大法人雷達"
 ])
 
-# === 分頁 1：POPCO 1號全功能 K 線圖 + 紅綠菱形 5 級強弱 ===
+# === 分頁 1：POPCO 1號全功能 K 線圖 + 精簡清爽版紅綠菱形標記 ===
 with tab1:
     fetch_period = "1mo" if interval in ["60m", "15m"] else period
     df, meta = fetch_popco1_model(yf_symbol, period=fetch_period, interval=interval)
@@ -159,31 +159,31 @@ with tab1:
             increasing_fillcolor='#ef5350', decreasing_fillcolor='#26a69a'
         ), row=1, col=1)
 
-        # 直接在 K 線圖上繪製【紅/綠菱形 + 級數數字 (1~5)】
-        if show_diamonds:
-            bull_d = df[df['Diamond_Lvl'] > 0]
-            bear_d = df[df['Diamond_Lvl'] < 0]
+        # 清爽版：僅在「方向翻轉、達到 Lv.5 最高級、或最新一根 K 棒」繪製【紅/綠菱形 + 級數數字】
+        if show_diamonds and 'Plot_Diamond' in df.columns:
+            bull_d = df[df['Plot_Diamond'] > 0]
+            bear_d = df[df['Plot_Diamond'] < 0]
             if not bull_d.empty:
                 fig.add_trace(go.Scatter(
                     x=bull_d.index,
-                    y=bull_d['Low'] * 0.992,
+                    y=bull_d['Low'] * 0.985,
                     mode='markers+text',
-                    text=[str(int(v)) for v in bull_d['Diamond_Lvl']],
+                    text=[f"Lv.{int(v)}" for v in bull_d['Plot_Diamond']],
                     textposition='bottom center',
                     textfont=dict(color='#e11d48', size=10, family='Arial Black'),
-                    name='紅菱形偏多級數(1~5)',
-                    marker=dict(symbol='diamond', size=10, color='#e11d48', line=dict(color='#ffffff', width=1))
+                    name='紅菱形(偏多轉折/Lv.5)',
+                    marker=dict(symbol='diamond', size=11, color='#e11d48', line=dict(color='#ffffff', width=1.2))
                 ), row=1, col=1)
             if not bear_d.empty:
                 fig.add_trace(go.Scatter(
                     x=bear_d.index,
-                    y=bear_d['High'] * 1.008,
+                    y=bear_d['High'] * 1.015,
                     mode='markers+text',
-                    text=[str(abs(int(v))) for v in bear_d['Diamond_Lvl']],
+                    text=[f"Lv.{abs(int(v))}" for v in bear_d['Plot_Diamond']],
                     textposition='top center',
                     textfont=dict(color='#16a34a', size=10, family='Arial Black'),
-                    name='綠菱形偏空級數(1~5)',
-                    marker=dict(symbol='diamond', size=10, color='#16a34a', line=dict(color='#ffffff', width=1))
+                    name='綠菱形(偏空轉折/Lv.5)',
+                    marker=dict(symbol='diamond', size=11, color='#16a34a', line=dict(color='#ffffff', width=1.2))
                 ), row=1, col=1)
 
         # 三段式 Supertrend (10 / 50 / 100)
@@ -231,7 +231,7 @@ with tab1:
         fig.update_yaxes(fixedrange=False)
         st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": True, "displayModeBar": False, "responsive": True})
     else:
-        st.warning(f"查無 `{user_query}` 的有效行情資料，請確認中文名稱或代號是否正確（例如：台積電、2330、00919、8069）。")
+        st.warning(f"查無 `{user_query}` 的有效行情資料，請確認中文名稱或代號是否正確（例如：鴻海、台積電、2317、00919）。")
 
 # === 分頁 2：每日 10 萬重置 + 每日至少 100 筆當沖模擬 ===
 with tab2:
@@ -259,7 +259,7 @@ with tab2:
         sel_day = st.selectbox("選擇查看特定交易日明細", day_df['交易日'].iloc[::-1].tolist())
         st.dataframe(trades_df[trades_df['交易日'] == sel_day], use_container_width=True, hide_index=True)
     else:
-        st.info("目前無法取得足夠的歷史 K 棒進行百筆模擬，請確認標的代號。")
+        st.info("目前無法取得足夠的歷史 K 棒進行百筆模擬，請嘗試切換其他標的或區間。")
 
 # === 分頁 3：昨日當沖排行 ===
 with tab3:
