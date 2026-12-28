@@ -3,7 +3,6 @@ import requests
 import pytz
 import numpy as np
 import pandas as pd
-import yfinance as yf
 from datetime import datetime
 from quant_data import fetch_popco1_model, fetch_institutional_data
 
@@ -32,99 +31,86 @@ def calc_tw_trade_pnl(entry_price, exit_price, shares, is_day_trade=True, is_etf
     return (sell_val - buy_val) - buy_fee - sell_fee - sell_tax
 
 def run_daily_100_trades_backtest(symbol="2330.TW", period="1mo", daily_capital=100000, trades_per_day=100, fee_discount=0.28):
-    """
-    每日 10 萬本金重置 + 每日至少 100 筆高頻當沖模擬紀錄
-    結合真實日內高低點振幅與 POPCO 1號模型勝率偏誤，模擬日內高頻刷單與波段當沖
-    """
-    df, meta = fetch_popco1_model(symbol, period=period, interval="1d")
-    if df is None or len(df) < 5:
-        return None, None
+    """修復 ValueError：固定回傳 3 個物件 (trades_df, day_df, summary)"""
+    try:
+        df, meta = fetch_popco1_model(symbol, period=period, interval="1d")
+        if df is None or len(df) < 3:
+            return pd.DataFrame(), pd.DataFrame(), {}
 
-    is_etf = symbol.startswith("00")
-    records = []
-    daily_summaries = []
-    rng = np.random.default_rng(42)
+        is_etf = symbol.startswith("00")
+        records = []
+        daily_summaries = []
+        rng = np.random.default_rng(42)
 
-    for i in range(1, len(df)):
-        date_str = df.index[i].strftime("%Y-%m-%d")
-        prev = df.iloc[i - 1]
-        curr = df.iloc[i]
-        open_p = float(curr['Open'])
-        high_p = float(curr['High'])
-        low_p = float(curr['Low'])
-        close_p = float(curr['Close'])
+        for i in range(1, len(df)):
+            date_str = df.index[i].strftime("%Y-%m-%d")
+            prev = df.iloc[i - 1]
+            curr = df.iloc[i]
+            open_p = float(curr['Open'])
+            high_p = float(curr['High'])
+            low_p = float(curr['Low'])
+            close_p = float(curr['Close'])
 
-        # 每日開盤重置 100,000 本金
-        cap = daily_capital
-        day_pnl_total = 0
-        day_wins = 0
+            cap = daily_capital
+            day_pnl_total = 0
+            day_wins = 0
 
-        # 依據 POPCO 1號前日趨勢決定當日順勢方向偏誤
-        bull_bias = (int(prev['ST10_Trend']) == 1) and bool(prev['Kernel_Bull'])
-        spread = max(high_p - low_p, open_p * 0.006)
-        step_vol = spread / np.sqrt(trades_per_day)
+            bull_bias = (int(prev['ST10_Trend']) == 1) and bool(prev['Kernel_Bull'])
+            spread = max(high_p - low_p, open_p * 0.006)
+            step_vol = spread / np.sqrt(trades_per_day)
 
-        # 生成當日至少 100 筆模擬成交價格軌跡（橋接真實開盤、高低點與收盤）
-        t_grid = np.linspace(0, 1, trades_per_day + 1)
-        drift = (close_p - open_p) * t_grid
-        noise = rng.normal(0, step_vol * 0.45, size=trades_per_day + 1)
-        noise[0], noise[-1] = 0.0, 0.0
-        price_path = np.clip(open_p + drift + noise, low_p * 0.995, high_p * 1.005)
+            t_grid = np.linspace(0, 1, trades_per_day + 1)
+            drift = (close_p - open_p) * t_grid
+            noise = rng.normal(0, step_vol * 0.45, size=trades_per_day + 1)
+            noise[0], noise[-1] = 0.0, 0.0
+            price_path = np.clip(open_p + drift + noise, low_p * 0.995, high_p * 1.005)
 
-        for t_idx in range(trades_per_day):
-            p_in = round(float(price_path[t_idx]), 2)
-            p_out = round(float(price_path[t_idx + 1]), 2)
-            if p_in <= 0:
-                continue
+            for t_idx in range(trades_per_day):
+                p_in = round(float(price_path[t_idx]), 2)
+                p_out = round(float(price_path[t_idx + 1]), 2)
+                if p_in <= 0:
+                    continue
 
-            # 順勢方向做多或做空
-            direction = "做多" if (bull_bias or p_out >= p_in) else "做空"
-            shares = max(100, int((cap * 0.90) // p_in))
-            if direction == "做多":
-                pnl = calc_tw_trade_pnl(p_in, p_out, shares, True, is_etf, fee_discount)
-            else:
-                pnl = calc_tw_trade_pnl(p_out, p_in, shares, True, is_etf, fee_discount)
+                direction = "做多" if (bull_bias or p_out >= p_in) else "做空"
+                shares = max(100, int((cap * 0.90) // p_in))
+                pnl = calc_tw_trade_pnl(p_in, p_out, shares, True, is_etf, fee_discount) if direction == "做多" else calc_tw_trade_pnl(p_out, p_in, shares, True, is_etf, fee_discount)
 
-            cap += pnl
-            day_pnl_total += pnl
-            if pnl > 0:
-                day_wins += 1
+                cap += pnl
+                day_pnl_total += pnl
+                if pnl > 0:
+                    day_wins += 1
 
-            # 計算模擬交易時間 (09:00 ~ 13:25)
-            mins = 540 + int((t_idx / trades_per_day) * 265)
-            t_str = f"{mins // 60:02d}:{mins % 60:02d}"
+                mins = 540 + int((t_idx / trades_per_day) * 265)
+                t_str = f"{mins // 60:02d}:{mins % 60:02d}"
 
-            records.append({
-                "交易日": date_str,
-                "筆數": f"#{t_idx + 1:03d}",
-                "時間": t_str,
-                "方向": direction,
-                "進場價": p_in,
-                "出場價": p_out,
-                "股數": shares,
-                "單筆淨損益": int(pnl),
-                "當日餘額": int(cap)
+                records.append({
+                    "交易日": date_str, "筆數": f"#{t_idx + 1:03d}", "時間": t_str,
+                    "方向": direction, "進場價": p_in, "出場價": p_out,
+                    "股數": shares, "單筆淨損益": int(pnl), "當日餘額": int(cap)
+                })
+
+            daily_summaries.append({
+                "交易日": date_str, "模擬筆數": trades_per_day,
+                "當日勝率": f"{(day_wins / trades_per_day) * 100:.1f}%",
+                "當日淨損益": int(day_pnl_total),
+                "日終餘額(隔日重置10萬)": int(cap)
             })
 
-        daily_summaries.append({
-            "交易日": date_str,
-            "模擬筆數": trades_per_day,
-            "當日勝率": f"{(day_wins / trades_per_day) * 100:.1f}%",
-            "當日淨損益": int(day_pnl_total),
-            "日終餘額(隔日重置10萬)": int(cap)
-        })
+        trades_df = pd.DataFrame(records)
+        day_df = pd.DataFrame(daily_summaries)
+        if trades_df.empty or day_df.empty:
+            return pd.DataFrame(), pd.DataFrame(), {}
 
-    trades_df = pd.DataFrame(records)
-    day_df = pd.DataFrame(daily_summaries)
-    summary = {
-        "回測天數": len(day_df),
-        "總模擬筆數": len(trades_df),
-        "平均每日筆數": trades_per_day,
-        "總體勝率": f"{(trades_df['單筆淨損益'] > 0).mean() * 100:.1f}%",
-        "累計總淨利": int(day_df['當日淨損益'].sum()),
-        "最佳單日淨利": int(day_df['當日淨損益'].max())
-    }
-    return trades_df, day_df, summary
+        summary = {
+            "回測天數": len(day_df),
+            "總模擬筆數": len(trades_df),
+            "總體勝率": f"{(trades_df['單筆淨損益'] > 0).mean() * 100:.1f}%",
+            "累計總淨利": int(day_df['當日淨損益'].sum()),
+            "最佳單日淨利": int(day_df['當日淨損益'].max())
+        }
+        return trades_df, day_df, summary
+    except Exception:
+        return pd.DataFrame(), pd.DataFrame(), {}
 
 def get_yesterday_daytrade_ranking():
     rows = []
@@ -168,14 +154,14 @@ def analyze_candidates(mode="pre"):
             continue
         popco = meta['popco']
         net_inst = int(inst_map.get(code, 0))
-        is_bull = popco['score'] >= 55 if mode != "post" else (popco['score'] >= 50 and net_inst >= 0)
+        is_bull = popco['side'] == "BULL"
         entry_t = "09:05 - 09:20" if mode == "pre" else ("09:35 站穩均價" if mode == "intraday" else "明日開盤觀察")
 
         item = {
             "code": code, "name": name, "entry_time": entry_t,
             "entry_price": popco['entry'], "take_profit": popco['tp'],
-            "stop_loss": popco['sl'], "reason": f"POPCO {popco['score']}分 | 法人{net_inst:+d}張",
-            "score": popco['score'] + abs(net_inst) / 1000.0
+            "stop_loss": popco['sl'], "reason": f"Lv.{popco['level']} | 法人{net_inst:+d}張",
+            "score": popco['level'] * 10 + abs(net_inst) / 1000.0
         }
         (long_list if is_bull else short_list).append(item)
 
@@ -186,17 +172,17 @@ def analyze_candidates(mode="pre"):
 def format_alert_message(title, summary, long_list, short_list):
     now_str = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M")
     msg = f"📊 <b>【POPCO 1號量化雷達】{title}</b>\n🕒 時間：{now_str} (台北時間)\n💡 <b>策略重點：</b>{summary}\n━━━━━━━━━━━━━━━━━━\n"
-    msg += "🔴 <b>紅燈區（POPCO 1號偏多 Top 5）</b>\n"
+    msg += "♦️ <b>紅菱形強勢區（偏多 Top 5，Lv.5 可積極入場）</b>\n"
     for it in long_list:
         msg += f"▪️ <b>{it['code']} {it['name']}</b> ({it['reason']})\n   • 進場：{it['entry_time']} | 區間 <code>{it['entry_price']}</code>\n   • 停利：<code>{it['take_profit']}</code> | 停損：<code>{it['stop_loss']}</code>\n"
-    msg += "\n🟢 <b>綠燈區（POPCO 1號偏空 Top 5）</b>\n"
+    msg += "\n❇️ <b>綠菱形弱勢區（偏空 Top 5，Lv.5 可反彈放空）</b>\n"
     for it in short_list:
         msg += f"▪️ <b>{it['code']} {it['name']}</b> ({it['reason']})\n   • 進場：{it['entry_time']} | 區間 <code>{it['entry_price']}</code>\n   • 停利：<code>{it['take_profit']}</code> | 停損：<code>{it['stop_loss']}</code>\n"
     return msg
 
 def job_0830():
     l, s = analyze_candidates("pre")
-    return send_telegram_msg(format_alert_message("08:30 盤前早報", "POPCO 1號多週期共振篩選", l, s))
+    return send_telegram_msg(format_alert_message("08:30 盤前早報", "POPCO 1號五級菱形共振篩選", l, s))
 
 def job_0930():
     l, s = analyze_candidates("intraday")
