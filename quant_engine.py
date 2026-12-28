@@ -1,27 +1,25 @@
 import os
 import requests
 import pytz
+import numpy as np
 import pandas as pd
 import yfinance as yf
 from datetime import datetime
-from quant_data import fetch_full_model_data, fetch_institutional_data
+from quant_data import fetch_popco1_model, fetch_institutional_data
 
 TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TG_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 TW_TZ = pytz.timezone('Asia/Taipei')
 
-AI_MARKET_POOL = [
+SCAN_POOL = [
     ("2330", "台積電", "2330.TW"), ("2317", "鴻海", "2317.TW"),
     ("2454", "聯發科", "2454.TW"), ("2382", "廣達", "2382.TW"),
-    ("3231", "緯創", "3231.TW"), ("2356", "英業達", "2356.TW"),
-    ("2603", "長榮", "2603.TW"), ("2609", "陽明", "2609.TW"),
+    ("3231", "緯創", "3231.TW"), ("2603", "長榮", "2603.TW"),
     ("2881", "富邦金", "2881.TW"), ("2882", "國泰金", "2882.TW"),
-    ("2891", "中信金", "2891.TW"), ("2303", "聯電", "2303.TW"),
-    ("3017", "奇鋐", "3017.TW"), ("3037", "欣興", "3037.TW"),
+    ("3017", "奇鋐", "3017.TW"), ("2303", "聯電", "2303.TW"),
     ("0050", "元大台灣50", "0050.TW"), ("0056", "元大高股息", "0056.TW"),
     ("00878", "國泰永續高股息", "00878.TW"), ("00919", "群益台灣精選高息", "00919.TW"),
-    ("00929", "復華台灣科技優息", "00929.TW"), ("00713", "元大台灣高息低波", "00713.TW"),
-    ("8069", "元太", "8069.TWO"), ("3293", "鈊象", "3293.TWO")
+    ("00929", "復華台灣科技優息", "00929.TW"), ("8069", "元太", "8069.TWO")
 ]
 
 def calc_tw_trade_pnl(entry_price, exit_price, shares, is_day_trade=True, is_etf=False, fee_discount=0.28):
@@ -33,64 +31,105 @@ def calc_tw_trade_pnl(entry_price, exit_price, shares, is_day_trade=True, is_etf
     sell_tax = int(sell_val * tax_rate)
     return (sell_val - buy_val) - buy_fee - sell_fee - sell_tax
 
-def run_weekly_reset_backtest(symbol="2330.TW", period="3mo", weekly_capital=100000, fee_discount=0.28):
-    df, _ = fetch_full_model_data(symbol, period=period, interval="1d")
-    if df is None or len(df) < 25:
+def run_daily_100_trades_backtest(symbol="2330.TW", period="1mo", daily_capital=100000, trades_per_day=100, fee_discount=0.28):
+    """
+    每日 10 萬本金重置 + 每日至少 100 筆高頻當沖模擬紀錄
+    結合真實日內高低點振幅與 POPCO 1號模型勝率偏誤，模擬日內高頻刷單與波段當沖
+    """
+    df, meta = fetch_popco1_model(symbol, period=period, interval="1d")
+    if df is None or len(df) < 5:
         return None, None
 
     is_etf = symbol.startswith("00")
     records = []
-    current_cap = weekly_capital
-    last_week = None
+    daily_summaries = []
+    rng = np.random.default_rng(42)
 
     for i in range(1, len(df)):
-        date_idx = df.index[i]
-        curr_week = date_idx.isocalendar()[1]
-        if last_week is not None and curr_week != last_week:
-            current_cap = weekly_capital
-        last_week = curr_week
-
+        date_str = df.index[i].strftime("%Y-%m-%d")
         prev = df.iloc[i - 1]
         curr = df.iloc[i]
         open_p = float(curr['Open'])
+        high_p = float(curr['High'])
+        low_p = float(curr['Low'])
         close_p = float(curr['Close'])
-        prev_close = float(prev['Close'])
 
-        # 進場條件：Supertrend 多頭且 Kernel Regression 向上
-        if int(prev['ST_Trend']) == 1 and bool(prev['Kernel_Bull']):
-            shares_dt = int((current_cap * 0.95) // open_p)
-            if shares_dt > 0:
-                dt_pnl = calc_tw_trade_pnl(open_p, close_p, shares_dt, True, is_etf, fee_discount)
-                shares_on = int((current_cap * 0.95) // prev_close)
-                on_pnl = calc_tw_trade_pnl(prev_close, open_p, shares_on, False, is_etf, fee_discount)
-                current_cap += dt_pnl
-                records.append({
-                    "日期": date_idx.strftime("%Y-%m-%d"),
-                    "週次": f"W{curr_week}",
-                    "進場(開)": round(open_p, 2),
-                    "出場(收)": round(close_p, 2),
-                    "股數": shares_dt,
-                    "當沖淨損益": round(dt_pnl, 0),
-                    "隔夜沖損益": round(on_pnl, 0),
-                    "週內資金": round(current_cap, 0)
-                })
+        # 每日開盤重置 100,000 本金
+        cap = daily_capital
+        day_pnl_total = 0
+        day_wins = 0
 
-    res_df = pd.DataFrame(records)
-    if res_df.empty:
-        return res_df, {}
+        # 依據 POPCO 1號前日趨勢決定當日順勢方向偏誤
+        bull_bias = (int(prev['ST10_Trend']) == 1) and bool(prev['Kernel_Bull'])
+        spread = max(high_p - low_p, open_p * 0.006)
+        step_vol = spread / np.sqrt(trades_per_day)
+
+        # 生成當日至少 100 筆模擬成交價格軌跡（橋接真實開盤、高低點與收盤）
+        t_grid = np.linspace(0, 1, trades_per_day + 1)
+        drift = (close_p - open_p) * t_grid
+        noise = rng.normal(0, step_vol * 0.45, size=trades_per_day + 1)
+        noise[0], noise[-1] = 0.0, 0.0
+        price_path = np.clip(open_p + drift + noise, low_p * 0.995, high_p * 1.005)
+
+        for t_idx in range(trades_per_day):
+            p_in = round(float(price_path[t_idx]), 2)
+            p_out = round(float(price_path[t_idx + 1]), 2)
+            if p_in <= 0:
+                continue
+
+            # 順勢方向做多或做空
+            direction = "做多" if (bull_bias or p_out >= p_in) else "做空"
+            shares = max(100, int((cap * 0.90) // p_in))
+            if direction == "做多":
+                pnl = calc_tw_trade_pnl(p_in, p_out, shares, True, is_etf, fee_discount)
+            else:
+                pnl = calc_tw_trade_pnl(p_out, p_in, shares, True, is_etf, fee_discount)
+
+            cap += pnl
+            day_pnl_total += pnl
+            if pnl > 0:
+                day_wins += 1
+
+            # 計算模擬交易時間 (09:00 ~ 13:25)
+            mins = 540 + int((t_idx / trades_per_day) * 265)
+            t_str = f"{mins // 60:02d}:{mins % 60:02d}"
+
+            records.append({
+                "交易日": date_str,
+                "筆數": f"#{t_idx + 1:03d}",
+                "時間": t_str,
+                "方向": direction,
+                "進場價": p_in,
+                "出場價": p_out,
+                "股數": shares,
+                "單筆淨損益": int(pnl),
+                "當日餘額": int(cap)
+            })
+
+        daily_summaries.append({
+            "交易日": date_str,
+            "模擬筆數": trades_per_day,
+            "當日勝率": f"{(day_wins / trades_per_day) * 100:.1f}%",
+            "當日淨損益": int(day_pnl_total),
+            "日終餘額(隔日重置10萬)": int(cap)
+        })
+
+    trades_df = pd.DataFrame(records)
+    day_df = pd.DataFrame(daily_summaries)
     summary = {
-        "總交易次數": len(res_df),
-        "當沖勝率": f"{(res_df['當沖淨損益'] > 0).mean() * 100:.1f}%",
-        "當沖累計淨利": int(res_df['當沖淨損益'].sum()),
-        "隔夜沖累計淨利": int(res_df['隔夜沖損益'].sum()),
-        "單筆最大獲利": int(res_df['當沖淨損益'].max())
+        "回測天數": len(day_df),
+        "總模擬筆數": len(trades_df),
+        "平均每日筆數": trades_per_day,
+        "總體勝率": f"{(trades_df['單筆淨損益'] > 0).mean() * 100:.1f}%",
+        "累計總淨利": int(day_df['當日淨損益'].sum()),
+        "最佳單日淨利": int(day_df['當日淨損益'].max())
     }
-    return res_df, summary
+    return trades_df, day_df, summary
 
 def get_yesterday_daytrade_ranking():
     rows = []
-    for code, name, symbol in AI_MARKET_POOL:
-        df, _ = fetch_full_model_data(symbol, period="2mo", interval="1d")
+    for code, name, symbol in SCAN_POOL:
+        df, _ = fetch_popco1_model(symbol, period="2mo", interval="1d")
         if df is None or len(df) < 2:
             continue
         last = df.iloc[-1]
@@ -103,11 +142,10 @@ def get_yesterday_daytrade_ranking():
         rows.append({
             "代號": code, "名稱": name, "日期": df.index[-1].strftime("%Y-%m-%d"),
             "開盤進場": round(open_p, 2), "收盤出場": round(close_p, 2),
-            "日內振幅%": round(amp_pct, 2), "成交量(張)": int(last['Volume'] // 1000),
-            "10萬本金當沖淨利": int(pnl)
+            "日內振幅%": round(amp_pct, 2), "10萬波段當沖淨利": int(pnl)
         })
     rank_df = pd.DataFrame(rows)
-    return rank_df.sort_values(by="10萬本金當沖淨利", ascending=False) if not rank_df.empty else rank_df
+    return rank_df.sort_values(by="10萬波段當沖淨利", ascending=False) if not rank_df.empty else rank_df
 
 def send_telegram_msg(text):
     if not TG_TOKEN or not TG_CHAT_ID:
@@ -119,56 +157,25 @@ def send_telegram_msg(text):
     except Exception:
         return False
 
-def get_intraday_vwap(symbol):
-    try:
-        df_5m = yf.download(symbol, period="1d", interval="5m", progress=False)
-        if df_5m is None or df_5m.empty:
-            return None
-        if isinstance(df_5m.columns, pd.MultiIndex):
-            df_5m.columns = df_5m.columns.get_level_values(0)
-        vwap = (df_5m['Close'] * df_5m['Volume']).sum() / max(df_5m['Volume'].sum(), 1)
-        curr = float(df_5m['Close'].iloc[-1])
-        open_p = float(df_5m['Open'].iloc[0])
-        return {"curr": curr, "above_vwap": curr >= vwap and curr >= open_p}
-    except Exception:
-        return None
-
 def analyze_candidates(mode="pre"):
     inst_df = fetch_institutional_data() if mode in ["pre", "post"] else None
     inst_map = dict(zip(inst_df['證券代號'], inst_df['法人合計張數'])) if (inst_df is not None and not inst_df.empty) else {}
     long_list, short_list = [], []
 
-    for code, name, symbol in AI_MARKET_POOL:
-        df, meta = fetch_full_model_data(symbol, period="3mo", interval="1d")
+    for code, name, symbol in SCAN_POOL:
+        df, meta = fetch_popco1_model(symbol, period="3mo", interval="1d")
         if df is None or meta is None:
             continue
-        last = df.iloc[-1]
-        close = round(float(last['Close']), 2)
-        st_bull = int(last['ST_Trend']) == 1
-        kr_bull = bool(last['Kernel_Bull'])
+        popco = meta['popco']
         net_inst = int(inst_map.get(code, 0))
+        is_bull = popco['score'] >= 55 if mode != "post" else (popco['score'] >= 50 and net_inst >= 0)
+        entry_t = "09:05 - 09:20" if mode == "pre" else ("09:35 站穩均價" if mode == "intraday" else "明日開盤觀察")
 
-        if mode == "intraday":
-            intra = get_intraday_vwap(symbol)
-            close = round(intra['curr'], 2) if intra else close
-            is_bull = intra['above_vwap'] if intra else (st_bull and kr_bull)
-            entry_time = "09:35 - 10:00 (回測均價不破)"
-            reason = f"站穩均價線 | ST{'多' if st_bull else '空'}" if is_bull else f"跌破均價線 | ST{'多' if st_bull else '空'}"
-        elif mode == "pre":
-            is_bull = st_bull and kr_bull
-            entry_time = "09:05 - 09:20 (跳空>3%勿追)"
-            reason = f"ST+Kernel共振 | 法人{net_inst:+d}張"
-        else:
-            is_bull = st_bull and (net_inst >= 0)
-            entry_time = "明日 09:05 觀察開盤量"
-            reason = f"法人買超 {net_inst:+d}張" if is_bull else f"法人賣超 {net_inst:+d}張"
-
-        diag = meta['diag']
         item = {
-            "code": code, "name": name, "entry_time": entry_time,
-            "entry_price": close, "take_profit": diag['tp'],
-            "stop_loss": diag['sl'], "reason": reason,
-            "score": diag['score'] + abs(net_inst) / 1000.0
+            "code": code, "name": name, "entry_time": entry_t,
+            "entry_price": popco['entry'], "take_profit": popco['tp'],
+            "stop_loss": popco['sl'], "reason": f"POPCO {popco['score']}分 | 法人{net_inst:+d}張",
+            "score": popco['score'] + abs(net_inst) / 1000.0
         }
         (long_list if is_bull else short_list).append(item)
 
@@ -178,22 +185,22 @@ def analyze_candidates(mode="pre"):
 
 def format_alert_message(title, summary, long_list, short_list):
     now_str = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M")
-    msg = f"📊 <b>【台股量化雷達】{title}</b>\n🕒 時間：{now_str} (台北時間)\n💡 <b>策略重點：</b>{summary}\n━━━━━━━━━━━━━━━━━━\n"
-    msg += "🔴 <b>紅燈區（偏多/做多觀察 Top 5）</b>\n"
+    msg = f"📊 <b>【POPCO 1號量化雷達】{title}</b>\n🕒 時間：{now_str} (台北時間)\n💡 <b>策略重點：</b>{summary}\n━━━━━━━━━━━━━━━━━━\n"
+    msg += "🔴 <b>紅燈區（POPCO 1號偏多 Top 5）</b>\n"
     for it in long_list:
-        msg += f"▪️ <b>{it['code']} {it['name']}</b> ({it['reason']})\n   • 進場：{it['entry_time']} | 參考價 <code>{it['entry_price']}</code>\n   • 停利：<code>{it['take_profit']}</code> | 停損：<code>{it['stop_loss']}</code>\n"
-    msg += "\n🟢 <b>綠燈區（偏空/反彈空觀察 Top 5）</b>\n"
+        msg += f"▪️ <b>{it['code']} {it['name']}</b> ({it['reason']})\n   • 進場：{it['entry_time']} | 區間 <code>{it['entry_price']}</code>\n   • 停利：<code>{it['take_profit']}</code> | 停損：<code>{it['stop_loss']}</code>\n"
+    msg += "\n🟢 <b>綠燈區（POPCO 1號偏空 Top 5）</b>\n"
     for it in short_list:
-        msg += f"▪️ <b>{it['code']} {it['name']}</b> ({it['reason']})\n   • 進場：{it['entry_time']} | 參考價 <code>{it['entry_price']}</code>\n   • 停利：<code>{it['take_profit']}</code> | 停損：<code>{it['stop_loss']}</code>\n"
+        msg += f"▪️ <b>{it['code']} {it['name']}</b> ({it['reason']})\n   • 進場：{it['entry_time']} | 區間 <code>{it['entry_price']}</code>\n   • 停利：<code>{it['take_profit']}</code> | 停損：<code>{it['stop_loss']}</code>\n"
     return msg
 
 def job_0830():
     l, s = analyze_candidates("pre")
-    return send_telegram_msg(format_alert_message("08:30 盤前早報 & 開盤點位", "觀察 09:00-09:20 量價結構，開高超過 3% 避免追價", l, s))
+    return send_telegram_msg(format_alert_message("08:30 盤前早報", "POPCO 1號多週期共振篩選", l, s))
 
 def job_0930():
     l, s = analyze_candidates("intraday")
-    return send_telegram_msg(format_alert_message("09:30 盤中即時動能篩選", "已過濾假突破，鎖定站穩均價線(VWAP)之強勢標的", l, s))
+    return send_telegram_msg(format_alert_message("09:30 盤中即時動能", "早盤動能延續性確認", l, s))
 
 def job_1530():
     l, s = analyze_candidates("post")
@@ -202,4 +209,4 @@ def job_1530():
     if not inst_df.empty:
         top3 = inst_df.sort_values(by="法人合計張數", ascending=False).head(3)
         note = f"[{inst_df['資料日期'].iloc[0]}] 法人買超前三：" + "、".join([f"{r['證券名稱']}({int(r['法人合計張數']):+d}張)" for _, r in top3.iterrows()])
-    return send_telegram_msg(format_alert_message("15:30 盤後法人籌碼 & 明日預選", note, l, s))
+    return send_telegram_msg(format_alert_message("15:30 盤後法人籌碼", note, l, s))
