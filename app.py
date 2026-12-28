@@ -5,10 +5,10 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import pytz
 from apscheduler.schedulers.background import BackgroundScheduler
-from quant_data import resolve_free_query, fetch_popco1_model, fetch_institutional_data
+from quant_data import resolve_free_query, fetch_popco_v1_model, fetch_institutional_data
 from quant_engine import run_daily_100_trades_backtest, get_yesterday_daytrade_ranking, job_0830, job_0930, job_1530
 
-st.set_page_config(page_title="POPCO 1號全球量化戰情室", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="POPCO V1 全球量化戰情室", layout="wide", initial_sidebar_state="collapsed")
 
 # --- 手機與電腦雙版自適應白色主題 CSS ---
 st.markdown("""
@@ -60,15 +60,15 @@ def start_scheduler():
 
 start_scheduler()
 
-st.title("🚀 POPCO 1號 — 台股 & 美股全市場 AI 量化戰情室")
+st.title("🚀 POPCO V1 — 台股 & 美股全市場 AI 量化戰情室")
 
-# --- 純自由輸入搜尋列（無任何預設檔數限制，支援台股中文/代號 & 美股中文/代號） ---
+# --- 純自由輸入搜尋列（支援台股中文如「欣興」、台股代號「3037」、美股「NVDA」「輝達」） ---
 c1, c2, c3 = st.columns([2.5, 1, 1])
 with c1:
     user_query = st.text_input(
         "🔍 自由查詢台股 & 美股任何個股/ETF（支援中文名稱或代號，無限制）",
-        value="2317 鴻海",
-        placeholder="台股輸入：鴻海、台積電、00919 ｜ 美股輸入：NVDA、AAPL、TSLA、輝達..."
+        value="欣興",
+        placeholder="台股輸入：欣興、鴻海、3037、00919 ｜ 美股輸入：NVDA、AAPL、TSLA、輝達..."
     )
 with c2:
     period = st.selectbox("📅 K線區間", ["3mo", "6mo", "1y", "2y"], index=1)
@@ -79,7 +79,7 @@ display_label, yf_symbol = resolve_free_query(user_query)
 
 # --- 側邊欄：圖層開關 & Telegram Token 設定與測試 ---
 with st.sidebar:
-    st.header("📐 POPCO 1號圖層控制")
+    st.header("📐 POPCO V1 圖層控制")
     show_diamonds = st.checkbox("K線圖顯示關鍵轉折菱形標記", value=True)
     show_st10 = st.checkbox("Supertrend 短線 (ATR 10)", value=True)
     show_st50 = st.checkbox("Supertrend 中波段 (ATR 50)", value=True)
@@ -104,16 +104,16 @@ with st.sidebar:
         st.success(msg) if ok else st.error(msg)
 
 tab1, tab2, tab3, tab4 = st.tabs([
-    "📊 POPCO 1號 K線與菱形強弱",
+    "📊 POPCO V1 K線與菱形強弱",
     "⚡ 每日10萬(百筆當沖回測)",
     "🔥 昨日當沖排行",
     "🏦 三大法人雷達"
 ])
 
-# === 分頁 1：POPCO 1號全功能 K 線圖 + 清爽版紅綠菱形 5 級強弱 ===
+# === 分頁 1：POPCO V1 全功能 K 線圖 + 清爽版紅綠菱形 5 級強弱 ===
 with tab1:
     fetch_period = "1mo" if interval in ["60m", "15m"] else period
-    df, meta = fetch_popco1_model(yf_symbol, period=fetch_period, interval=interval)
+    df, meta = fetch_popco_v1_model(yf_symbol, period=fetch_period, interval=interval)
 
     if df is not None and meta is not None:
         p_info = meta['popco']
@@ -122,7 +122,7 @@ with tab1:
         prev_c = df['Close'].iloc[-2]
         chg_pct = ((last['Close'] - prev_c) / prev_c) * 100
 
-        # 1. 全新【紅/綠菱形 + 1~5級】股市強弱能量儀卡片
+        # 1. 紅/綠菱形 1~5 級強弱能量儀卡片
         card_class = "diamond-bull" if p_info['side'] == "BULL" else "diamond-bear"
         st.markdown(f"""
         <div class="{card_class}">
@@ -231,7 +231,7 @@ with tab1:
         fig.update_yaxes(fixedrange=False)
         st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": True, "displayModeBar": False, "responsive": True})
     else:
-        st.warning(f"查無 `{user_query}` 的有效行情資料，請確認中文名稱或代號是否正確（台股如：鴻海、2317、00919；美股如：NVDA、AAPL、TSLA）。")
+        st.warning(f"查無 `{user_query}` 的有效行情資料，請確認中文名稱或代號是否正確（台股如：欣興、3037、00919；美股如：NVDA、AAPL、TSLA）。")
 
 # === 分頁 2：每日 10 萬重置 + 每日至少 100 筆當沖模擬 ===
 with tab2:
