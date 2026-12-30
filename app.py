@@ -1,3 +1,5 @@
+import time
+from datetime import datetime, timedelta, timezone
 import streamlit as st
 import numpy as np
 import pandas as pd
@@ -8,6 +10,8 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 import quant_data as qd
 import quant_engine as qe
+
+TW_TZ = timezone(timedelta(hours=8))
 
 st.set_page_config(page_title="POPCO V2 全球量化戰情室", layout="wide", initial_sidebar_state="expanded")
 
@@ -66,6 +70,10 @@ def start_scheduler():
 start_scheduler()
 
 with st.sidebar:
+    st.header("⏱️ 盤中看盤自動刷新")
+    auto_refresh = st.toggle("🔄 盤中自動刷新 (每 60 秒)", value=False, help="僅在交易時段更新 K 線報價，不重複抓取證交所/櫃買官方表，安全防鎖 IP")
+
+    st.divider()
     st.header("🔍 股票搜尋與自選清單")
     sb_search = st.text_input("輸入名稱或代號直接查詢", placeholder="如：欣興、大立光、2330、00919、NVDA...", key="sb_unified_search").strip()
 
@@ -157,7 +165,6 @@ with tab1:
         chg_pct = ((last['Close'] - prev_c) / prev_c) * 100
         chg_color = "#dc2626" if chg_pct >= 0 else "#16a34a"
 
-        # 順序：1.資料來源 -> 2.大盤方向即時版 -> 3.台股上市櫃全市場 -> 4.判定
         banner_rows = []
         row_src = (
             f"<div class='banner-row'>⚡ <b>資料來源：</b>{meta.get('sync_source', '官方同步')} ｜ "
@@ -379,3 +386,23 @@ with tab4:
                 st.dataframe(sync_buy[disp_cols], use_container_width=True, hide_index=True)
     else:
         st.warning("目前無法取得上市櫃三大法人數據，請點擊上方「刷新法人資料」重試。")
+
+# --- 安全盤中自動刷新引擎（交易時段每 60 秒僅更新報價，不重複抓官方表） ---
+if auto_refresh:
+    now_tw = datetime.now(TW_TZ)
+    wd = now_tw.weekday()
+    hm = now_tw.hour * 100 + now_tw.minute
+    in_tw_session = is_tw_market and (wd < 5) and (900 <= hm <= 1335)
+    in_us_session = (not is_tw_market) and ((wd < 5 and hm >= 2130) or (1 <= wd <= 5 and hm <= 500))
+
+    if in_tw_session or in_us_session:
+        st.sidebar.success(f"🟢 盤中監控中（上次更新 {now_tw.strftime('%H:%M:%S')}，60 秒後自動更新報價）")
+        time.sleep(60)
+        try:
+            qd._cached_download_ohlcv.clear()
+            qe.get_market_8_signals.clear()
+        except Exception:
+            pass
+        st.rerun()
+    else:
+        st.sidebar.info(f"💤 目前為非交易時段（{now_tw.strftime('%H:%M')}），自動刷新已休眠以保護 IP。")
