@@ -5,6 +5,7 @@ from urllib3.util.retry import Retry
 import pytz
 import numpy as np
 import pandas as pd
+import yfinance as yf
 import streamlit as st
 from datetime import datetime
 from quant_data import fetch_popco_v1_model, fetch_institutional_data
@@ -21,6 +22,70 @@ SCAN_POOL = [
     ("00878", "國泰永續高息", "00878.TW"), ("00919", "群益台灣精選高息", "00919.TW"),
     ("00929", "復華台灣科技優息", "00929.TW"), ("8069", "元太", "8069.TWO")
 ]
+
+
+def get_market_8_signals():
+    """✅ 整合 Muse 截圖4：大盤方向即時 8 訊號計分板（加權指數 + 0050）"""
+    try:
+        twii = yf.download("^TWII", period="5d", interval="5m", progress=False)
+        etf50 = yf.download("0050.TW", period="5d", interval="5m", progress=False)
+        if twii is None or twii.empty:
+            return {"score": 0, "advice": "資料載入中", "signals": []}
+        if isinstance(twii.columns, pd.MultiIndex):
+            twii.columns = twii.columns.get_level_values(0)
+        if etf50 is not None and not etf50.empty and isinstance(etf50.columns, pd.MultiIndex):
+            etf50.columns = etf50.columns.get_level_values(0)
+
+        today_str = twii.index[-1].strftime("%Y-%m-%d")
+        t_day = twii[twii.index.strftime("%Y-%m-%d") == today_str]
+        prev_df = twii[twii.index.strftime("%Y-%m-%d") < today_str]
+
+        open_p = float(t_day['Open'].iloc[0])
+        curr_p = float(t_day['Close'].iloc[-1])
+        high_p = float(t_day['High'].max())
+        low_p = float(t_day['Low'].min())
+        prev_c = float(prev_df['Close'].iloc[-1]) if not prev_df.empty else open_p
+        prev_low = float(prev_df['Low'].iloc[-1]) if not prev_df.empty else low_p
+
+        e_curr, e_vwap = 0.0, 0.0
+        if etf50 is not None and not etf50.empty:
+            e_day = etf50[etf50.index.strftime("%Y-%m-%d") == today_str]
+            if not e_day.empty:
+                e_curr = float(e_day['Close'].iloc[-1])
+                e_vwap = float((e_day['Close'] * e_day['Volume']).sum() / max(float(e_day['Volume'].sum()), 1.0))
+
+        # 5分K KD 交叉狀態
+        low9 = t_day['Low'].rolling(9, min_periods=1).min()
+        high9 = t_day['High'].rolling(9, min_periods=1).max()
+        rsv = ((t_day['Close'] - low9) / (high9 - low9).replace(0, np.nan) * 100).fillna(50)
+        k_val = rsv.ewm(com=2, adjust=False).mean()
+        d_val = k_val.ewm(com=2, adjust=False).mean()
+        kd_bull = float(k_val.iloc[-1]) > float(d_val.iloc[-1])
+
+        signals = [
+            ("加權站上開盤", curr_p > open_p),
+            ("0050 站上均價", e_curr > e_vwap),
+            ("加權在區間上半部", curr_p > (high_p + low_p) / 2.0),
+            ("加權當日上漲", curr_p > prev_c),
+            ("加權斜率向上", curr_p > float(t_day['Close'].iloc[-3]) if len(t_day) >= 3 else curr_p > open_p),
+            ("5分K KD金叉偏多", kd_bull),
+            ("守穩第一根低點", curr_p >= float(t_day['Low'].iloc[0])),
+            ("守穩昨日低點", curr_p >= prev_low)
+        ]
+        score = sum(1 if ok else -1 for _, ok in signals)
+        advice = "建議做多" if score >= 2 else ("建議做空" if score <= -2 else "偏弱/區間震盪")
+        return {
+            "score": score,
+            "advice": advice,
+            "curr": int(round(curr_p)),
+            "chg_pct": round((curr_p - prev_c) / prev_c * 100, 2),
+            "k": round(float(k_val.iloc[-1]), 1),
+            "d": round(float(d_val.iloc[-1]), 1),
+            "kd_status": "金叉" if kd_bull else "死叉",
+            "signals": signals
+        }
+    except Exception:
+        return {"score": 0, "advice": "讀取異常", "signals": []}
 
 
 def compute_luxalgo_smc_full(
@@ -50,7 +115,6 @@ def compute_luxalgo_smc_full(
     close = df['Close'].values.astype(float)
     n = len(df)
 
-    # 動態調整 swing_length 避免短週期 K 線不足
     eff_swing_len = min(swing_length, max(10, n // 3))
 
     # 1. 波動率過濾 (ATR 200) 與 parsedHighs / parsedLows
@@ -413,11 +477,12 @@ def analyze_candidates(mode="pre"):
         entry_t = "09:05 - 09:20" if mode == "pre" else ("09:35 站穩均價" if mode == "intraday" else "明日開盤觀察")
 
         smc_bonus = 5 if (is_bull and smc['swing_bias'] == 1) or (not is_bull and smc['swing_bias'] == -1) else 0
+        rev_tag = meta.get('rev_tag', '無')
         item = {
             "code": code, "name": name, "entry_time": entry_t,
             "entry_price": popco['entry'], "take_profit": popco['tp'],
             "stop_loss": popco['sl'],
-            "reason": f"Lv.{popco['level']} | SMC:{smc['latest_tag']} | 法人{net_inst:+d}張",
+            "reason": f"Lv.{popco['level']} | {rev_tag} | SMC:{smc['latest_tag']} | 法人{net_inst:+d}張",
             "score": popco['level'] * 10 + smc_bonus + abs(net_inst) / 1000.0
         }
         (long_list if is_bull else short_list).append(item)
@@ -429,11 +494,11 @@ def analyze_candidates(mode="pre"):
 
 def format_alert_message(title, summary, long_list, short_list):
     now_str = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M")
-    msg = f"📊 <b>【POPCO V1 量化雷達】{title}</b>\n🕒 時間：{now_str} (台北時間)\n💡 <b>策略重點：</b>{summary}\n━━━━━━━━━━━━━━━━━━\n"
-    msg += "♦️ <b>紅菱形強勢區（偏多 Top 5，Lv.5 可積極入場）</b>\n"
+    msg = f"📊 <b>【POPCO V1 × Muse 量化雷達】{title}</b>\n🕒 時間：{now_str} (台北時間)\n💡 <b>策略重點：</b>{summary}\n━━━━━━━━━━━━━━━━━━\n"
+    msg += "♦️ <b>紅菱形強勢區（偏多 Top 5，含破底翻加權）</b>\n"
     for it in long_list:
         msg += f"▪️ <b>{it['code']} {it['name']}</b> ({it['reason']})\n   • 進場：{it['entry_time']} | 區間 <code>{it['entry_price']}</code>\n   • 停利：<code>{it['take_profit']}</code> | 停損：<code>{it['stop_loss']}</code>\n"
-    msg += "\n❇️ <b>綠菱形弱勢區（偏空 Top 5，Lv.5 可反彈放空）</b>\n"
+    msg += "\n❇️ <b>綠菱形弱勢區（偏空 Top 5，反彈觀察）</b>\n"
     for it in short_list:
         msg += f"▪️ <b>{it['code']} {it['name']}</b> ({it['reason']})\n   • 進場：{it['entry_time']} | 區間 <code>{it['entry_price']}</code>\n   • 停利：<code>{it['take_profit']}</code> | 停損：<code>{it['stop_loss']}</code>\n"
     return msg
@@ -441,12 +506,12 @@ def format_alert_message(title, summary, long_list, short_list):
 
 def job_0830(token="", chat_id=""):
     l, s = analyze_candidates("pre")
-    return send_telegram_msg(format_alert_message("08:30 盤前早報", "POPCO V1 五級菱形 + LuxAlgo SMC 結構共振篩選", l, s), token, chat_id)
+    return send_telegram_msg(format_alert_message("08:30 盤前早報", "POPCO V1 五級菱形 + 破底翻偵測 + LuxAlgo SMC 共振", l, s), token, chat_id)
 
 
 def job_0930(token="", chat_id=""):
     l, s = analyze_candidates("intraday")
-    return send_telegram_msg(format_alert_message("09:30 盤中即時動能", "早盤動能與 SMC 結構延續確認", l, s), token, chat_id)
+    return send_telegram_msg(format_alert_message("09:30 盤中即時動能", "證交所 MIS 零延遲報價與早盤動能確認", l, s), token, chat_id)
 
 
 def job_1530(token="", chat_id=""):
@@ -457,55 +522,3 @@ def job_1530(token="", chat_id=""):
         top3 = inst_df.sort_values(by="法人合計張數", ascending=False).head(3)
         note = f"[{inst_df['資料日期'].iloc[0]}] 法人買超前三：" + "、".join([f"{r['證券名稱']}({int(r['法人合計張數']):+d}張)" for _, r in top3.iterrows()])
     return send_telegram_msg(format_alert_message("15:30 盤後法人籌碼", note, l, s), token, chat_id)
-def get_market_8_signals():
-    """✅ 整合 Muse 截圖4：大盤方向即時 8 訊號計分板（加權指數 + 0050）"""
-    try:
-        twii = yf.download("^TWII", period="5d", interval="5m", progress=False)
-        etf50 = yf.download("0050.TW", period="5d", interval="5m", progress=False)
-        if twii is None or twii.empty:
-            return {"score": 0, "status": "資料載入中", "signals": []}
-        if isinstance(twii.columns, pd.MultiIndex): twii.columns = twii.columns.get_level_values(0)
-        if isinstance(etf50.columns, pd.MultiIndex): etf50.columns = etf50.columns.get_level_values(0)
-
-        today_str = twii.index[-1].strftime("%Y-%m-%d")
-        t_day = twii[twii.index.strftime("%Y-%m-%d") == today_str]
-        e_day = etf50[etf50.index.strftime("%Y-%m-%d") == today_str]
-
-        open_p = float(t_day['Open'].iloc[0])
-        curr_p = float(t_day['Close'].iloc[-1])
-        high_p = float(t_day['High'].max())
-        low_p = float(t_day['Low'].min())
-        prev_c = float(twii[twii.index.strftime("%Y-%m-%d") < today_str]['Close'].iloc[-1])
-
-        e_curr = float(e_day['Close'].iloc[-1]) if not e_day.empty else 0
-        e_vwap = float((e_day['Close'] * e_day['Volume']).sum() / max(e_day['Volume'].sum(), 1)) if not e_day.empty else 0
-
-        # 5分K KD 交叉狀態
-        low9 = t_day['Low'].rolling(9, min_periods=1).min()
-        high9 = t_day['High'].rolling(9, min_periods=1).max()
-        rsv = ((t_day['Close'] - low9) / (high9 - low9).replace(0, np.nan) * 100).fillna(50)
-        k_val = rsv.ewm(com=2, adjust=False).mean()
-        d_val = k_val.ewm(com=2, adjust=False).mean()
-        kd_bull = float(k_val.iloc[-1]) > float(d_val.iloc[-1])
-
-        signals = [
-            ("加權站上開盤", curr_p > open_p),
-            ("0050 站上均價", e_curr > e_vwap),
-            ("加權在區間上半部", curr_p > (high_p + low_p) / 2.0),
-            ("加權當日上漲", curr_p > prev_c),
-            ("加權斜率向上", curr_p > float(t_day['Close'].iloc[-3]) if len(t_day) >= 3 else curr_p > open_p),
-            ("5分K KD金叉偏多", kd_bull),
-            ("守穩第一根低點", curr_p >= float(t_day['Low'].iloc[0])),
-            ("守穩昨日低點", curr_p >= float(twii[twii.index.strftime("%Y-%m-%d") < today_str]['Low'].iloc[-1]))
-        ]
-        score = sum(1 if ok else -1 for _, ok in signals)
-        advice = "建議做多" if score >= 2 else ("建議做空" if score <= -2 else "偏弱/區間震盪")
-        return {
-            "score": score, "advice": advice, "curr": round(curr_p, 0),
-            "chg_pct": round((curr_p - prev_c) / prev_c * 100, 2),
-            "k": round(float(k_val.iloc[-1]), 1), "d": round(float(d_val.iloc[-1]), 1),
-            "kd_status": "金叉" if kd_bull else "死叉",
-            "signals": signals
-        }
-    except Exception:
-        return {"score": 0, "advice": "讀取異常", "signals": []}
