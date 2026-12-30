@@ -8,7 +8,7 @@ import pandas as pd
 import yfinance as yf
 import streamlit as st
 from datetime import datetime
-from quant_data import fetch_popco_v1_model, fetch_institutional_data
+from quant_data import fetch_popco_v2_model, fetch_institutional_data
 
 TW_TZ = pytz.timezone('Asia/Taipei')
 
@@ -25,7 +25,7 @@ SCAN_POOL = [
 
 
 def get_market_8_signals():
-    """✅ 整合 Muse 截圖4：大盤方向即時 8 訊號計分板（加權指數 + 0050）"""
+    """大盤方向即時 8 訊號計分板（加權指數 + 0050）"""
     try:
         twii = yf.download("^TWII", period="5d", interval="5m", progress=False)
         etf50 = yf.download("0050.TW", period="5d", interval="5m", progress=False)
@@ -54,7 +54,6 @@ def get_market_8_signals():
                 e_curr = float(e_day['Close'].iloc[-1])
                 e_vwap = float((e_day['Close'] * e_day['Volume']).sum() / max(float(e_day['Volume'].sum()), 1.0))
 
-        # 5分K KD 交叉狀態
         low9 = t_day['Low'].rolling(9, min_periods=1).min()
         high9 = t_day['High'].rolling(9, min_periods=1).max()
         rsv = ((t_day['Close'] - low9) / (high9 - low9).replace(0, np.nan) * 100).fillna(50)
@@ -98,11 +97,6 @@ def compute_luxalgo_smc_full(
     max_swing_ob: int = 5,
     mitigation_close: bool = False
 ) -> dict:
-    """
-    完整轉換 LuxAlgo Smart Money Concepts (SMC) Pine Script 核心演算法：
-    包含 Internal & Swing 的 BOS / CHoCH、ATR(200) 高波動過濾 Order Blocks、
-    EQH / EQL 流動性等高/等低線、Fair Value Gaps (FVG) 與 Premium/Discount 溢折價區。
-    """
     if df is None or len(df) < 10:
         return {
             'structures': [], 'internal_obs': [], 'swing_obs': [],
@@ -114,10 +108,8 @@ def compute_luxalgo_smc_full(
     low = df['Low'].values.astype(float)
     close = df['Close'].values.astype(float)
     n = len(df)
-
     eff_swing_len = min(swing_length, max(10, n // 3))
 
-    # 1. 波動率過濾 (ATR 200) 與 parsedHighs / parsedLows
     tr = np.zeros(n)
     tr[0] = high[0] - low[0]
     for i in range(1, n):
@@ -128,7 +120,6 @@ def compute_luxalgo_smc_full(
     parsed_high = np.where(high_vol_bar, low, high)
     parsed_low = np.where(high_vol_bar, high, low)
 
-    # 2. 波段腿部狀態判定 leg(size): 0=BEARISH_LEG, 1=BULLISH_LEG
     def compute_legs(size: int) -> np.ndarray:
         legs = np.zeros(n, dtype=int)
         curr_leg = 0
@@ -153,42 +144,25 @@ def compute_luxalgo_smc_full(
     eq_high = {'level': np.nan, 'idx': 0}
     eq_low = {'level': np.nan, 'idx': 0}
 
-    swing_bias = 0
-    internal_bias = 0
-    trailing_top = np.nan
-    trailing_bottom = np.nan
-
-    structures = []
-    swing_obs = []
-    internal_obs = []
-    eq_levels = []
-    fvgs = []
+    swing_bias, internal_bias = 0, 0
+    trailing_top, trailing_bottom = np.nan, np.nan
+    structures, swing_obs, internal_obs, eq_levels, fvgs = [], [], [], [], []
 
     def store_ob(ob_list: list, pivot_idx: int, cur_idx: int, bias: int, max_keep: int):
         if pivot_idx >= cur_idx:
             return
-        if bias == 1:
-            rel_idx = int(np.argmin(parsed_low[pivot_idx:cur_idx])) + pivot_idx
-        else:
-            rel_idx = int(np.argmax(parsed_high[pivot_idx:cur_idx])) + pivot_idx
+        rel_idx = (int(np.argmin(parsed_low[pivot_idx:cur_idx])) if bias == 1 else int(np.argmax(parsed_high[pivot_idx:cur_idx]))) + pivot_idx
         ob_list.insert(0, {
-            'top': float(parsed_high[rel_idx]),
-            'bottom': float(parsed_low[rel_idx]),
-            'start_idx': rel_idx,
-            'end_idx': n - 1,
-            'bias': bias,
-            'mitigated': False
+            'top': float(parsed_high[rel_idx]), 'bottom': float(parsed_low[rel_idx]),
+            'start_idx': rel_idx, 'end_idx': n - 1, 'bias': bias, 'mitigated': False
         })
         if len(ob_list) > max_keep * 3:
             ob_list.pop()
 
     for i in range(1, n):
-        if not np.isnan(trailing_top):
-            trailing_top = max(trailing_top, high[i])
-        if not np.isnan(trailing_bottom):
-            trailing_bottom = min(trailing_bottom, low[i])
+        if not np.isnan(trailing_top): trailing_top = max(trailing_top, high[i])
+        if not np.isnan(trailing_bottom): trailing_bottom = min(trailing_bottom, low[i])
 
-        # Swing Pivot
         if i >= eff_swing_len:
             diff = swing_legs[i] - swing_legs[i - 1]
             p_idx = i - eff_swing_len
@@ -199,16 +173,12 @@ def compute_luxalgo_smc_full(
                 swing_low.update({'level': low[p_idx], 'crossed': False, 'idx': p_idx})
                 trailing_bottom = low[p_idx]
 
-        # Internal Pivot
         if i >= internal_length:
             diff = internal_legs[i] - internal_legs[i - 1]
             p_idx = i - internal_length
-            if diff == -1:
-                internal_high.update({'level': high[p_idx], 'crossed': False, 'idx': p_idx})
-            elif diff == 1:
-                internal_low.update({'level': low[p_idx], 'crossed': False, 'idx': p_idx})
+            if diff == -1: internal_high.update({'level': high[p_idx], 'crossed': False, 'idx': p_idx})
+            elif diff == 1: internal_low.update({'level': low[p_idx], 'crossed': False, 'idx': p_idx})
 
-        # EQH / EQL
         if i >= eq_length:
             diff = eq_legs[i] - eq_legs[i - 1]
             p_idx = i - eq_length
@@ -221,7 +191,6 @@ def compute_luxalgo_smc_full(
                     eq_levels.append({'type': 'EQL', 'price': float(low[p_idx]), 'start_idx': eq_low['idx'], 'end_idx': p_idx})
                 eq_low.update({'level': low[p_idx], 'idx': p_idx})
 
-        # Internal Structure Break (BOS / CHoCH)
         if not np.isnan(internal_high['level']) and not internal_high['crossed'] and close[i] > internal_high['level']:
             tag = 'CHoCH' if internal_bias == -1 else 'BOS'
             internal_bias = 1
@@ -236,7 +205,6 @@ def compute_luxalgo_smc_full(
             structures.append({'level': 'Internal', 'tag': tag, 'bias': -1, 'price': float(internal_low['level']), 'start_idx': internal_low['idx'], 'end_idx': i})
             store_ob(internal_obs, internal_low['idx'], i, -1, max_internal_ob)
 
-        # Swing Structure Break (BOS / CHoCH)
         if not np.isnan(swing_high['level']) and not swing_high['crossed'] and close[i] > swing_high['level']:
             tag = 'CHoCH' if swing_bias == -1 else 'BOS'
             swing_bias = 1
@@ -251,28 +219,21 @@ def compute_luxalgo_smc_full(
             structures.append({'level': 'Swing', 'tag': tag, 'bias': -1, 'price': float(swing_low['level']), 'start_idx': swing_low['idx'], 'end_idx': i})
             store_ob(swing_obs, swing_low['idx'], i, -1, max_swing_ob)
 
-        # Order Block Mitigation
         bull_src = close[i] if mitigation_close else low[i]
         bear_src = close[i] if mitigation_close else high[i]
         for ob_list in (internal_obs, swing_obs):
             for ob in ob_list:
                 if not ob['mitigated']:
                     if ob['bias'] == 1 and bull_src < ob['bottom']:
-                        ob['mitigated'] = True
-                        ob['end_idx'] = i
+                        ob['mitigated'], ob['end_idx'] = True, i
                     elif ob['bias'] == -1 and bear_src > ob['top']:
-                        ob['mitigated'] = True
-                        ob['end_idx'] = i
+                        ob['mitigated'], ob['end_idx'] = True, i
 
-        # Fair Value Gaps (FVG)
         if i >= 2:
             if low[i] > high[i - 2] and close[i - 1] > high[i - 2]:
                 fvgs.append({'bias': 1, 'top': float(low[i]), 'bottom': float(high[i - 2]), 'start_idx': i - 1, 'end_idx': min(n - 1, i + 4)})
             elif high[i] < low[i - 2] and close[i - 1] < low[i - 2]:
                 fvgs.append({'bias': -1, 'top': float(low[i - 2]), 'bottom': float(high[i]), 'start_idx': i - 1, 'end_idx': min(n - 1, i + 4)})
-
-    active_internal = [ob for ob in internal_obs if not ob['mitigated']][:max_internal_ob]
-    active_swing = [ob for ob in swing_obs if not ob['mitigated']][:max_swing_ob]
 
     pd_zones = None
     if not np.isnan(trailing_top) and not np.isnan(trailing_bottom) and trailing_top > trailing_bottom:
@@ -287,13 +248,12 @@ def compute_luxalgo_smc_full(
     latest_tag = "無"
     if structures:
         last_s = structures[-1]
-        side_str = "多頭" if last_s['bias'] == 1 else "空頭"
-        latest_tag = f"{last_s['level']} {side_str} {last_s['tag']}"
+        latest_tag = f"{last_s['level']} {'多頭' if last_s['bias'] == 1 else '空頭'} {last_s['tag']}"
 
     return {
         'structures': structures[-24:],
-        'internal_obs': active_internal,
-        'swing_obs': active_swing,
+        'internal_obs': [ob for ob in internal_obs if not ob['mitigated']][:max_internal_ob],
+        'swing_obs': [ob for ob in swing_obs if not ob['mitigated']][:max_swing_ob],
         'eq_levels': eq_levels[-10:],
         'fvgs': fvgs[-12:],
         'pd_zones': pd_zones,
@@ -306,29 +266,21 @@ def _get_tg_credentials(custom_token="", custom_chat_id=""):
     token = custom_token.strip() if custom_token else ""
     chat_id = custom_chat_id.strip() if custom_chat_id else ""
     if not token:
-        try:
-            token = st.secrets.get("TELEGRAM_BOT_TOKEN", "")
-        except Exception:
-            token = ""
+        try: token = st.secrets.get("TELEGRAM_BOT_TOKEN", "")
+        except Exception: token = ""
     if not chat_id:
-        try:
-            chat_id = str(st.secrets.get("TELEGRAM_CHAT_ID", ""))
-        except Exception:
-            chat_id = ""
-    if not token:
-        token = os.getenv("TELEGRAM_BOT_TOKEN", "")
-    if not chat_id:
-        chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
+        try: chat_id = str(st.secrets.get("TELEGRAM_CHAT_ID", ""))
+        except Exception: chat_id = ""
+    if not token: token = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    if not chat_id: chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
 
     token = str(token).strip().strip('"').strip("'")
     if token.lower().startswith("bot"):
         token = token[3:].strip()
-    chat_id = str(chat_id).strip().strip('"').strip("'")
-    return token, chat_id
+    return token, str(chat_id).strip().strip('"').strip("'")
 
 
 def send_telegram_msg(text, custom_token="", custom_chat_id=""):
-    """內建自動重試與獨立連線機制，徹底解決 ConnectionResetError(104)"""
     token, chat_id = _get_tg_credentials(custom_token, custom_chat_id)
     if not token or not chat_id:
         return False, "尚未設定 Token 或 Chat ID（請在側邊欄填入或設定 Streamlit Secrets）"
@@ -342,15 +294,11 @@ def send_telegram_msg(text, custom_token="", custom_chat_id=""):
         res = session.post(
             url,
             json={"chat_id": chat_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True},
-            headers={"Connection": "close", "User-Agent": "POPCO-Quant-Bot/1.0"},
+            headers={"Connection": "close", "User-Agent": "POPCO-Quant-Bot/2.0"},
             timeout=15
         )
         if res.status_code == 200:
             return True, "推播發送成功！請檢查您的 Telegram 訊息。"
-        if res.status_code == 404:
-            return False, "Telegram 回傳 404 Not Found：請至 @BotFather 確認並複製最新有效的 Bot Token。"
-        if res.status_code == 400:
-            return False, "Telegram 回傳 400 Bad Request：請先在 Telegram 點擊您的機器人並按「Start / 開始」，或確認 Chat ID。"
         return False, f"Telegram API 錯誤 ({res.status_code})：{res.text}"
     except Exception as e:
         return False, f"連線異常（已重試 3 次）：{e}"
@@ -370,7 +318,7 @@ def calc_tw_trade_pnl(entry_price, exit_price, shares, is_day_trade=True, is_etf
 
 def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=100000, trades_per_day=100, fee_discount=0.28):
     try:
-        df, _ = fetch_popco_v1_model(symbol, period=period, interval="1d")
+        df, _ = fetch_popco_v2_model(symbol, period=period, interval="1d")
         if df is None or len(df) < 3:
             return pd.DataFrame(), pd.DataFrame(), {}
 
@@ -442,7 +390,7 @@ def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=
 def get_yesterday_daytrade_ranking():
     rows = []
     for code, name, symbol in SCAN_POOL:
-        df, _ = fetch_popco_v1_model(symbol, period="2mo", interval="1d")
+        df, _ = fetch_popco_v2_model(symbol, period="2mo", interval="1d")
         if df is None or len(df) < 2:
             continue
         last = df.iloc[-1]
@@ -467,7 +415,7 @@ def analyze_candidates(mode="pre"):
     long_list, short_list = [], []
 
     for code, name, symbol in SCAN_POOL:
-        df, meta = fetch_popco_v1_model(symbol, period="3mo", interval="1d")
+        df, meta = fetch_popco_v2_model(symbol, period="3mo", interval="1d")
         if df is None or meta is None:
             continue
         popco = meta['popco']
@@ -494,7 +442,7 @@ def analyze_candidates(mode="pre"):
 
 def format_alert_message(title, summary, long_list, short_list):
     now_str = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M")
-    msg = f"📊 <b>【POPCO V1 × Muse 量化雷達】{title}</b>\n🕒 時間：{now_str} (台北時間)\n💡 <b>策略重點：</b>{summary}\n━━━━━━━━━━━━━━━━━━\n"
+    msg = f"📊 <b>【POPCO V2 × Muse 量化雷達】{title}</b>\n🕒 時間：{now_str} (台北時間)\n💡 <b>策略重點：</b>{summary}\n━━━━━━━━━━━━━━━━━━\n"
     msg += "♦️ <b>紅菱形強勢區（偏多 Top 5，含破底翻加權）</b>\n"
     for it in long_list:
         msg += f"▪️ <b>{it['code']} {it['name']}</b> ({it['reason']})\n   • 進場：{it['entry_time']} | 區間 <code>{it['entry_price']}</code>\n   • 停利：<code>{it['take_profit']}</code> | 停損：<code>{it['stop_loss']}</code>\n"
@@ -506,7 +454,7 @@ def format_alert_message(title, summary, long_list, short_list):
 
 def job_0830(token="", chat_id=""):
     l, s = analyze_candidates("pre")
-    return send_telegram_msg(format_alert_message("08:30 盤前早報", "POPCO V1 五級菱形 + 破底翻偵測 + LuxAlgo SMC 共振", l, s), token, chat_id)
+    return send_telegram_msg(format_alert_message("08:30 盤前早報", "POPCO V2 雙態共振 + 破底翻偵測 + LuxAlgo SMC", l, s), token, chat_id)
 
 
 def job_0930(token="", chat_id=""):
