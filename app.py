@@ -11,6 +11,31 @@ st.markdown("""
 <style>
     .stApp { background-color: #ffffff; color: #0f172a; }
     [data-testid="stSidebar"] { background-color: #f8fafc; border-right: 1px solid #e2e8f0; }
+    .stTabs [data-baseweb="tab-list"] {
+        gap: 10px;
+        background-color: #f1f5f9;
+        padding: 8px;
+        border-radius: 12px;
+        border: 1px solid #cbd5e1;
+        margin-bottom: 12px;
+        flex-wrap: wrap;
+    }
+    .stTabs [data-baseweb="tab"] {
+        background-color: #ffffff;
+        border: 2px solid #cbd5e1;
+        border-radius: 10px;
+        padding: 10px 18px;
+        font-weight: 800;
+        font-size: 0.95rem;
+        color: #1e293b;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+    }
+    .stTabs [aria-selected="true"] {
+        background: linear-gradient(135deg, #e11d48 0%, #be123c 100%) !important;
+        color: #ffffff !important;
+        border-color: #9f1239 !important;
+        box-shadow: 0 3px 8px rgba(225,29,72,0.28) !important;
+    }
     .diamond-bull { background: linear-gradient(135deg, #fff1f2 0%, #ffe4e6 100%); border-left: 6px solid #e11d48; border: 1px solid #fecdd3; border-radius: 10px; padding: 12px 16px; margin-bottom: 10px; line-height: 1.65; }
     .diamond-bear { background: linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%); border-left: 6px solid #16a34a; border: 1px solid #bbf7d0; border-radius: 10px; padding: 12px 16px; margin-bottom: 10px; line-height: 1.65; }
     .diamond-title { font-size: 1.12rem; font-weight: 800; letter-spacing: 0.3px; }
@@ -25,7 +50,7 @@ st.markdown("""
         .diamond-title { font-size: 0.98rem !important; }
         .kpi-grid { grid-template-columns: repeat(2, 1fr); gap: 6px; }
         .kpi-val { font-size: 0.88rem !important; }
-        .stTabs [data-baseweb="tab"] { padding: 6px 8px !important; font-size: 0.8rem !important; }
+        .stTabs [data-baseweb="tab"] { padding: 8px 10px !important; font-size: 0.82rem !important; }
     }
 </style>
 """, unsafe_allow_html=True)
@@ -51,56 +76,6 @@ def start_scheduler():
 
 start_scheduler()
 
-c1, c2, c3 = st.columns([2.4, 1, 1.1])
-with c1:
-    user_query = st.text_input("🔍 自由查詢台股 & 美股任何個股/ETF（支援中文名稱或代號，如：欣興、3037）", value="欣興", placeholder="台股：欣興、鴻海、3231 ｜ 美股：NVDA、AAPL、輝達...")
-with c2:
-    period = st.selectbox("📅 K線區間", ["5d", "1mo", "3mo", "6mo", "1y", "2y"], index=3)
-with c3:
-    interval_map = {"日線 (1d)": "1d", "週線 (1wk)": "1wk", "60分鐘 (60m)": "60m", "30分鐘 (30m)": "30m", "15分鐘 (15m)": "15m", "5分鐘 (5m)": "5m"}
-    interval_label = st.selectbox("⏱️ 時間分段", list(interval_map.keys()), index=0)
-    interval = interval_map[interval_label]
-
-col_b1, col_b2 = st.columns([1.2, 3.8])
-with col_b1:
-    sel_breadth_date = st.selectbox("📆 漲跌家數/產業日期（近10日）", get_recent_trade_dates(10), index=0)
-with col_b2:
-    try:
-        breadth = fetch_market_breadth_and_sectors(sel_breadth_date)
-        st.markdown(f"""
-        <div class="breadth-box" style="margin-top: 22px;">
-            <div>
-                <span style="font-size:0.85rem; color:#475569; font-weight:700;">📊 全市場漲跌家數（{breadth['data_date']}）：</span>
-                <span style="color:#dc2626; font-weight:800; font-size:1.05rem;">🔴 上漲 {breadth['up_cnt']} 家（漲停 {breadth['limit_up_cnt']} 家）</span>
-                <span style="margin: 0 8px; color:#94a3b8;">｜</span>
-                <span style="color:#16a34a; font-weight:800; font-size:1.05rem;">🟢 下跌 {breadth['dn_cnt']} 家（跌停 {breadth['limit_dn_cnt']} 家）</span>
-                <span style="margin: 0 8px; color:#94a3b8;">｜</span>
-                <span style="color:#64748b; font-size:0.88rem;">平盤 {breadth['flat_cnt']} 家</span>
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
-    except Exception as e:
-        breadth = {"data_date": sel_breadth_date, "up_sectors": pd.DataFrame(), "dn_sectors": pd.DataFrame()}
-        st.warning(f"全市場漲跌家數暫時無法連線：{e}")
-
-with st.expander(f"🏭 查看【{breadth.get('data_date', sel_breadth_date)} 上漲產業別 / 下跌產業別】輪動排行", expanded=False):
-    col_s1, col_s2 = st.columns(2)
-    with col_s1:
-        st.markdown("#### 🔴 上漲產業別（強勢資金流入）")
-        st.dataframe(breadth["up_sectors"], use_container_width=True, hide_index=True) if not breadth["up_sectors"].empty else st.info("該交易日無上漲產業數據")
-    with col_s2:
-        st.markdown("#### 🟢 下跌產業別（弱勢資金流出）")
-        st.dataframe(breadth["dn_sectors"], use_container_width=True, hide_index=True) if not breadth["dn_sectors"].empty else st.info("該交易日無下跌產業數據")
-
-try:
-    mkt_8 = get_market_8_signals()
-    if mkt_8.get("signals"):
-        sig_html = " ｜ ".join([f"{'🔴' if ok else '⚪'} {name}" for name, ok in mkt_8["signals"]])
-        st.info(f"**大盤方向即時版**：加權 `{mkt_8['curr']}` ({mkt_8['chg_pct']:+.2f}%) ｜ 5分K KD: K{mkt_8['k']} D{mkt_8['d']} ({mkt_8['kd_status']}) ｜ 綜合判定：**{mkt_8['advice']} (分數 {mkt_8['score']:+d})**\n\n{sig_html}")
-except Exception: pass
-
-display_label, yf_symbol = resolve_free_query(user_query)
-
 with st.sidebar:
     st.header("📐 POPCO V2 & LuxAlgo SMC 圖層控制")
     show_diamonds = st.checkbox("K線圖顯示關鍵轉折菱形標記", value=True)
@@ -123,9 +98,66 @@ with st.sidebar:
     if st.button("測試【15:30 盤後法人】", use_container_width=True):
         ok, msg = job_1530(manual_token, manual_chat_id); st.success(msg) if ok else st.error(msg)
 
-tab1, tab2, tab3, tab4 = st.tabs(["📊 POPCO V2 綜合戰情室", "⚡ 每日10萬(內部百次回測/正式10次當沖)", "🔥 昨日當沖排行", "🏦 三大法人雷達"])
+# --- 1. 導覽分頁置頂，並用顯眼卡片格子區分 ---
+tab1, tab2, tab3, tab4 = st.tabs([
+    "📊 POPCO V2 綜合戰情室",
+    "⚡ 每日10萬(內部百次回測/正式10次當沖)",
+    "🔥 昨日當沖排行",
+    "🏦 三大法人雷達"
+])
+
+# --- 2. 標的查詢列（置於分頁正下方，切換任意分頁皆可共用） ---
+c1, c2, c3 = st.columns([2.4, 1, 1.1])
+with c1:
+    user_query = st.text_input("🔍 自由查詢台股 & 美股任何個股/ETF（支援中文名稱或代號，如：欣興、3037）", value="欣興", placeholder="台股：欣興、鴻海、3231 ｜ 美股：NVDA、AAPL、輝達...")
+with c2:
+    period = st.selectbox("📅 K線區間", ["5d", "1mo", "3mo", "6mo", "1y", "2y"], index=3)
+with c3:
+    interval_map = {"日線 (1d)": "1d", "週線 (1wk)": "1wk", "60分鐘 (60m)": "60m", "30分鐘 (30m)": "30m", "15分鐘 (15m)": "15m", "5分鐘 (5m)": "5m"}
+    interval_label = st.selectbox("⏱️ 時間分段", list(interval_map.keys()), index=0)
+    interval = interval_map[interval_label]
+
+display_label, yf_symbol = resolve_free_query(user_query)
 
 with tab1:
+    col_b1, col_b2 = st.columns([1.2, 3.8])
+    with col_b1:
+        sel_breadth_date = st.selectbox("📆 漲跌家數/產業日期（近10日）", get_recent_trade_dates(10), index=0)
+    with col_b2:
+        try:
+            breadth = fetch_market_breadth_and_sectors(sel_breadth_date)
+            st.markdown(f"""
+            <div class="breadth-box" style="margin-top: 22px;">
+                <div>
+                    <span style="font-size:0.85rem; color:#475569; font-weight:700;">📊 全市場漲跌家數（{breadth['data_date']}）：</span>
+                    <span style="color:#dc2626; font-weight:800; font-size:1.05rem;">🔴 上漲 {breadth['up_cnt']} 家（漲停 {breadth['limit_up_cnt']} 家）</span>
+                    <span style="margin: 0 8px; color:#94a3b8;">｜</span>
+                    <span style="color:#16a34a; font-weight:800; font-size:1.05rem;">🟢 下跌 {breadth['dn_cnt']} 家（跌停 {breadth['limit_dn_cnt']} 家）</span>
+                    <span style="margin: 0 8px; color:#94a3b8;">｜</span>
+                    <span style="color:#64748b; font-size:0.88rem;">平盤 {breadth['flat_cnt']} 家</span>
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+        except Exception as e:
+            breadth = {"data_date": sel_breadth_date, "up_sectors": pd.DataFrame(), "dn_sectors": pd.DataFrame()}
+            st.warning(f"全市場漲跌家數暫時無法連線：{e}")
+
+    with st.expander(f"🏭 查看【{breadth.get('data_date', sel_breadth_date)} 上漲產業別 / 下跌產業別】輪動排行", expanded=False):
+        col_s1, col_s2 = st.columns(2)
+        with col_s1:
+            st.markdown("#### 🔴 上漲產業別（強勢資金流入）")
+            st.dataframe(breadth["up_sectors"], use_container_width=True, hide_index=True) if not breadth["up_sectors"].empty else st.info("該交易日無上漲產業數據")
+        with col_s2:
+            st.markdown("#### 🟢 下跌產業別（弱勢資金流出）")
+            st.dataframe(breadth["dn_sectors"], use_container_width=True, hide_index=True) if not breadth["dn_sectors"].empty else st.info("該交易日無下跌產業數據")
+
+    try:
+        mkt_8 = get_market_8_signals()
+        if mkt_8.get("signals"):
+            sig_html = " ｜ ".join([f"{'🔴' if ok else '⚪'} {name}" for name, ok in mkt_8["signals"]])
+            st.info(f"**大盤方向即時版**：加權 `{mkt_8['curr']}` ({mkt_8['chg_pct']:+.2f}%) ｜ 5分K KD: K{mkt_8['k']} D{mkt_8['d']} ({mkt_8['kd_status']}) ｜ 綜合判定：**{mkt_8['advice']} (分數 {mkt_8['score']:+d})**\n\n{sig_html}")
+    except Exception: pass
+
     with st.spinner(f"正在載入 {display_label} ({yf_symbol}) 最新行情與 POPCO V2 模型..."):
         df, meta = fetch_popco_v2_model(yf_symbol, period=period, interval=interval)
     if df is not None and meta is not None:
@@ -202,33 +234,34 @@ with tab1:
         st.warning(f"查無 `{user_query}` 在 `{interval_label}` 下的有效行情資料。")
 
 with tab2:
-    st.subheader(f"⚡ {display_label} — 每日 10 萬重置（內部 100 次路徑推演 ➔ 正式當沖上限 10 次）")
+    st.subheader(f"⚡ {display_label} — 每日基準重置（內部 100 次路徑推演 ➔ 正式整張當沖上限 10 次）")
     c_bt1, c_bt2, c_bt3 = st.columns(3)
-    c_bt1.text_input("風控與執行架構", value="內部推演 100 次 / 正式實戰 ≤ 10 次", disabled=True)
+    daily_cap = c_bt1.number_input("每日重置本金（元，自動匹配 1 張整張）", min_value=50000, max_value=2000000, value=150000, step=10000)
     fee_disc = c_bt2.slider("券商手續費折數", 0.10, 1.00, 0.28, 0.02)
-    bt_period = c_bt3.selectbox("模擬回測區間", ["1mo", "3mo"], index=0)
+    bt_period = c_bt3.selectbox("模擬回測區間", ["1mo", "3mo", "6mo"], index=0)
 
-    trades_df, day_df, bt_sum = run_daily_100_trades_backtest(yf_symbol, period=bt_period, daily_capital=100000, trades_per_day=100, fee_discount=fee_disc)
+    trades_df, day_df, bt_sum = run_daily_100_trades_backtest(yf_symbol, period=bt_period, daily_capital=int(daily_cap), trades_per_day=100, fee_discount=fee_disc)
     if trades_df is not None and not trades_df.empty and bt_sum:
+        if bt_sum.get("cap_note"): st.info(bt_sum["cap_note"])
         s1, s2, s3, s4, s5, s6 = st.columns(6)
         s1.metric("總回測天數", f"{bt_sum['回測天數']} 天")
         s2.metric("內部累計推演", f"{bt_sum['總模擬筆數']:,} 次")
-        s3.metric("正式實戰執行", f"{bt_sum['正式執行筆數']} 筆")
+        s3.metric("正式整張執行", f"{bt_sum['正式執行筆數']} 張")
         s4.metric("正式實戰勝率", bt_sum['總體勝率'])
         s5.metric("累計總淨利", f"${bt_sum['累計總淨利']:,}")
         s6.metric("最佳單日淨利", f"${bt_sum['最佳單日淨利']:,}")
 
-        st.markdown("#### 📅 每日結算總表（記錄每日內部 100 次推演勝率 ＋ 正式 10 次實戰損益）")
+        st.markdown("#### 📅 每日結算總表（嚴格 1 張 = 1,000 股，記錄內部 100 次推演勝率 ＋ 正式 ≤ 10 次損益）")
         st.dataframe(day_df.iloc[::-1], use_container_width=True, hide_index=True)
 
-        st.markdown(f"#### 🧾 正式實戰當沖逐筆明細（共 {len(trades_df)} 筆精選單，可依日期篩選）")
+        st.markdown(f"#### 🧾 正式實戰整張當沖明細（共 {len(trades_df)} 筆精選單）")
         sel_day = st.selectbox("選擇查看特定交易日正式當沖明細", day_df['交易日'].iloc[::-1].tolist())
         st.dataframe(trades_df[trades_df['交易日'] == sel_day], use_container_width=True, hide_index=True)
     else:
-        st.info("目前無法取得足夠的歷史 K 棒進行模擬，請確認標的代號。")
+        st.warning(f"目前無法取得 `{display_label} ({yf_symbol})` 足夠的日線 K 棒進行模擬，請確認標的代號。")
 
 with tab3:
-    st.subheader("🔥 前一交易日熱門個股 & ETF 當沖損益排行")
+    st.subheader("🔥 前一交易日熱門個股 & ETF 整張當沖損益排行")
     rank_df = get_yesterday_daytrade_ranking()
     if not rank_df.empty: st.dataframe(rank_df, use_container_width=True, hide_index=True)
 
