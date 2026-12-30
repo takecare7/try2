@@ -9,7 +9,8 @@ from quant_data import (
     resolve_free_query,
     fetch_popco_v2_model,
     fetch_institutional_data,
-    fetch_market_breadth_and_sectors
+    fetch_market_breadth_and_sectors,
+    get_recent_trade_dates
 )
 from quant_engine import (
     compute_luxalgo_smc_full,
@@ -116,7 +117,7 @@ with col_t2:
         fetch_market_breadth_and_sectors.clear()
         st.rerun()
 
-# --- 2. 安全啟動背景排程（加上防護避免卡死主畫面） ---
+# --- 2. 安全啟動背景排程 ---
 @st.cache_resource
 def start_scheduler():
     try:
@@ -133,7 +134,7 @@ def start_scheduler():
 
 start_scheduler()
 
-# --- 3. 自由輸入搜尋列（放在外部 API 之前，讓使用者隨時可操作） ---
+# --- 3. 自由輸入搜尋列 ---
 c1, c2, c3 = st.columns([2.4, 1, 1.1])
 with c1:
     user_query = st.text_input(
@@ -155,14 +156,19 @@ with c3:
     interval_label = st.selectbox("⏱️ 時間分段", list(interval_map.keys()), index=0)
     interval = interval_map[interval_label]
 
-# --- 4. 載入全市場漲跌停家數與產業別列表 ---
-with st.spinner("同步全市場漲跌停家數與產業資金流向..."):
+# --- 4. 全市場漲跌停家數 & 產業別列表（支援回溯至少 1 週日期選單） ---
+col_b1, col_b2 = st.columns([1.2, 3.8])
+with col_b1:
+    trade_dates = get_recent_trade_dates(10)
+    sel_breadth_date = st.selectbox("📆 漲跌家數/產業回溯日期（近10交易日）", trade_dates, index=0)
+
+with col_b2:
     try:
-        breadth = fetch_market_breadth_and_sectors()
+        breadth = fetch_market_breadth_and_sectors(sel_breadth_date)
         st.markdown(f"""
-        <div class="breadth-box">
+        <div class="breadth-box" style="margin-top: 22px;">
             <div>
-                <span style="font-size:0.85rem; color:#475569; font-weight:700;">📊 全市場最新漲跌家數（上市＋上櫃）：</span>
+                <span style="font-size:0.85rem; color:#475569; font-weight:700;">📊 全市場漲跌家數（資料日：{breadth['data_date']}）：</span>
                 <span style="color:#dc2626; font-weight:800; font-size:1.05rem;">🔴 上漲 {breadth['up_cnt']} 家（漲停 {breadth['limit_up_cnt']} 家）</span>
                 <span style="margin: 0 8px; color:#94a3b8;">｜</span>
                 <span style="color:#16a34a; font-weight:800; font-size:1.05rem;">🟢 下跌 {breadth['dn_cnt']} 家（跌停 {breadth['limit_dn_cnt']} 家）</span>
@@ -171,23 +177,24 @@ with st.spinner("同步全市場漲跌停家數與產業資金流向..."):
             </div>
         </div>
         """, unsafe_allow_html=True)
-
-        with st.expander("🏭 查看【最新上漲產業別 / 下跌產業別】即時輪動排行", expanded=False):
-            col_s1, col_s2 = st.columns(2)
-            with col_s1:
-                st.markdown("#### 🔴 最新上漲產業別（強勢資金流入）")
-                if not breadth["up_sectors"].empty:
-                    st.dataframe(breadth["up_sectors"], use_container_width=True, hide_index=True)
-                else:
-                    st.info("目前無上漲產業數據")
-            with col_s2:
-                st.markdown("#### 🟢 最新下跌產業別（弱勢資金流出）")
-                if not breadth["dn_sectors"].empty:
-                    st.dataframe(breadth["dn_sectors"], use_container_width=True, hide_index=True)
-                else:
-                    st.info("目前無下跌產業數據")
     except Exception as e:
-        st.warning(f"全市場漲跌家數暫時無法連線（不影響個股查詢）：{e}")
+        breadth = {"data_date": sel_breadth_date, "up_sectors": pd.DataFrame(), "dn_sectors": pd.DataFrame()}
+        st.warning(f"全市場漲跌家數暫時無法連線：{e}")
+
+with st.expander(f"🏭 查看【{breadth.get('data_date', sel_breadth_date)} 上漲產業別 / 下跌產業別】即時輪動排行", expanded=False):
+    col_s1, col_s2 = st.columns(2)
+    with col_s1:
+        st.markdown("#### 🔴 上漲產業別（強勢資金流入）")
+        if not breadth["up_sectors"].empty:
+            st.dataframe(breadth["up_sectors"], use_container_width=True, hide_index=True)
+        else:
+            st.info("該交易日無上漲產業數據")
+    with col_s2:
+        st.markdown("#### 🟢 下跌產業別（弱勢資金流出）")
+        if not breadth["dn_sectors"].empty:
+            st.dataframe(breadth["dn_sectors"], use_container_width=True, hide_index=True)
+        else:
+            st.info("該交易日無下跌產業數據")
 
 # --- 5. Muse AI 大盤方向即時 8 訊號燈號看板 ---
 try:
@@ -244,7 +251,7 @@ tab1, tab2, tab3, tab4 = st.tabs([
 
 # === 分頁 1：POPCO V2 × Muse AI 全功能 K 線圖 ===
 with tab1:
-    with st.spinner(f"正在載入 {display_label} ({yf_symbol}) 即時行情與 POPCO V2 模型..."):
+    with st.spinner(f"正在載入 {display_label} ({yf_symbol}) 最新交易日行情與 POPCO V2 模型..."):
         df, meta = fetch_popco_v2_model(yf_symbol, period=period, interval=interval)
 
     if df is not None and meta is not None:
@@ -257,7 +264,7 @@ with tab1:
         chg_color = "#dc2626" if chg_pct >= 0 else "#16a34a"
 
         if meta.get("is_realtime"):
-            st.success("⚡ 已同步證交所 MIS 零延遲即時成交價（消除 Yahoo 20 分鐘延遲，漲停即時顯示）")
+            st.success(f"⚡ 已同步證交所/櫃買官方最新數據（來源：{meta.get('sync_source', '官方同步')}｜最新K棒：{meta.get('latest_date', '')}）")
 
         for warn in meta.get("safety_warnings", []):
             st.error(warn)
@@ -275,7 +282,7 @@ with tab1:
         st.markdown(f"""
         <div class="kpi-grid">
             <div class="kpi-card">
-                <div class="kpi-label">最新收盤 ({display_label})</div>
+                <div class="kpi-label">最新收盤 ({meta.get('latest_date', '')})</div>
                 <div class="kpi-val">{last['Close']:.2f} <span style="color:{chg_color}; font-size:0.82rem;">({chg_pct:+.2f}%)</span></div>
             </div>
             <div class="kpi-card">
@@ -328,7 +335,7 @@ with tab1:
                     <div style="font-weight:800; font-size:1.02rem; margin-bottom:6px; color:#0f172a;">🧾 Muse 10 分鐘估值與結構檢查清單</div>
                     • <b>轉折型態偵測：</b><code>{meta.get('rev_tag', '無')}</code> ｜ <b>均量比：</b><code>{meta.get('vol_ratio', 1.0)}x</code><br>
                     • <b>本益比 (P/E)：</b><code>{m7['pe']}</code> ｜ <b>PEG 指標：</b><code>{m7['peg']}</code><br>
-                    • <b>預估獲利成長率：</b><code>{m7['eg']}</code><br>
+                    • <b>預估/動能成長率：</b><code>{m7['eg']}</code><br>
                     • <b>估值象限判定：</b><b><code>{m7['pe_status']}</code></b><br>
                     • <b>各維度明細：</b>趨勢 {m7['scores']['趨勢']} · 動能 {m7['scores']['動能']} · 籌碼 {m7['scores']['籌碼']} · 基本面 {m7['scores']['基本面']} · 估值 {m7['scores']['估值']} · 量能 {m7['scores']['量能']} · 穩定度 {m7['scores']['穩定度']}
                 </div>
