@@ -9,7 +9,6 @@ warnings.filterwarnings("ignore")
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 TW_TZ = timezone(timedelta(hours=8))
 
-# 完整官方網域與路徑動態組合
 H_TWSE = "".join(["https://www.", "twse", ".com.tw"])
 H_OPEN = "".join(["https://openapi.", "twse", ".com.tw/v1"])
 H_TPEX = "".join(["https://www.", "tpex", ".org.tw"])
@@ -43,10 +42,7 @@ def format_sym_name(tk):
 @st.cache_data(ttl=43200, show_spinner=False)
 def _load_tw_market_directory():
     h, d = {"User-Agent": "Mozilla/5.0"}, {}
-    for url, suf, ck, nk in [
-        (f"{H_OPEN}/exchangeReport/STOCK_DAY_ALL", "TW", "Code", "Name"),
-        (f"{H_TPEX}/openapi/v1/tpex_mainboard_quotes", "TWO", "SecuritiesCompanyCode", "CompanyName")
-    ]:
+    for url, suf, ck, nk in [(f"{H_OPEN}/exchangeReport/STOCK_DAY_ALL", "TW", "Code", "Name"), (f"{H_TPEX}/openapi/v1/tpex_mainboard_quotes", "TWO", "SecuritiesCompanyCode", "CompanyName")]:
         try:
             res = requests.get(url, headers=h, timeout=10, verify=False).json()
             if isinstance(res, list):
@@ -54,6 +50,16 @@ def _load_tw_market_directory():
                     c, n = str(r.get(ck, "")).strip(), str(r.get(nk, "")).strip()
                     if c and n: d[f"{c} {n}"] = f"{c}.{suf}"
         except Exception: pass
+    if len(d) < 300:
+        for suf, mode in [("TW", "2"), ("TWO", "4")]:
+            try:
+                res = requests.get(f"https://twse.com.tw{mode}", headers=h, timeout=10, verify=False)
+                res.encoding = "big5"
+                for item in pd.read_html(res.text)[0].iloc[2:, 0].dropna():
+                    pts = str(item).replace("\u3000", " ").split()
+                    if len(pts) >= 2 and ((len(pts[0]) == 4 and pts[0].isdigit()) or pts[0].startswith("00")):
+                        d[f"{pts[0]} {''.join(pts[1:])}"] = f"{pts[0]}.{suf}"
+            except Exception: pass
     if not d:
         d.update({"2330 台積電": "2330.TW", "2317 鴻海": "2317.TW", "2454 聯發科": "2454.TW", "3037 欣興": "3037.TW", "3008 大立光": "3008.TW", "3231 緯創": "3231.TW", "0050 元大台灣50": "0050.TW"})
     return d
@@ -80,14 +86,46 @@ def _parse_float(val):
     try: return float(s)
     except Exception: return 0.0
 
+@st.cache_data(ttl=120, show_spinner=False)
+def _cached_download_ohlcv(cand, period, interval, start_d=None, end_d=None):
+    df = yf.download(cand, start=start_d, end=end_d, interval=interval, progress=False) if (start_d and end_d) else yf.download(cand, period=period, interval=interval, progress=False)
+    if df is None or df.empty: return pd.DataFrame()
+    if isinstance(df.columns, pd.MultiIndex): df.columns = df.columns.get_level_values(0)
+    df = df.dropna(subset=["Open", "High", "Low", "Close"]).copy()
+    if df.index.tz is not None: df.index = df.index.tz_convert("Asia/Taipei").tz_localize(None)
+    return df
+
+def _patch_latest_day_from_intraday(daily_df, cand):
+    """用 Yahoo 5d/15m 分鐘線聚合補齊日線尚未更新的最新交易日（例如 12/30）"""
+    try:
+        intra = _cached_download_ohlcv(cand, "5d", "15m")
+        if intra is None or intra.empty:
+            return daily_df, False
+        intra = intra.copy()
+        intra["day_dt"] = pd.to_datetime(intra.index.strftime("%Y-%m-%d"))
+        agg = intra.groupby("day_dt").agg({"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"})
+        if agg.empty:
+            return daily_df, False
+
+        comb = daily_df.copy() if (daily_df is not None and not daily_df.empty) else pd.DataFrame()
+        if not comb.empty:
+            comb.index = pd.to_datetime(comb.index.strftime("%Y-%m-%d"))
+
+        patched = False
+        for d_idx, row in agg.iterrows():
+            if row["Close"] > 0 and (comb.empty or d_idx > comb.index.max()):
+                comb.loc[d_idx, ["Open", "High", "Low", "Close", "Volume"]] = [row["Open"], row["High"], row["Low"], row["Close"], row["Volume"]]
+                patched = True
+        return comb.sort_index(), patched
+    except Exception:
+        return daily_df, False
+
 @st.cache_data(ttl=180, show_spinner=False)
 def _fetch_tw_latest_snapshot(target_date_str=""):
-    """三層官方備援抓取全市場收盤快照：1. OpenAPI 2. RWD MI_INDEX 指定日期 3. 櫃買盤後"""
     h, snap = {"User-Agent": "Mozilla/5.0"}, {}
     use_dt = target_date_str or get_recent_trade_dates(1)[0]
     ymd = use_dt.replace("-", "")
 
-    # 1. 證交所 OpenAPI 全市場最新日收盤
     try:
         res = requests.get(f"{H_OPEN}/exchangeReport/STOCK_DAY_ALL", headers=h, timeout=10, verify=False).json()
         if isinstance(res, list):
@@ -100,7 +138,6 @@ def _fetch_tw_latest_snapshot(target_date_str=""):
                     snap[c] = {"dt": dt_s, "Open": _parse_float(it.get("OpeningPrice")) or cl, "High": _parse_float(it.get("HighestPrice")) or cl, "Low": _parse_float(it.get("LowestPrice")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradeVolume")), "is_otc": False, "chg": _parse_float(it.get("Change"))}
     except Exception: pass
 
-    # 2. 若 OpenAPI 未回傳或日期不符，改抓證交所 RWD MI_INDEX 指定日期完整收盤表
     if len(snap) < 100 or (target_date_str and next(iter(snap.values()))["dt"] != target_date_str):
         try:
             r_mi = requests.get(f"{H_TWSE}/rwd/zh/afterTrading/MI_INDEX?date={ymd}&type=ALLBUT0999&response=json", headers=h, timeout=10, verify=False).json()
@@ -113,11 +150,9 @@ def _fetch_tw_latest_snapshot(target_date_str=""):
                         cl = _parse_float(row[i_cl])
                         if c and cl > 0:
                             sign = -1.0 if "-" in str(row[i_dir]) else 1.0
-                            chg = sign * _parse_float(row[i_diff])
-                            snap[c] = {"dt": use_dt, "Open": _parse_float(row[i_o]) or cl, "High": _parse_float(row[i_h]) or cl, "Low": _parse_float(row[i_l]) or cl, "Close": cl, "Volume": _parse_float(row[i_v]), "is_otc": False, "chg": chg}
+                            snap[c] = {"dt": use_dt, "Open": _parse_float(row[i_o]) or cl, "High": _parse_float(row[i_h]) or cl, "Low": _parse_float(row[i_l]) or cl, "Close": cl, "Volume": _parse_float(row[i_v]), "is_otc": False, "chg": sign * _parse_float(row[i_diff])}
         except Exception: pass
 
-    # 3. 櫃買中心 (上櫃) 最新收盤快照
     try:
         res2 = requests.get(f"{H_TPEX}/openapi/v1/tpex_mainboard_quotes", headers=h, timeout=10, verify=False).json()
         if isinstance(res2, list):
@@ -151,32 +186,28 @@ def _fetch_tw_official_daily(cid, is_otc=False, months=3):
         except Exception: continue
     return pd.DataFrame(rows).drop_duplicates("dt").sort_values("dt").set_index("dt") if rows else pd.DataFrame()
 
-def _merge_tw_daily(yf_df, cid, is_otc=False):
-    off = _fetch_tw_official_daily(cid, is_otc, 3)
-    if off.empty: off = _fetch_tw_official_daily(cid, not is_otc, 3)
-    snap, src = _fetch_tw_latest_snapshot().get(cid), ["Yahoo Finance"]
-    comb = yf_df.copy() if (yf_df is not None and not yf_df.empty) else pd.DataFrame()
-    if not comb.empty: comb.index = pd.to_datetime(comb.index.strftime("%Y-%m-%d"))
+def _merge_tw_daily(yf_df, cid, cand, is_otc=False):
+    src = ["Yahoo Finance"]
+    comb, patched = _patch_latest_day_from_intraday(yf_df, cand)
+    if patched:
+        src.append("盤中分K即時聚合補齊")
+
+    off = _fetch_tw_official_daily(cid, is_otc, 2)
+    if off.empty: off = _fetch_tw_official_daily(cid, not is_otc, 2)
     if not off.empty:
         src.append("官方日線")
         comb = off.copy() if comb.empty else comb.combine_first(off)
         for idx in off.index:
             if idx >= comb.index.max(): comb.loc[idx] = off.loc[idx]
+
+    snap = _fetch_tw_latest_snapshot().get(cid)
     if snap and snap.get("Close", 0) > 0:
         sdt = pd.to_datetime(snap["dt"])
         if comb.empty or sdt >= comb.index.max():
             comb.loc[sdt, ["Open", "High", "Low", "Close", "Volume"]] = [snap["Open"], snap["High"], snap["Low"], snap["Close"], snap["Volume"]]
             src.append("官方最新收盤補齊")
-    return comb.sort_index(), " + ".join(dict.fromkeys(src))
 
-@st.cache_data(ttl=180, show_spinner=False)
-def _cached_download_ohlcv(cand, period, interval, start_d=None, end_d=None):
-    df = yf.download(cand, start=start_d, end=end_d, interval=interval, progress=False) if (start_d and end_d) else yf.download(cand, period=period, interval=interval, progress=False)
-    if df is None or df.empty: return pd.DataFrame()
-    if isinstance(df.columns, pd.MultiIndex): df.columns = df.columns.get_level_values(0)
-    df = df.dropna(subset=["Open", "High", "Low", "Close"]).copy()
-    if df.index.tz is not None: df.index = df.index.tz_convert("Asia/Taipei").tz_localize(None)
-    return df
+    return comb.sort_index(), " + ".join(dict.fromkeys(src))
 
 def fetch_history_raw(symbol, interval="1d", start_d=None, end_d=None, period="6mo"):
     _, rtk = resolve_free_query(symbol)
@@ -185,7 +216,9 @@ def fetch_history_raw(symbol, interval="1d", start_d=None, end_d=None, period="6
     for cand in ([tk] if (tk.endswith((".TW", ".TWO")) or not is_tw) else [f"{cid}.TW", f"{cid}.TWO"]):
         try:
             df = _cached_download_ohlcv(cand, period, interval, (pd.to_datetime(start_d)-timedelta(days=30)).strftime("%Y-%m-%d"), (pd.to_datetime(end_d)+timedelta(days=1)).strftime("%Y-%m-%d")) if (start_d and end_d) else _cached_download_ohlcv(cand, "6mo" if (interval=="1d" and period in ["5d","1mo"]) else period, interval)
-            if is_tw and interval == "1d": df, _ = _merge_tw_daily(df, cid, cand.endswith(".TWO"))
+            if interval == "1d":
+                if is_tw: df, _ = _merge_tw_daily(df, cid, cand, cand.endswith(".TWO"))
+                else: df, _ = _patch_latest_day_from_intraday(df, cand)
             if df is not None and len(df) >= 3:
                 df = df.reset_index()
                 df["dt"] = pd.to_datetime(df[df.columns[0]])
@@ -275,13 +308,20 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
         vp = ("5d" if period in ["5d", "1mo", "3mo"] else "1mo") if interval == "5m" else ("1mo" if interval in ["15m", "30m", "60m"] else period)
         is_tw = str(yf_symbol).endswith((".TW", ".TWO")) or str(yf_symbol).isdigit()
         cid = str(yf_symbol).replace(".TW", "").replace(".TWO", "").strip()
-        df = _cached_download_ohlcv(yf_symbol, vp, interval)
+        used_cand = yf_symbol
+        df = _cached_download_ohlcv(used_cand, vp, interval)
         if (df is None or len(df) < 12) and is_tw:
-            alt = f"{cid}.TWO" if str(yf_symbol).endswith(".TW") else f"{cid}.TW"
-            df = _cached_download_ohlcv(alt, vp, interval)
+            used_cand = f"{cid}.TWO" if str(yf_symbol).endswith(".TW") else f"{cid}.TW"
+            df = _cached_download_ohlcv(used_cand, vp, interval)
+
         sync_src = "Yahoo Finance"
-        if is_tw and interval == "1d":
-            df, sync_src = _merge_tw_daily(df, cid, str(yf_symbol).endswith(".TWO"))
+        if interval == "1d":
+            if is_tw:
+                df, sync_src = _merge_tw_daily(df, cid, used_cand, used_cand.endswith(".TWO"))
+            else:
+                df, patched = _patch_latest_day_from_intraday(df, used_cand)
+                if patched: sync_src = "Yahoo Finance + 盤中分K聚合補齊"
+
         if df is None or len(df) < 12:
             return None, {"error": f"無法取得 {yf_symbol} 有效行情"}
 
