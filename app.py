@@ -10,12 +10,13 @@ from quant_engine import (
     compute_luxalgo_smc_full,
     run_daily_100_trades_backtest,
     get_yesterday_daytrade_ranking,
+    get_market_8_signals,
     job_0830,
     job_0930,
     job_1530
 )
 
-st.set_page_config(page_title="POPCO V1 全球量化戰情室", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="POPCO V1 × Muse AI 全球量化戰情室", layout="wide", initial_sidebar_state="collapsed")
 
 # --- 手機與電腦雙版自適應白色主題 CSS ---
 st.markdown("""
@@ -70,6 +71,14 @@ st.markdown("""
         word-break: break-word;
         line-height: 1.3;
     }
+    .muse-box {
+        background-color: #f8fafc;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        padding: 14px 16px;
+        margin-bottom: 10px;
+        line-height: 1.75;
+    }
     @media (max-width: 768px) {
         .block-container { padding: 0.7rem 0.5rem 2rem 0.5rem !important; }
         h1 { font-size: 1.25rem !important; margin-bottom: 0.3rem !important; }
@@ -95,7 +104,23 @@ def start_scheduler():
 
 start_scheduler()
 
-st.title("🚀 POPCO V1 — 台股 & 美股全市場 AI 量化戰情室")
+# --- 標題列與 0 延遲即時刷新按鈕 ---
+col_t1, col_t2 = st.columns([4, 1])
+with col_t1:
+    st.title("🚀 POPCO V1 × Muse AI — 零延遲量化戰情室")
+with col_t2:
+    if st.button("⚡ 0延遲即時刷新", use_container_width=True):
+        st.rerun()
+
+# --- Muse AI 大盤方向即時 8 訊號燈號看板 ---
+mkt_8 = get_market_8_signals()
+if mkt_8.get("signals"):
+    sig_html = " ｜ ".join([f"{'🔴' if ok else '⚪'} {name}" for name, ok in mkt_8["signals"]])
+    st.info(
+        f"**大盤方向即時版**：加權 `{mkt_8['curr']}` ({mkt_8['chg_pct']:+.2f}%) ｜ "
+        f"5分K KD: K{mkt_8['k']} D{mkt_8['d']} ({mkt_8['kd_status']}) ｜ "
+        f"綜合判定：**{mkt_8['advice']} (分數 {mkt_8['score']:+d})**\n\n{sig_html}"
+    )
 
 # --- 純自由輸入搜尋列 + 完整時間週期選單 ---
 c1, c2, c3 = st.columns([2.4, 1, 1.1])
@@ -153,13 +178,13 @@ with st.sidebar:
         st.success(msg) if ok else st.error(msg)
 
 tab1, tab2, tab3, tab4 = st.tabs([
-    "📊 POPCO V1 K線與菱形強弱",
+    "📊 POPCO V1 × Muse 戰情圖",
     "⚡ 每日10萬(百筆當沖回測)",
     "🔥 昨日當沖排行",
     "🏦 三大法人雷達"
 ])
 
-# === 分頁 1：POPCO V1 全功能 K 線圖 ===
+# === 分頁 1：POPCO V1 × Muse AI 全功能 K 線圖 ===
 with tab1:
     df, meta = fetch_popco_v1_model(yf_symbol, period=period, interval=interval)
 
@@ -172,11 +197,18 @@ with tab1:
         chg_pct = ((last['Close'] - prev_c) / prev_c) * 100
         chg_color = "#dc2626" if chg_pct >= 0 else "#16a34a"
 
+        # 0. 即時連線狀態與 Muse AI 漲停/追高防呆熔斷警告
+        if meta.get("is_realtime"):
+            st.success("⚡ 已同步證交所 MIS 零延遲即時成交價（消除 Yahoo 20 分鐘延遲，漲停即時顯示）")
+
+        for warn in meta.get("safety_warnings", []):
+            st.error(warn)
+
         # 1. 紅/綠菱形 1~5 級強弱能量儀卡片
         card_class = "diamond-bull" if p_info['side'] == "BULL" else "diamond-bear"
         st.markdown(f"""
         <div class="{card_class}">
-            <div class="diamond-title">{p_info['strength_title']} ｜ SMC最新結構：<code>{smc_full['latest_tag']}</code></div>
+            <div class="diamond-title">{p_info['strength_title']} ｜ 轉折型態：<code>{meta.get('rev_tag', '無')}</code> ｜ SMC結構：<code>{smc_full['latest_tag']}</code></div>
             🎯 <b>建議進場區間：</b><code>{p_info['entry']}</code> ｜
             ✅ <b>動態停利目標：</b><code>{p_info['tp']}</code> ｜
             🛑 <b>ATR 移動停損：</b><code>{p_info['sl']}</code>
@@ -199,8 +231,8 @@ with tab1:
                 <div class="kpi-val">{cards['kernel']}</div>
             </div>
             <div class="kpi-card">
-                <div class="kpi-label">LuxAlgo SMC 結構狀態</div>
-                <div class="kpi-val">{smc_full['latest_tag']}</div>
+                <div class="kpi-label">破底翻 & 均量比</div>
+                <div class="kpi-val">{meta.get('rev_tag', '無')} ({meta.get('vol_ratio', 1.0)}x)</div>
             </div>
             <div class="kpi-card">
                 <div class="kpi-label">LazyBear 擠壓動能</div>
@@ -209,11 +241,49 @@ with tab1:
         </div>
         """, unsafe_allow_html=True)
 
-        # 3. 全模型逐項解析清單
+        # 3. Muse AI 七維度雷達圖 + 10 分鐘估值排雷清單
+        if "muse_7d" in meta:
+            m7 = meta["muse_7d"]
+            col_r1, col_r2 = st.columns([1.2, 1])
+            with col_r1:
+                cats = list(m7["scores"].keys())
+                vals = list(m7["scores"].values())
+                radar_fig = go.Figure(data=go.Scatterpolar(
+                    r=vals + [vals[0]],
+                    theta=cats + [cats[0]],
+                    fill='toself',
+                    fillcolor='rgba(225, 29, 72, 0.22)',
+                    line=dict(color='#e11d48', width=2.2)
+                ))
+                radar_fig.update_layout(
+                    polar=dict(radialaxis=dict(visible=True, range=[0, 100])),
+                    showlegend=False,
+                    height=270,
+                    margin=dict(l=35, r=35, t=35, b=20),
+                    title=dict(
+                        text=f"🎯 Muse 七維度雷達：{m7['total_score']} 分 ({'✅ 達標 ≥65' if m7['passed'] else '⚠️ 未達標'})",
+                        font=dict(size=14)
+                    )
+                )
+                st.plotly_chart(radar_fig, use_container_width=True, config={"displayModeBar": False})
+
+            with col_r2:
+                st.markdown(f"""
+                <div class="muse-box">
+                    <div style="font-weight:800; font-size:1.02rem; margin-bottom:6px; color:#0f172a;">🧾 Muse 10 分鐘估值與結構檢查清單</div>
+                    • <b>轉折型態偵測：</b><code>{meta.get('rev_tag', '無')}</code> ｜ <b>均量比：</b><code>{meta.get('vol_ratio', 1.0)}x</code><br>
+                    • <b>本益比 (P/E)：</b><code>{m7['pe']}</code> ｜ <b>PEG 指標：</b><code>{m7['peg']}</code><br>
+                    • <b>預估獲利成長率：</b><code>{m7['eg']}</code><br>
+                    • <b>估值象限判定：</b><b><code>{m7['pe_status']}</code></b><br>
+                    • <b>各維度明細：</b>趨勢 {m7['scores']['趨勢']} · 動能 {m7['scores']['動能']} · 籌碼 {m7['scores']['籌碼']} · 基本面 {m7['scores']['基本面']} · 估值 {m7['scores']['估值']} · 量能 {m7['scores']['量能']} · 穩定度 {m7['scores']['穩定度']}
+                </div>
+                """, unsafe_allow_html=True)
+
+        # 4. 全模型逐項解析清單
         with st.expander("📋 查看【全模型多維度解析清單】", expanded=True):
             st.dataframe(pd.DataFrame(meta['model_list']), use_container_width=True, hide_index=True)
 
-        # 4. 使用連續交易序列（Bar_Label）作為 X 軸，徹底消除休市巨大間隔
+        # 5. 使用連續交易序列（Bar_Label）作為 X 軸，徹底消除休市巨大間隔
         x_axis = df['Bar_Label']
 
         fig = make_subplots(
@@ -245,7 +315,7 @@ with tab1:
                     text=[f"Lv.{int(v)}" for v in df.loc[bull_mask, 'Plot_Diamond']],
                     textposition='bottom center',
                     textfont=dict(color='#e11d48', size=10, family='Arial Black'),
-                    name='紅菱形(偏多轉折/Lv.5)',
+                    name='紅菱形(偏多轉折)',
                     marker=dict(symbol='diamond', size=11, color='#e11d48', line=dict(color='#ffffff', width=1.2))
                 ), row=1, col=1)
             if bear_mask.any():
@@ -256,11 +326,11 @@ with tab1:
                     text=[f"Lv.{abs(int(v))}" for v in df.loc[bear_mask, 'Plot_Diamond']],
                     textposition='top center',
                     textfont=dict(color='#16a34a', size=10, family='Arial Black'),
-                    name='綠菱形(偏空轉折/Lv.5)',
+                    name='綠菱形(偏空轉折)',
                     marker=dict(symbol='diamond', size=11, color='#16a34a', line=dict(color='#ffffff', width=1.2))
                 ), row=1, col=1)
 
-        # ✅ 修正：三段式 Supertrend (10 / 50 / 100) 改為「紅漲綠跌」（多頭紅線、空頭綠線）
+        # 三段式 Supertrend (10 / 50 / 100) 紅漲綠跌
         if show_st10:
             fig.add_trace(go.Scatter(x=x_axis, y=df['ST10_Up'], mode='lines', name='ST10 多(紅)', line=dict(color='#dc2626', width=1.8)), row=1, col=1)
             fig.add_trace(go.Scatter(x=x_axis, y=df['ST10_Dn'], mode='lines', name='ST10 空(綠)', line=dict(color='#16a34a', width=1.8)), row=1, col=1)
@@ -275,8 +345,7 @@ with tab1:
         if show_kr:
             fig.add_trace(go.Scatter(x=x_axis, y=df['Kernel_MA'], mode='lines', name='Epanechnikov 核線', line=dict(color='#2563eb', width=2.4)), row=1, col=1)
 
-        # ✅ 完整版 LuxAlgo Smart Money Concepts 圖層渲染
-        # 1) BOS / CHoCH 與 EQH / EQL
+        # 完整版 LuxAlgo Smart Money Concepts 圖層渲染
         if show_smc_struct:
             for st_item in smc_full['structures']:
                 x0 = x_axis.iloc[st_item['start_idx']]
@@ -309,7 +378,6 @@ with tab1:
                     font=dict(size=9, color=e_col), row=1, col=1
                 )
 
-        # 2) Internal & Swing Order Blocks (機構訂單塊)
         if show_smc_ob:
             for ob in smc_full['internal_obs']:
                 x0 = x_axis.iloc[ob['start_idx']]
@@ -325,7 +393,6 @@ with tab1:
                 line_c = "#dc2626" if ob['bias'] == 1 else "#15803d"
                 fig.add_shape(type="rect", x0=x0, y0=ob['bottom'], x1=x1, y1=ob['top'], fillcolor=fill_c, line=dict(color=line_c, width=1.5), layer="below", row=1, col=1)
 
-        # 3) Fair Value Gaps (FVG 失衡缺口)
         if show_smc_fvg:
             for fvg in smc_full['fvgs']:
                 x0 = x_axis.iloc[fvg['start_idx']]
@@ -333,7 +400,6 @@ with tab1:
                 f_fill = "rgba(244, 63, 94, 0.14)" if fvg['bias'] == 1 else "rgba(16, 185, 129, 0.14)"
                 fig.add_shape(type="rect", x0=x0, y0=fvg['bottom'], x1=x1, y1=fvg['top'], fillcolor=f_fill, line=dict(width=0), layer="below", row=1, col=1)
 
-        # 4) Premium / Equilibrium / Discount 溢折價區
         if show_smc_pd and smc_full['pd_zones']:
             pdz = smc_full['pd_zones']
             x0 = x_axis.iloc[max(0, len(x_axis) - 40)]
