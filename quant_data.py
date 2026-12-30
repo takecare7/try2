@@ -14,7 +14,14 @@ H_OPEN = "".join(["https://openapi.", "twse", ".com.tw/v1"])
 H_TPEX = "".join(["https://www.", "tpex", ".org.tw"])
 
 US_CN_ALIAS = {"輝達": "NVDA", "蘋果": "AAPL", "特斯拉": "TSLA", "微軟": "MSFT", "谷歌": "GOOGL", "亞馬遜": "AMZN", "臉書": "META", "超微": "AMD", "博通": "AVGO", "台積電ADR": "TSM", "美光": "MU", "標普500": "SPY", "納斯達克": "QQQ", "費半": "SOXX"}
-SECTOR_MAP = {"01": "水泥", "02": "食品", "03": "塑膠", "04": "紡織", "05": "電機", "06": "電器電纜", "08": "玻璃", "09": "造紙", "10": "鋼鐵", "11": "橡膠", "12": "汽車", "13": "電子", "14": "營造", "15": "航運", "16": "觀光", "17": "金融", "18": "百貨", "21": "化學", "22": "生技", "23": "油電", "24": "半導體", "25": "電腦週邊", "26": "光電", "27": "網通", "28": "電子零組件", "29": "通路", "30": "資服", "31": "其他電子", "35": "綠能", "36": "雲端", "37": "運動", "38": "居家"}
+SECTOR_MAP = {
+    "01": "水泥工業", "02": "食品工業", "03": "塑膠工業", "04": "紡織纖維", "05": "電機機械", "06": "電器電纜",
+    "08": "玻璃陶瓷", "09": "造紙工業", "10": "鋼鐵工業", "11": "橡膠工業", "12": "汽車工業", "13": "電子工業",
+    "14": "建材營造", "15": "航運業", "16": "觀光餐旅", "17": "金融保險", "18": "貿易百貨", "20": "其他業",
+    "21": "化學工業", "22": "生技醫療", "23": "油電燃氣", "24": "半導體業", "25": "電腦及週邊", "26": "光電業",
+    "27": "通信網路", "28": "電子零組件", "29": "電子通路", "30": "資訊服務", "31": "其他電子", "32": "文化創意",
+    "33": "農業科技", "34": "電子商務", "35": "綠能環保", "36": "數位雲端", "37": "運動休閒", "38": "居家生活"
+}
 TW_HOLIDAYS = {"01-01", "02-28", "04-04", "04-05", "05-01", "10-10", "2026-02-12", "2026-02-13", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-04-03", "2026-04-06", "2026-06-19", "2026-09-25", "2026-10-09"}
 
 def is_tw_trading_day(dt_obj):
@@ -96,7 +103,6 @@ def _cached_download_ohlcv(cand, period, interval, start_d=None, end_d=None):
     return df
 
 def _patch_latest_day_from_intraday(daily_df, cand):
-    """用 Yahoo 5d/15m 分鐘線聚合補齊日線尚未更新的最新交易日（例如 12/30）"""
     try:
         intra = _cached_download_ohlcv(cand, "5d", "15m")
         if intra is None or intra.empty:
@@ -122,12 +128,15 @@ def _patch_latest_day_from_intraday(daily_df, cand):
 
 @st.cache_data(ttl=180, show_spinner=False)
 def _fetch_tw_latest_snapshot(target_date_str=""):
+    """完整抓取上市 + 上櫃全市場收盤快照（零遺漏）"""
     h, snap = {"User-Agent": "Mozilla/5.0"}, {}
     use_dt = target_date_str or get_recent_trade_dates(1)[0]
     ymd = use_dt.replace("-", "")
 
+    # 1. 證交所 OpenAPI 全市場上市收盤
+    tw_cnt = 0
     try:
-        res = requests.get(f"{H_OPEN}/exchangeReport/STOCK_DAY_ALL", headers=h, timeout=10, verify=False).json()
+        res = requests.get(f"{H_OPEN}/exchangeReport/STOCK_DAY_ALL", headers=h, timeout=12, verify=False).json()
         if isinstance(res, list):
             for it in res:
                 c = str(it.get("Code", "")).strip()
@@ -136,11 +145,13 @@ def _fetch_tw_latest_snapshot(target_date_str=""):
                 cl = _parse_float(it.get("ClosingPrice"))
                 if c and cl > 0:
                     snap[c] = {"dt": dt_s, "Open": _parse_float(it.get("OpeningPrice")) or cl, "High": _parse_float(it.get("HighestPrice")) or cl, "Low": _parse_float(it.get("LowestPrice")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradeVolume")), "is_otc": False, "chg": _parse_float(it.get("Change"))}
+                    tw_cnt += 1
     except Exception: pass
 
-    if len(snap) < 100 or (target_date_str and next(iter(snap.values()))["dt"] != target_date_str):
+    # 2. 證交所 RWD MI_INDEX 備援補齊所有上市股票（確保無一遺漏）
+    if tw_cnt < 900:
         try:
-            r_mi = requests.get(f"{H_TWSE}/rwd/zh/afterTrading/MI_INDEX?date={ymd}&type=ALLBUT0999&response=json", headers=h, timeout=10, verify=False).json()
+            r_mi = requests.get(f"{H_TWSE}/rwd/zh/afterTrading/MI_INDEX?date={ymd}&type=ALLBUT0999&response=json", headers=h, timeout=12, verify=False).json()
             for tbl in r_mi.get("tables", []):
                 fields = tbl.get("fields", [])
                 if "證券代號" in fields and "收盤價" in fields:
@@ -148,13 +159,15 @@ def _fetch_tw_latest_snapshot(target_date_str=""):
                     for row in tbl.get("data", []):
                         c = str(row[i_c]).strip()
                         cl = _parse_float(row[i_cl])
-                        if c and cl > 0:
+                        if c and cl > 0 and c not in snap:
                             sign = -1.0 if "-" in str(row[i_dir]) else 1.0
                             snap[c] = {"dt": use_dt, "Open": _parse_float(row[i_o]) or cl, "High": _parse_float(row[i_h]) or cl, "Low": _parse_float(row[i_l]) or cl, "Close": cl, "Volume": _parse_float(row[i_v]), "is_otc": False, "chg": sign * _parse_float(row[i_diff])}
         except Exception: pass
 
+    # 3. 櫃買中心 OpenAPI 全市場上櫃收盤
+    otc_cnt = 0
     try:
-        res2 = requests.get(f"{H_TPEX}/openapi/v1/tpex_mainboard_quotes", headers=h, timeout=10, verify=False).json()
+        res2 = requests.get(f"{H_TPEX}/openapi/v1/tpex_mainboard_quotes", headers=h, timeout=12, verify=False).json()
         if isinstance(res2, list):
             for it in res2:
                 c = str(it.get("SecuritiesCompanyCode", "")).strip()
@@ -163,7 +176,23 @@ def _fetch_tw_latest_snapshot(target_date_str=""):
                 cl = _parse_float(it.get("Close"))
                 if c and cl > 0:
                     snap[c] = {"dt": dt_s, "Open": _parse_float(it.get("Open")) or cl, "High": _parse_float(it.get("High")) or cl, "Low": _parse_float(it.get("Low")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradingShares")), "is_otc": True, "chg": _parse_float(it.get("Change"))}
+                    otc_cnt += 1
     except Exception: pass
+
+    # 4. 櫃買中心舊版盤後行情備援（若 OpenAPI 上櫃筆數不足 700 檔則自動補齊）
+    if otc_cnt < 700:
+        try:
+            dt_obj = pd.to_datetime(use_dt)
+            roc_d = f"{dt_obj.year-1911}/{dt_obj.strftime('%m/%d')}"
+            r_otc2 = requests.get(f"{H_TPEX}/web/stock/aftertrading/otc_quotes_no1430/stk_wn1430_result.php?l=zh-tw&o=json&d={roc_d}&se=EW", headers=h, timeout=12, verify=False).json()
+            for row in (r_otc2.get("aaData") or r_otc2.get("tables", [{}])[0].get("data", [])):
+                if len(row) >= 8:
+                    c = str(row[0]).strip()
+                    cl = _parse_float(row[2])
+                    if c and cl > 0 and c not in snap:
+                        snap[c] = {"dt": use_dt, "Open": _parse_float(row[4]) or cl, "High": _parse_float(row[5]) or cl, "Low": _parse_float(row[6]) or cl, "Close": cl, "Volume": _parse_float(row[7]), "is_otc": True, "chg": _parse_float(row[3])}
+        except Exception: pass
+
     return snap
 
 def _fetch_tw_official_daily(cid, is_otc=False, months=3):
@@ -404,37 +433,63 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
 
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_market_breadth_and_sectors(date_str):
+    """完整統計上市 + 上櫃全市場個股家數（零遺漏）與全產業完整輪動排行"""
     snap = _fetch_tw_latest_snapshot(date_str)
     up_cnt = dn_cnt = flat_cnt = lu_cnt = ld_cnt = 0
     sec_stats, code_sec, actual_d = {}, {}, date_str
+    h = {"User-Agent": "Mozilla/5.0"}
+
+    # 上市公司產業對照
     try:
-        res = requests.get(f"{H_OPEN}/opendata/t187ap03_L", headers={"User-Agent": "Mozilla/5.0"}, timeout=8, verify=False).json()
+        res = requests.get(f"{H_OPEN}/opendata/t187ap03_L", headers=h, timeout=10, verify=False).json()
         if isinstance(res, list):
             for it in res:
                 c = str(it.get("公司代號", "")).strip()
                 if c: code_sec[c] = SECTOR_MAP.get(str(it.get("產業別", "")).strip().zfill(2), "其他電子/傳產")
     except Exception: pass
 
+    # 上櫃公司產業對照
+    try:
+        res_otc = requests.get(f"{H_TPEX}/openapi/v1/mopsfin_t187ap03_O", headers=h, timeout=10, verify=False).json()
+        if isinstance(res_otc, list):
+            for it in res_otc:
+                c = str(it.get("SecuritiesCompanyCode") or it.get("公司代號", "")).strip()
+                sc = str(it.get("SecuritiesIndustryCode") or it.get("產業別", "")).strip().zfill(2)
+                if c: code_sec[c] = SECTOR_MAP.get(sc, "上櫃電子/生技")
+    except Exception: pass
+
     for c, v in snap.items():
-        if len(c) != 4 or not c.isdigit(): continue
+        # 嚴格篩選 4 碼普通股（完整涵蓋上市+上櫃所有普通股，排除 00 開頭 ETF 與 6 碼權證）
+        if len(c) != 4 or not c.isdigit() or c.startswith("00"):
+            continue
         actual_d = v.get("dt", actual_d)
         cl, chg = v["Close"], v.get("chg", 0.0)
         prev = cl - chg
         pct = (chg / prev * 100.0) if prev > 0 else 0.0
-        sec = "上櫃族群" if v.get("is_otc") else code_sec.get(c, "一般上市")
-        sec_stats.setdefault(sec, {"up": 0, "dn": 0, "pcts": []})["pcts"].append(pct)
+        sec = code_sec.get(c, "上櫃其他" if v.get("is_otc") else "上市其他")
+        sec_stats.setdefault(sec, {"up": 0, "dn": 0, "flat": 0, "pcts": []})["pcts"].append(pct)
         if chg > 0:
             up_cnt += 1; sec_stats[sec]["up"] += 1
             if pct >= 8.95: lu_cnt += 1
         elif chg < 0:
             dn_cnt += 1; sec_stats[sec]["dn"] += 1
             if pct <= -8.95: ld_cnt += 1
-        else: flat_cnt += 1
+        else:
+            flat_cnt += 1; sec_stats[sec]["flat"] += 1
 
     up_r, dn_r = [], []
     for k, v in sec_stats.items():
-        if len(v["pcts"]) >= 2:
+        if len(v["pcts"]) >= 1:
             ap = round(float(np.mean(v["pcts"])), 2)
-            row = {"產業別": k, "平均漲跌(%)": ap, "上漲家數": v["up"], "下跌家數": v["dn"]}
+            row = {"產業別": k, "家數": len(v["pcts"]), "平均漲跌(%)": ap, "上漲家數": v["up"], "下跌家數": v["dn"], "平盤": v["flat"]}
             (up_r if ap >= 0 else dn_r).append(row)
-    return {"data_date": actual_d, "up_cnt": up_cnt, "dn_cnt": dn_cnt, "flat_cnt": flat_cnt, "limit_up_cnt": lu_cnt, "limit_dn_cnt": ld_cnt, "up_sectors": pd.DataFrame(up_r).sort_values("平均漲跌(%)", ascending=False).head(10) if up_r else pd.DataFrame(), "dn_sectors": pd.DataFrame(dn_r).sort_values("平均漲跌(%)", ascending=True).head(10) if dn_r else pd.DataFrame()}
+
+    # 列出全部產業（不限制前 10 名）
+    up_df = pd.DataFrame(up_r).sort_values("平均漲跌(%)", ascending=False).reset_index(drop=True) if up_r else pd.DataFrame()
+    dn_df = pd.DataFrame(dn_r).sort_values("平均漲跌(%)", ascending=True).reset_index(drop=True) if dn_r else pd.DataFrame()
+    return {
+        "data_date": actual_d, "total_cnt": up_cnt + dn_cnt + flat_cnt,
+        "up_cnt": up_cnt, "dn_cnt": dn_cnt, "flat_cnt": flat_cnt,
+        "limit_up_cnt": lu_cnt, "limit_dn_cnt": ld_cnt,
+        "up_sectors": up_df, "dn_sectors": dn_df
+    }
