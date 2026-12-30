@@ -41,7 +41,7 @@ def _kalman_filter_1d(series, process_noise=0.01, measurement_noise=0.1):
     n = len(arr)
     if n == 0:
         return np.array([])
-    est = np.zeros(n)
+    est = np.zeros(n, dtype=float)
     err_est = 1.0
     est[0] = arr[0]
     for i in range(1, n):
@@ -74,7 +74,7 @@ def compute_indicators(df_raw, market="TW"):
     df["ema60"] = c.ewm(span=60, adjust=False, min_periods=1).mean()
 
     # 2. Kalman 趨勢線與動態通道
-    df["kalman"] = _kalman_filter_1d(c.values, process_noise=0.015, measurement_noise=0.12)
+    df["kalman"] = _kalman_filter_1d(c.to_numpy(dtype=float), process_noise=0.015, measurement_noise=0.12)
     tr1 = h - l
     tr2 = (h - c.shift(1).fillna(c)).abs()
     tr3 = (l - c.shift(1).fillna(c)).abs()
@@ -84,34 +84,36 @@ def compute_indicators(df_raw, market="TW"):
     df["kalman_upper"] = df["kalman"] + 1.5 * df["atr"]
     df["kalman_lower"] = df["kalman"] - 1.5 * df["atr"]
 
-    # 3. Supertrend (紅漲綠跌配色用)
+    # 3. Supertrend (紅漲綠跌配色用) — 使用 copy=True 確保陣列可寫入
     hl2 = (h + l) / 2.0
     mult = 2.5
-    basic_ub = hl2 + mult * df["atr"]
-    basic_lb = hl2 - mult * df["atr"]
-    final_ub = basic_ub.copy().values
-    final_lb = basic_lb.copy().values
+    basic_ub_arr = np.array(hl2 + mult * df["atr"], dtype=float, copy=True)
+    basic_lb_arr = np.array(hl2 - mult * df["atr"], dtype=float, copy=True)
+    c_arr = np.array(c, dtype=float, copy=True)
+
+    final_ub = basic_ub_arr.copy()
+    final_lb = basic_lb_arr.copy()
     st_dir = np.ones(len(df), dtype=int)  # 1 = 多頭(紅), -1 = 空頭(綠)
     st_line = np.zeros(len(df), dtype=float)
 
     for i in range(1, len(df)):
-        if basic_ub.iloc[i] < final_ub[i - 1] or c.iloc[i - 1] > final_ub[i - 1]:
-            final_ub[i] = basic_ub.iloc[i]
+        if basic_ub_arr[i] < final_ub[i - 1] or c_arr[i - 1] > final_ub[i - 1]:
+            final_ub[i] = basic_ub_arr[i]
         else:
             final_ub[i] = final_ub[i - 1]
 
-        if basic_lb.iloc[i] > final_lb[i - 1] or c.iloc[i - 1] < final_lb[i - 1]:
-            final_lb[i] = basic_lb.iloc[i]
+        if basic_lb_arr[i] > final_lb[i - 1] or c_arr[i - 1] < final_lb[i - 1]:
+            final_lb[i] = basic_lb_arr[i]
         else:
             final_lb[i] = final_lb[i - 1]
 
         if st_dir[i - 1] == 1:
-            if c.iloc[i] < final_lb[i]:
+            if c_arr[i] < final_lb[i]:
                 st_dir[i] = -1
             else:
                 st_dir[i] = 1
         else:
-            if c.iloc[i] > final_ub[i]:
+            if c_arr[i] > final_ub[i]:
                 st_dir[i] = 1
             else:
                 st_dir[i] = -1
