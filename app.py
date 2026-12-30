@@ -6,15 +6,28 @@ from plotly.subplots import make_subplots
 import pytz
 from apscheduler.schedulers.background import BackgroundScheduler
 
-from quant_data import (
-    resolve_free_query, fetch_popco_v2_model, fetch_institutional_data,
-    fetch_market_breadth_and_sectors, get_recent_trade_dates, clear_all_market_caches
-)
-from quant_engine import (
-    compute_luxalgo_smc_full, run_daily_100_trades_backtest,
-    get_yesterday_daytrade_ranking, get_market_8_signals,
-    job_0830, job_0930, job_1530
-)
+import quant_data as qd
+import quant_engine as qe
+
+resolve_free_query = qd.resolve_free_query
+fetch_popco_v2_model = qd.fetch_popco_v2_model
+fetch_institutional_data = qd.fetch_institutional_data
+fetch_market_breadth_and_sectors = qd.fetch_market_breadth_and_sectors
+get_recent_trade_dates = qd.get_recent_trade_dates
+
+def clear_all_market_caches():
+    if hasattr(qd, "clear_all_market_caches"):
+        qd.clear_all_market_caches()
+    else:
+        st.cache_data.clear()
+
+compute_luxalgo_smc_full = qe.compute_luxalgo_smc_full
+run_daily_100_trades_backtest = qe.run_daily_100_trades_backtest
+get_yesterday_daytrade_ranking = qe.get_yesterday_daytrade_ranking
+get_market_8_signals = qe.get_market_8_signals
+job_0830 = qe.job_0830
+job_0930 = qe.job_0930
+job_1530 = qe.job_1530
 
 st.set_page_config(page_title="POPCO V2 全球量化戰情室", layout="wide", initial_sidebar_state="expanded")
 
@@ -54,7 +67,6 @@ if "watchlist" not in st.session_state:
 if "active_query" not in st.session_state:
     st.session_state["active_query"] = "3037 欣興"
 
-# --- 1. 標題列與全域快取刷新 ---
 col_t1, col_t2 = st.columns([4, 1])
 with col_t1:
     st.title("🚀 POPCO V2 — 零延遲雙態量化戰情室")
@@ -78,7 +90,6 @@ def start_scheduler():
 
 start_scheduler()
 
-# --- 2. 左側邊欄：單一股票搜尋入口 + 可點擊自選清單（含新增/刪除） ---
 with st.sidebar:
     st.header("🔍 股票搜尋與自選清單")
     sb_search = st.text_input(
@@ -143,7 +154,6 @@ with st.sidebar:
         ok, msg = job_1530(manual_token, manual_chat_id)
         st.success(msg) if ok else st.error(msg)
 
-# --- 3. 全市場漲跌停家數 & 產業輪動 ---
 col_b1, col_b2 = st.columns([1.2, 3.8])
 with col_b1:
     sel_breadth_date = st.selectbox("📆 漲跌家數/產業日期", get_recent_trade_dates(10), index=0)
@@ -175,7 +185,6 @@ with st.expander(f"🏭 查看【{breadth.get('data_date', sel_breadth_date)} �
         st.markdown("#### 🟢 下跌產業別")
         st.dataframe(breadth["dn_sectors"], use_container_width=True, hide_index=True) if not breadth["dn_sectors"].empty else st.info("無數據")
 
-# --- 4. 大盤方向即時 8 訊號燈號 ---
 try:
     mkt_8 = get_market_8_signals()
     if mkt_8.get("signals"):
@@ -184,7 +193,6 @@ try:
 except Exception:
     pass
 
-# --- 5. K線圖上方：僅保留目前標的標題與週期/時間分段（已移除重複查詢框） ---
 display_label, yf_symbol = resolve_free_query(st.session_state["active_query"])
 c_hdr, c_per, c_int = st.columns([2.4, 1, 1.1])
 with c_hdr:
@@ -203,7 +211,6 @@ tab1, tab2, tab3, tab4 = st.tabs([
     "🏦 上市櫃三大法人雷達"
 ])
 
-# === 分頁 1：POPCO V2 綜合戰情室 ===
 with tab1:
     with st.spinner(f"正在載入 {display_label} ({yf_symbol}) 最新行情與 POPCO V2 七大訊號模型..."):
         df, meta = fetch_popco_v2_model(yf_symbol, period=period, interval=interval)
@@ -220,8 +227,8 @@ with tab1:
         st.success(
             f"⚡ 資料來源：{meta.get('sync_source', '官方同步')} ｜ "
             f"最新行情：{meta.get('latest_date', '')} ｜ "
-            f"最新完整收盤日：{meta.get('last_complete_close_date', '')} ｜ "
-            f"盤中狀態：{meta.get('intraday_date', '')}"
+            f"最新完整收盤日：{meta.get('last_complete_close_date', meta.get('latest_date', ''))} ｜ "
+            f"盤中狀態：{meta.get('intraday_date', '完整收盤')}"
         )
         for warn in meta.get("safety_warnings", []):
             st.warning(warn)
@@ -313,7 +320,6 @@ with tab1:
         err = meta.get("error", "查無有效行情資料") if isinstance(meta, dict) else "查無有效行情資料"
         st.warning(f"無法載入 `{st.session_state['active_query']}`：{err}")
 
-# === 分頁 2：AI 自由資金當沖回測（解除 10 萬限制 + 雙模式） ===
 with tab2:
     st.subheader(f"⚡ {display_label} — AI 自由資金配置當沖回測（無 10 萬本金限制）")
     c_bt1, c_bt2, c_bt3, c_bt4 = st.columns([1.4, 1, 1, 1])
@@ -344,14 +350,12 @@ with tab2:
     else:
         st.warning(bt_sum.get("錯誤", "目前無符合進場條件的當沖訊號或歷史分K不足。") if isinstance(bt_sum, dict) else "無資料")
 
-# === 分頁 3：昨日當沖排行 ===
 with tab3:
     st.subheader("🔥 前一交易日熱門個股 & ETF 當沖損益排行")
     rank_df = get_yesterday_daytrade_ranking()
     if not rank_df.empty:
         st.dataframe(rank_df, use_container_width=True, hide_index=True)
 
-# === 分頁 4：上市櫃三大法人雷達 ===
 with tab4:
     col_h1, col_h2, col_h3 = st.columns([2.4, 1, 1])
     with col_h1:
@@ -365,10 +369,11 @@ with tab4:
 
     inst_df = fetch_institutional_data()
     if not inst_df.empty:
-        if mkt_filter != "全部 (上市+上櫃)":
+        if mkt_filter != "全部 (上市+上櫃)" and "市場別" in inst_df.columns:
             inst_df = inst_df[inst_df["市場別"] == mkt_filter]
         st.caption(f"最新完整交易日：{inst_df['資料日期'].iloc[0]}（單位：張｜涵蓋外資、投信、自營商及近5日/20日累計）")
-        disp_cols = ["證券代號", "證券名稱", "市場別", "外資張數", "投信張數", "自營商張數", "法人合計張數", "近5日法人合計", "近20日法人合計"]
+        want_cols = ["證券代號", "證券名稱", "市場別", "外資張數", "投信張數", "自營商張數", "法人合計張數", "近5日法人合計", "近20日法人合計"]
+        disp_cols = [c for c in want_cols if c in inst_df.columns]
         ci1, ci2 = st.columns(2)
         with ci1:
             st.markdown("#### 🔴 三大法人買超前 20 名")
@@ -377,9 +382,10 @@ with tab4:
             st.markdown("#### 🟢 三大法人賣超前 20 名")
             st.dataframe(inst_df.sort_values(by="法人合計張數", ascending=True).head(20)[disp_cols], use_container_width=True, hide_index=True)
 
-        sync_buy = inst_df[inst_df["三大同步買超"]].sort_values(by="法人合計張數", ascending=False).head(15)
-        if not sync_buy.empty:
-            st.markdown("#### 🎯 三大法人（外資・投信・自營商）同日同步買超焦點")
-            st.dataframe(sync_buy[disp_cols], use_container_width=True, hide_index=True)
+        if "三大同步買超" in inst_df.columns:
+            sync_buy = inst_df[inst_df["三大同步買超"]].sort_values(by="法人合計張數", ascending=False).head(15)
+            if not sync_buy.empty:
+                st.markdown("#### 🎯 三大法人（外資・投信・自營商）同日同步買超焦點")
+                st.dataframe(sync_buy[disp_cols], use_container_width=True, hide_index=True)
     else:
         st.warning("目前無法取得上市櫃三大法人數據，請點擊上方「刷新法人資料」重試。")
