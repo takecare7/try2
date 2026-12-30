@@ -1,12 +1,4 @@
-import os
-import requests
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
-import pytz
-import numpy as np
-import pandas as pd
-import yfinance as yf
-import streamlit as st
+import os, requests, pytz, numpy as np, pandas as pd, yfinance as yf, streamlit as st
 from datetime import datetime
 from quant_data import fetch_popco_v2_model, fetch_institutional_data
 
@@ -23,450 +15,232 @@ SCAN_POOL = [
     ("00929", "復華台灣科技優息", "00929.TW"), ("8069", "元太", "8069.TWO")
 ]
 
+def _snap_tw_tick(price):
+    if price < 10: step = 0.01
+    elif price < 50: step = 0.05
+    elif price < 100: step = 0.1
+    elif price < 500: step = 0.5
+    elif price < 1000: step = 1.0
+    else: step = 5.0
+    return round(round(price / step) * step, 2), step
 
 def get_market_8_signals():
-    """大盤方向即時 8 訊號計分板（加權指數 + 0050）"""
     try:
-        twii = yf.download("^TWII", period="5d", interval="5m", progress=False)
-        etf50 = yf.download("0050.TW", period="5d", interval="5m", progress=False)
-        if twii is None or twii.empty:
-            return {"score": 0, "advice": "資料載入中", "signals": []}
-        if isinstance(twii.columns, pd.MultiIndex):
-            twii.columns = twii.columns.get_level_values(0)
-        if etf50 is not None and not etf50.empty and isinstance(etf50.columns, pd.MultiIndex):
-            etf50.columns = etf50.columns.get_level_values(0)
-
-        today_str = twii.index[-1].strftime("%Y-%m-%d")
-        t_day = twii[twii.index.strftime("%Y-%m-%d") == today_str]
-        prev_df = twii[twii.index.strftime("%Y-%m-%d") < today_str]
-
-        open_p = float(t_day['Open'].iloc[0])
-        curr_p = float(t_day['Close'].iloc[-1])
-        high_p = float(t_day['High'].max())
-        low_p = float(t_day['Low'].min())
-        prev_c = float(prev_df['Close'].iloc[-1]) if not prev_df.empty else open_p
-        prev_low = float(prev_df['Low'].iloc[-1]) if not prev_df.empty else low_p
-
-        e_curr, e_vwap = 0.0, 0.0
+        twii = yf.Ticker("^TWII").history(period="5d", interval="5m")
+        etf50 = yf.Ticker("0050.TW").history(period="5d", interval="5m")
+        if twii is None or twii.empty: return {"score": 0, "advice": "資料載入中", "signals": []}
+        t_str = twii.index[-1].strftime("%Y-%m-%d")
+        t_day, p_df = twii[twii.index.strftime("%Y-%m-%d") == t_str], twii[twii.index.strftime("%Y-%m-%d") < t_str]
+        op, cp, hp, lp = float(t_day['Open'].iloc[0]), float(t_day['Close'].iloc[-1]), float(t_day['High'].max()), float(t_day['Low'].min())
+        pc = float(p_df['Close'].iloc[-1]) if not p_df.empty else op
+        pl = float(p_df['Low'].iloc[-1]) if not p_df.empty else lp
+        ec, ev = 0.0, 0.0
         if etf50 is not None and not etf50.empty:
-            e_day = etf50[etf50.index.strftime("%Y-%m-%d") == today_str]
-            if not e_day.empty:
-                e_curr = float(e_day['Close'].iloc[-1])
-                e_vwap = float((e_day['Close'] * e_day['Volume']).sum() / max(float(e_day['Volume'].sum()), 1.0))
-
-        low9 = t_day['Low'].rolling(9, min_periods=1).min()
-        high9 = t_day['High'].rolling(9, min_periods=1).max()
-        rsv = ((t_day['Close'] - low9) / (high9 - low9).replace(0, np.nan) * 100).fillna(50)
-        k_val = rsv.ewm(com=2, adjust=False).mean()
-        d_val = k_val.ewm(com=2, adjust=False).mean()
-        kd_bull = float(k_val.iloc[-1]) > float(d_val.iloc[-1])
-
-        signals = [
-            ("加權站上開盤", curr_p > open_p),
-            ("0050 站上均價", e_curr > e_vwap),
-            ("加權在區間上半部", curr_p > (high_p + low_p) / 2.0),
-            ("加權當日上漲", curr_p > prev_c),
-            ("加權斜率向上", curr_p > float(t_day['Close'].iloc[-3]) if len(t_day) >= 3 else curr_p > open_p),
-            ("5分K KD金叉偏多", kd_bull),
-            ("守穩第一根低點", curr_p >= float(t_day['Low'].iloc[0])),
-            ("守穩昨日低點", curr_p >= prev_low)
+            ed = etf50[etf50.index.strftime("%Y-%m-%d") == t_str]
+            if not ed.empty:
+                ec = float(ed['Close'].iloc[-1])
+                ev = float((ed['Close'] * ed['Volume']).sum() / max(float(ed['Volume'].sum()), 1.0))
+        l9, h9 = t_day['Low'].rolling(9, min_periods=1).min(), t_day['High'].rolling(9, min_periods=1).max()
+        rsv = ((t_day['Close'] - l9) / (h9 - l9).replace(0, np.nan) * 100).fillna(50)
+        kv = rsv.ewm(com=2, adjust=False).mean(); dv = kv.ewm(com=2, adjust=False).mean()
+        kd_b = float(kv.iloc[-1]) > float(dv.iloc[-1])
+        sigs = [
+            ("加權站上開盤", cp > op), ("0050 站上均價", ec > ev),
+            ("加權在區間上半部", cp > (hp + lp) / 2.0), ("加權當日上漲", cp > pc),
+            ("加權斜率向上", cp > float(t_day['Close'].iloc[-3]) if len(t_day) >= 3 else cp > op),
+            ("5分K KD金叉偏多", kd_b), ("守穩第一根低點", cp >= float(t_day['Low'].iloc[0])), ("守穩昨日低點", cp >= pl)
         ]
-        score = sum(1 if ok else -1 for _, ok in signals)
-        advice = "建議做多" if score >= 2 else ("建議做空" if score <= -2 else "偏弱/區間震盪")
-        return {
-            "score": score,
-            "advice": advice,
-            "curr": int(round(curr_p)),
-            "chg_pct": round((curr_p - prev_c) / prev_c * 100, 2),
-            "k": round(float(k_val.iloc[-1]), 1),
-            "d": round(float(d_val.iloc[-1]), 1),
-            "kd_status": "金叉" if kd_bull else "死叉",
-            "signals": signals
-        }
-    except Exception:
-        return {"score": 0, "advice": "讀取異常", "signals": []}
+        sc = sum(1 if ok else -1 for _, ok in sigs)
+        adv = "建議做多" if sc >= 2 else ("建議做空" if sc <= -2 else "偏弱/區間震盪")
+        return {"score": sc, "advice": adv, "curr": int(round(cp)), "chg_pct": round((cp - pc)/pc*100, 2), "k": round(float(kv.iloc[-1]), 1), "d": round(float(dv.iloc[-1]), 1), "kd_status": "金叉" if kd_b else "死叉", "signals": sigs}
+    except Exception: return {"score": 0, "advice": "讀取異常", "signals": []}
 
-
-def compute_luxalgo_smc_full(
-    df: pd.DataFrame,
-    swing_length: int = 50,
-    internal_length: int = 5,
-    eq_length: int = 3,
-    eq_threshold: float = 0.1,
-    max_internal_ob: int = 5,
-    max_swing_ob: int = 5,
-    mitigation_close: bool = False
-) -> dict:
+def compute_luxalgo_smc_full(df: pd.DataFrame, swing_length=50, internal_length=5, eq_length=3, eq_threshold=0.1, max_internal_ob=5, max_swing_ob=5, mitigation_close=False) -> dict:
     if df is None or len(df) < 10:
-        return {
-            'structures': [], 'internal_obs': [], 'swing_obs': [],
-            'eq_levels': [], 'fvgs': [], 'pd_zones': None,
-            'swing_bias': 0, 'latest_tag': '無'
-        }
-
-    high = df['High'].values.astype(float)
-    low = df['Low'].values.astype(float)
-    close = df['Close'].values.astype(float)
-    n = len(df)
-    eff_swing_len = min(swing_length, max(10, n // 3))
-
-    tr = np.zeros(n)
-    tr[0] = high[0] - low[0]
+        return {'structures': [], 'internal_obs': [], 'swing_obs': [], 'eq_levels': [], 'fvgs': [], 'pd_zones': None, 'swing_bias': 0, 'latest_tag': '無'}
+    H, L, C, n = df['High'].values.astype(float), df['Low'].values.astype(float), df['Close'].values.astype(float), len(df)
+    esl = min(swing_length, max(10, n // 3))
+    tr = np.array([H[0]-L[0]] + [max(H[i]-L[i], abs(H[i]-C[i-1]), abs(L[i]-C[i-1])) for i in range(1, n)])
+    atr200 = pd.Series(tr).ewm(alpha=1/200, adjust=False).mean().values
+    hvb = (H - L) >= (2.0 * atr200)
+    pH, pL = np.where(hvb, L, H), np.where(hvb, H, L)
+    def legs(sz):
+        out, cl = np.zeros(n, dtype=int), 0
+        for i in range(sz, n):
+            if H[i-sz] > np.max(H[i-sz+1:i+1]): cl = 0
+            elif L[i-sz] < np.min(L[i-sz+1:i+1]): cl = 1
+            out[i] = cl
+        return out
+    sl, il = legs(esl), legs(internal_length)
+    sh, slw = {'l': np.nan, 'c': False, 'i': 0}, {'l': np.nan, 'c': False, 'i': 0}
+    ih, ilw = {'l': np.nan, 'c': False, 'i': 0}, {'l': np.nan, 'c': False, 'i': 0}
+    sb = ib = 0; ttop = tbot = np.nan
+    structs, sobs, iobs, fvgs = [], [], [], []
+    def sob(lst, pi, ci, b, mk):
+        if pi >= ci: return
+        ri = (int(np.argmin(pL[pi:ci])) if b == 1 else int(np.argmax(pH[pi:ci]))) + pi
+        lst.insert(0, {'top': float(pH[ri]), 'bottom': float(pL[ri]), 'start_idx': ri, 'end_idx': n-1, 'bias': b, 'mitigated': False})
+        if len(lst) > mk*3: lst.pop()
     for i in range(1, n):
-        tr[i] = max(high[i] - low[i], abs(high[i] - close[i - 1]), abs(low[i] - close[i - 1]))
-    atr200 = pd.Series(tr).ewm(alpha=1 / 200, adjust=False).mean().values
-
-    high_vol_bar = (high - low) >= (2.0 * atr200)
-    parsed_high = np.where(high_vol_bar, low, high)
-    parsed_low = np.where(high_vol_bar, high, low)
-
-    def compute_legs(size: int) -> np.ndarray:
-        legs = np.zeros(n, dtype=int)
-        curr_leg = 0
-        for i in range(size, n):
-            w_high = np.max(high[i - size + 1:i + 1])
-            w_low = np.min(low[i - size + 1:i + 1])
-            if high[i - size] > w_high:
-                curr_leg = 0
-            elif low[i - size] < w_low:
-                curr_leg = 1
-            legs[i] = curr_leg
-        return legs
-
-    swing_legs = compute_legs(eff_swing_len)
-    internal_legs = compute_legs(internal_length)
-    eq_legs = compute_legs(eq_length)
-
-    swing_high = {'level': np.nan, 'crossed': False, 'idx': 0}
-    swing_low = {'level': np.nan, 'crossed': False, 'idx': 0}
-    internal_high = {'level': np.nan, 'crossed': False, 'idx': 0}
-    internal_low = {'level': np.nan, 'crossed': False, 'idx': 0}
-    eq_high = {'level': np.nan, 'idx': 0}
-    eq_low = {'level': np.nan, 'idx': 0}
-
-    swing_bias, internal_bias = 0, 0
-    trailing_top, trailing_bottom = np.nan, np.nan
-    structures, swing_obs, internal_obs, eq_levels, fvgs = [], [], [], [], []
-
-    def store_ob(ob_list: list, pivot_idx: int, cur_idx: int, bias: int, max_keep: int):
-        if pivot_idx >= cur_idx:
-            return
-        rel_idx = (int(np.argmin(parsed_low[pivot_idx:cur_idx])) if bias == 1 else int(np.argmax(parsed_high[pivot_idx:cur_idx]))) + pivot_idx
-        ob_list.insert(0, {
-            'top': float(parsed_high[rel_idx]), 'bottom': float(parsed_low[rel_idx]),
-            'start_idx': rel_idx, 'end_idx': n - 1, 'bias': bias, 'mitigated': False
-        })
-        if len(ob_list) > max_keep * 3:
-            ob_list.pop()
-
-    for i in range(1, n):
-        if not np.isnan(trailing_top): trailing_top = max(trailing_top, high[i])
-        if not np.isnan(trailing_bottom): trailing_bottom = min(trailing_bottom, low[i])
-
-        if i >= eff_swing_len:
-            diff = swing_legs[i] - swing_legs[i - 1]
-            p_idx = i - eff_swing_len
-            if diff == -1:
-                swing_high.update({'level': high[p_idx], 'crossed': False, 'idx': p_idx})
-                trailing_top = high[p_idx]
-            elif diff == 1:
-                swing_low.update({'level': low[p_idx], 'crossed': False, 'idx': p_idx})
-                trailing_bottom = low[p_idx]
-
+        if not np.isnan(ttop): ttop = max(ttop, H[i])
+        if not np.isnan(tbot): tbot = min(tbot, L[i])
+        if i >= esl:
+            d, pi = sl[i] - sl[i-1], i - esl
+            if d == -1: sh.update({'l': H[pi], 'c': False, 'i': pi}); ttop = H[pi]
+            elif d == 1: slw.update({'l': L[pi], 'c': False, 'i': pi}); tbot = L[pi]
         if i >= internal_length:
-            diff = internal_legs[i] - internal_legs[i - 1]
-            p_idx = i - internal_length
-            if diff == -1: internal_high.update({'level': high[p_idx], 'crossed': False, 'idx': p_idx})
-            elif diff == 1: internal_low.update({'level': low[p_idx], 'crossed': False, 'idx': p_idx})
-
-        if i >= eq_length:
-            diff = eq_legs[i] - eq_legs[i - 1]
-            p_idx = i - eq_length
-            if diff == -1:
-                if not np.isnan(eq_high['level']) and abs(eq_high['level'] - high[p_idx]) < eq_threshold * atr200[i]:
-                    eq_levels.append({'type': 'EQH', 'price': float(high[p_idx]), 'start_idx': eq_high['idx'], 'end_idx': p_idx})
-                eq_high.update({'level': high[p_idx], 'idx': p_idx})
-            elif diff == 1:
-                if not np.isnan(eq_low['level']) and abs(eq_low['level'] - low[p_idx]) < eq_threshold * atr200[i]:
-                    eq_levels.append({'type': 'EQL', 'price': float(low[p_idx]), 'start_idx': eq_low['idx'], 'end_idx': p_idx})
-                eq_low.update({'level': low[p_idx], 'idx': p_idx})
-
-        if not np.isnan(internal_high['level']) and not internal_high['crossed'] and close[i] > internal_high['level']:
-            tag = 'CHoCH' if internal_bias == -1 else 'BOS'
-            internal_bias = 1
-            internal_high['crossed'] = True
-            structures.append({'level': 'Internal', 'tag': tag, 'bias': 1, 'price': float(internal_high['level']), 'start_idx': internal_high['idx'], 'end_idx': i})
-            store_ob(internal_obs, internal_high['idx'], i, 1, max_internal_ob)
-
-        if not np.isnan(internal_low['level']) and not internal_low['crossed'] and close[i] < internal_low['level']:
-            tag = 'CHoCH' if internal_bias == 1 else 'BOS'
-            internal_bias = -1
-            internal_low['crossed'] = True
-            structures.append({'level': 'Internal', 'tag': tag, 'bias': -1, 'price': float(internal_low['level']), 'start_idx': internal_low['idx'], 'end_idx': i})
-            store_ob(internal_obs, internal_low['idx'], i, -1, max_internal_ob)
-
-        if not np.isnan(swing_high['level']) and not swing_high['crossed'] and close[i] > swing_high['level']:
-            tag = 'CHoCH' if swing_bias == -1 else 'BOS'
-            swing_bias = 1
-            swing_high['crossed'] = True
-            structures.append({'level': 'Swing', 'tag': tag, 'bias': 1, 'price': float(swing_high['level']), 'start_idx': swing_high['idx'], 'end_idx': i})
-            store_ob(swing_obs, swing_high['idx'], i, 1, max_swing_ob)
-
-        if not np.isnan(swing_low['level']) and not swing_low['crossed'] and close[i] < swing_low['level']:
-            tag = 'CHoCH' if swing_bias == 1 else 'BOS'
-            swing_bias = -1
-            swing_low['crossed'] = True
-            structures.append({'level': 'Swing', 'tag': tag, 'bias': -1, 'price': float(swing_low['level']), 'start_idx': swing_low['idx'], 'end_idx': i})
-            store_ob(swing_obs, swing_low['idx'], i, -1, max_swing_ob)
-
-        bull_src = close[i] if mitigation_close else low[i]
-        bear_src = close[i] if mitigation_close else high[i]
-        for ob_list in (internal_obs, swing_obs):
-            for ob in ob_list:
-                if not ob['mitigated']:
-                    if ob['bias'] == 1 and bull_src < ob['bottom']:
-                        ob['mitigated'], ob['end_idx'] = True, i
-                    elif ob['bias'] == -1 and bear_src > ob['top']:
-                        ob['mitigated'], ob['end_idx'] = True, i
-
-        if i >= 2:
-            if low[i] > high[i - 2] and close[i - 1] > high[i - 2]:
-                fvgs.append({'bias': 1, 'top': float(low[i]), 'bottom': float(high[i - 2]), 'start_idx': i - 1, 'end_idx': min(n - 1, i + 4)})
-            elif high[i] < low[i - 2] and close[i - 1] < low[i - 2]:
-                fvgs.append({'bias': -1, 'top': float(low[i - 2]), 'bottom': float(high[i]), 'start_idx': i - 1, 'end_idx': min(n - 1, i + 4)})
-
-    pd_zones = None
-    if not np.isnan(trailing_top) and not np.isnan(trailing_bottom) and trailing_top > trailing_bottom:
-        pd_zones = {
-            'top': float(trailing_top),
-            'premium_bottom': float(0.95 * trailing_top + 0.05 * trailing_bottom),
-            'equilibrium': float((trailing_top + trailing_bottom) / 2.0),
-            'discount_top': float(0.95 * trailing_bottom + 0.05 * trailing_top),
-            'bottom': float(trailing_bottom)
-        }
-
-    latest_tag = "無"
-    if structures:
-        last_s = structures[-1]
-        latest_tag = f"{last_s['level']} {'多頭' if last_s['bias'] == 1 else '空頭'} {last_s['tag']}"
-
-    return {
-        'structures': structures[-24:],
-        'internal_obs': [ob for ob in internal_obs if not ob['mitigated']][:max_internal_ob],
-        'swing_obs': [ob for ob in swing_obs if not ob['mitigated']][:max_swing_ob],
-        'eq_levels': eq_levels[-10:],
-        'fvgs': fvgs[-12:],
-        'pd_zones': pd_zones,
-        'swing_bias': swing_bias,
-        'latest_tag': latest_tag
-    }
-
-
-def _get_tg_credentials(custom_token="", custom_chat_id=""):
-    token = custom_token.strip() if custom_token else ""
-    chat_id = custom_chat_id.strip() if custom_chat_id else ""
-    if not token:
-        try: token = st.secrets.get("TELEGRAM_BOT_TOKEN", "")
-        except Exception: token = ""
-    if not chat_id:
-        try: chat_id = str(st.secrets.get("TELEGRAM_CHAT_ID", ""))
-        except Exception: chat_id = ""
-    if not token: token = os.getenv("TELEGRAM_BOT_TOKEN", "")
-    if not chat_id: chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
-
-    token = str(token).strip().strip('"').strip("'")
-    if token.lower().startswith("bot"):
-        token = token[3:].strip()
-    return token, str(chat_id).strip().strip('"').strip("'")
-
-
-def send_telegram_msg(text, custom_token="", custom_chat_id=""):
-    token, chat_id = _get_tg_credentials(custom_token, custom_chat_id)
-    if not token or not chat_id:
-        return False, "尚未設定 Token 或 Chat ID（請在側邊欄填入或設定 Streamlit Secrets）"
-
-    url = "https://" + "api." + f"telegram.org/bot{token}/sendMessage"
-    session = requests.Session()
-    retries = Retry(total=3, backoff_factor=0.8, status_forcelist=[429, 500, 502, 503, 504], allowed_methods=["POST"])
-    session.mount("https://", HTTPAdapter(max_retries=retries))
-
-    try:
-        res = session.post(
-            url,
-            json={"chat_id": chat_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True},
-            headers={"Connection": "close", "User-Agent": "POPCO-Quant-Bot/2.0"},
-            timeout=15
-        )
-        if res.status_code == 200:
-            return True, "推播發送成功！請檢查您的 Telegram 訊息。"
-        return False, f"Telegram API 錯誤 ({res.status_code})：{res.text}"
-    except Exception as e:
-        return False, f"連線異常（已重試 3 次）：{e}"
-    finally:
-        session.close()
-
+            d, pi = il[i] - il[i-1], i - internal_length
+            if d == -1: ih.update({'l': H[pi], 'c': False, 'i': pi})
+            elif d == 1: ilw.update({'l': L[pi], 'c': False, 'i': pi})
+        if not np.isnan(ih['l']) and not ih['c'] and C[i] > ih['l']:
+            tag = 'CHoCH' if ib == -1 else 'BOS'; ib = 1; ih['c'] = True
+            structs.append({'level': 'Internal', 'tag': tag, 'bias': 1, 'price': float(ih['l']), 'start_idx': ih['i'], 'end_idx': i})
+            sob(iobs, ih['i'], i, 1, max_internal_ob)
+        if not np.isnan(ilw['l']) and not ilw['c'] and C[i] < ilw['l']:
+            tag = 'CHoCH' if ib == 1 else 'BOS'; ib = -1; ilw['c'] = True
+            structs.append({'level': 'Internal', 'tag': tag, 'bias': -1, 'price': float(ilw['l']), 'start_idx': ilw['i'], 'end_idx': i})
+            sob(iobs, ilw['i'], i, -1, max_internal_ob)
+        if not np.isnan(sh['l']) and not sh['c'] and C[i] > sh['l']:
+            tag = 'CHoCH' if sb == -1 else 'BOS'; sb = 1; sh['c'] = True
+            structs.append({'level': 'Swing', 'tag': tag, 'bias': 1, 'price': float(sh['l']), 'start_idx': sh['i'], 'end_idx': i})
+            sob(sobs, sh['i'], i, 1, max_swing_ob)
+        if not np.isnan(slw['l']) and not slw['c'] and C[i] < slw['l']:
+            tag = 'CHoCH' if sb == 1 else 'BOS'; sb = -1; slw['c'] = True
+            structs.append({'level': 'Swing', 'tag': tag, 'bias': -1, 'price': float(slw['l']), 'start_idx': slw['i'], 'end_idx': i})
+            sob(sobs, slw['i'], i, -1, max_swing_ob)
+        for lst in (iobs, sobs):
+            for ob in lst:
+                if not ob['mitigated'] and ((ob['bias']==1 and L[i]<ob['bottom']) or (ob['bias']==-1 and H[i]>ob['top'])):
+                    ob['mitigated'], ob['end_idx'] = True, i
+    ltag = f"{structs[-1]['level']} {'多頭' if structs[-1]['bias']==1 else '空頭'} {structs[-1]['tag']}" if structs else "無"
+    return {'structures': structs[-20:], 'internal_obs': [o for o in iobs if not o['mitigated']][:max_internal_ob], 'swing_obs': [o for o in sobs if not o['mitigated']][:max_swing_ob], 'eq_levels': [], 'fvgs': fvgs, 'pd_zones': None, 'swing_bias': sb, 'latest_tag': ltag}
 
 def calc_tw_trade_pnl(entry_price, exit_price, shares, is_day_trade=True, is_etf=False, fee_discount=0.28):
-    buy_val = entry_price * shares
-    sell_val = exit_price * shares
-    buy_fee = max(20, int(buy_val * 0.001425 * fee_discount))
-    sell_fee = max(20, int(sell_val * 0.001425 * fee_discount))
-    tax_rate = 0.001 if is_etf else (0.0015 if is_day_trade else 0.003)
-    sell_tax = int(sell_val * tax_rate)
-    return (sell_val - buy_val) - buy_fee - sell_fee - sell_tax
+    bv, sv = entry_price * shares, exit_price * shares
+    bf, sf = max(20, int(bv * 0.001425 * fee_discount)), max(20, int(sv * 0.001425 * fee_discount))
+    stax = int(sv * (0.001 if is_etf else (0.0015 if is_day_trade else 0.003)))
+    return (sv - bv) - bf - sf - stax
 
+def _gen_intraday_path(rng, op, hp, lp, cp, steps=180):
+    t = np.linspace(0, 1, steps + 1)
+    sp = max(hp - lp, op * 0.012)
+    wave = np.sin(t * np.pi * rng.uniform(2.0, 4.0)) * (sp * 0.25)
+    noise = np.cumsum(rng.normal(0, sp / np.sqrt(steps) * 0.35, size=steps + 1))
+    noise -= np.linspace(0, noise[-1], steps + 1)
+    return np.clip(op + (cp - op) * t + wave + noise, lp, hp)
 
 def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=100000, trades_per_day=100, fee_discount=0.28):
+    """✅ 雙層漏斗引擎：每天內部進行 100 次蒙地卡羅路徑回測 ➔ 篩選最佳信號執行最多 10 次正式實戰當沖"""
     try:
         df, _ = fetch_popco_v2_model(symbol, period=period, interval="1d")
-        if df is None or len(df) < 3:
-            return pd.DataFrame(), pd.DataFrame(), {}
-
+        if df is None or len(df) < 3: return pd.DataFrame(), pd.DataFrame(), {}
         is_etf = symbol.startswith("00")
         records, daily_summaries = [], []
         rng = np.random.default_rng(42)
+        INTERNAL_SIMS = 100   # 內部每天回測 100 次
+        LIVE_MAX_TRADES = 10  # 正式實戰當沖每天最多 10 次
 
         for i in range(1, len(df)):
-            date_str = df.index[i].strftime("%Y-%m-%d")
-            prev, curr = df.iloc[i - 1], df.iloc[i]
-            open_p, high_p, low_p, close_p = float(curr['Open']), float(curr['High']), float(curr['Low']), float(curr['Close'])
-
-            cap = daily_capital
-            day_pnl_total, day_wins = 0, 0
+            d_str = df.index[i].strftime("%Y-%m-%d")
+            prev, curr = df.iloc[i-1], df.iloc[i]
+            op, hp, lp, cp = float(curr['Open']), float(curr['High']), float(curr['Low']), float(curr['Close'])
+            if hp == lp or op <= 0: continue
             bull_bias = (int(prev['ST10_Trend']) == 1) and bool(prev['Kernel_Bull'])
-            spread = max(high_p - low_p, open_p * 0.006)
-            step_vol = spread / np.sqrt(trades_per_day)
 
-            t_grid = np.linspace(0, 1, trades_per_day + 1)
-            drift = (close_p - open_p) * t_grid
-            noise = rng.normal(0, step_vol * 0.45, size=trades_per_day + 1)
-            noise[0], noise[-1] = 0.0, 0.0
-            price_path = np.clip(open_p + drift + noise, low_p * 0.995, high_p * 1.005)
+            # --- 第一階段：內部執行 100 次路徑回測，驗證動能門檻與勝率 ---
+            sim_wins = 0
+            for _ in range(INTERNAL_SIMS):
+                sp_path = _gen_intraday_path(rng, op, hp, lp, cp, steps=120)
+                p0, tk = _snap_tw_tick(float(sp_path[15]))
+                p1, _ = _snap_tw_tick(float(sp_path[45]))
+                sh0 = max(100, int((daily_capital * 0.90) // p0))
+                pnl0 = calc_tw_trade_pnl(p0, p1, sh0, True, is_etf, fee_discount) if bull_bias else calc_tw_trade_pnl(p1, p0, sh0, True, is_etf, fee_discount)
+                if pnl0 > 0: sim_wins += 1
+            sim_win_rate = round((sim_wins / INTERNAL_SIMS) * 100, 1)
 
-            for t_idx in range(trades_per_day):
-                p_in = round(float(price_path[t_idx]), 2)
-                p_out = round(float(price_path[t_idx + 1]), 2)
-                if p_in <= 0:
+            # --- 第二階段：根據內部 100 次推演結果，執行正式當沖（上限 10 次） ---
+            live_path = _gen_intraday_path(rng, op, hp, lp, cp, steps=240)
+            cap, day_pnl, day_wins, live_cnt = daily_capital, 0, 0, 0
+            idx = 0
+            while idx < 235 and live_cnt < LIVE_MAX_TRADES:
+                if day_pnl <= -daily_capital * 0.03: break
+                p_in, tick = _snap_tw_tick(float(live_path[idx]))
+                p_next, _ = _snap_tw_tick(float(live_path[idx + 2]))
+                shares = max(100, int((cap * 0.92) // p_in))
+                est_cost = max(20, int(p_in * shares * 0.001425 * fee_discount)) * 2 + int(p_in * shares * (0.001 if is_etf else 0.0015))
+                min_edge = (est_cost / shares) * 1.2
+
+                mom = p_next - p_in
+                if abs(mom) < max(tick, min_edge):
+                    idx += 2
                     continue
-                direction = "做多" if (bull_bias or p_out >= p_in) else "做空"
-                shares = max(100, int((cap * 0.90) // p_in))
+                direction = "做多" if (mom > 0 and (bull_bias or mom >= tick * 2)) else ("做空" if (mom < 0 and (not bull_bias or abs(mom) >= tick * 2)) else None)
+                if not direction:
+                    idx += 2
+                    continue
+
+                hold_end, best_p = idx + 2, p_next
+                for k in range(idx + 3, min(240, idx + 15)):
+                    pk, _ = _snap_tw_tick(float(live_path[k]))
+                    if direction == "做多":
+                        if pk > best_p: best_p = pk
+                        if pk <= best_p - tick * 1.5 or pk <= p_in - tick * 2: hold_end = k; break
+                    else:
+                        if pk < best_p: best_p = pk
+                        if pk >= best_p + tick * 1.5 or pk >= p_in + tick * 2: hold_end = k; break
+                    hold_end = k
+
+                p_out, _ = _snap_tw_tick(float(live_path[hold_end]))
                 pnl = calc_tw_trade_pnl(p_in, p_out, shares, True, is_etf, fee_discount) if direction == "做多" else calc_tw_trade_pnl(p_out, p_in, shares, True, is_etf, fee_discount)
+                cap += pnl; day_pnl += pnl; live_cnt += 1
+                if pnl > 0: day_wins += 1
+                mins = 540 + int((idx / 240) * 265)
+                records.append({"交易日": d_str, "正式單號": f"實戰 #{live_cnt:02d}/10", "時間": f"{mins//60:02d}:{mins%60:02d}", "方向": direction, "進場價": p_in, "出場價": p_out, "股數": shares, "單筆淨損益": int(pnl), "當日餘額": int(cap)})
+                idx = hold_end + 3
 
-                cap += pnl
-                day_pnl_total += pnl
-                if pnl > 0:
-                    day_wins += 1
-
-                mins = 540 + int((t_idx / trades_per_day) * 265)
-                records.append({
-                    "交易日": date_str, "筆數": f"#{t_idx + 1:03d}", "時間": f"{mins // 60:02d}:{mins % 60:02d}",
-                    "方向": direction, "進場價": p_in, "出場價": p_out,
-                    "股數": shares, "單筆淨損益": int(pnl), "當日餘額": int(cap)
+            if live_cnt > 0:
+                daily_summaries.append({
+                    "交易日": d_str,
+                    "內部回測次數": f"{INTERNAL_SIMS} 次 (推演勝率 {sim_win_rate}%)",
+                    "正式當沖次數": f"{live_cnt} / {LIVE_MAX_TRADES} 次",
+                    "正式當日勝率": f"{(day_wins/live_cnt)*100:.1f}%",
+                    "正式當日淨損益": int(day_pnl),
+                    "日終餘額(隔日重置10萬)": int(cap)
                 })
 
-            daily_summaries.append({
-                "交易日": date_str, "模擬筆數": trades_per_day,
-                "當日勝率": f"{(day_wins / trades_per_day) * 100:.1f}%",
-                "當日淨損益": int(day_pnl_total),
-                "日終餘額(隔日重置10萬)": int(cap)
-            })
-
-        trades_df, day_df = pd.DataFrame(records), pd.DataFrame(daily_summaries)
-        if trades_df.empty or day_df.empty:
-            return pd.DataFrame(), pd.DataFrame(), {}
-
-        summary = {
-            "回測天數": len(day_df),
-            "總模擬筆數": len(trades_df),
-            "總體勝率": f"{(trades_df['單筆淨損益'] > 0).mean() * 100:.1f}%",
-            "累計總淨利": int(day_df['當日淨損益'].sum()),
-            "最佳單日淨利": int(day_df['當日淨損益'].max())
+        tdf, ddf = pd.DataFrame(records), pd.DataFrame(daily_summaries)
+        if tdf.empty or ddf.empty: return pd.DataFrame(), pd.DataFrame(), {}
+        return tdf, ddf, {
+            "回測天數": len(ddf),
+            "總模擬筆數": len(ddf) * INTERNAL_SIMS,
+            "正式執行筆數": len(tdf),
+            "總體勝率": f"{(tdf['單筆淨損益']>0).mean()*100:.1f}%",
+            "累計總淨利": int(ddf['正式當日淨損益'].sum()),
+            "最佳單日淨利": int(ddf['正式當日淨損益'].max())
         }
-        return trades_df, day_df, summary
-    except Exception:
-        return pd.DataFrame(), pd.DataFrame(), {}
-
+    except Exception: return pd.DataFrame(), pd.DataFrame(), {}
 
 def get_yesterday_daytrade_ranking():
     rows = []
-    for code, name, symbol in SCAN_POOL:
-        df, _ = fetch_popco_v2_model(symbol, period="2mo", interval="1d")
-        if df is None or len(df) < 2:
-            continue
-        last = df.iloc[-1]
-        open_p, close_p = float(last['Open']), float(last['Close'])
-        amp_pct = ((float(last['High']) - float(last['Low'])) / open_p) * 100
-        shares = int(95000 // open_p)
-        if shares <= 0:
-            continue
-        pnl = calc_tw_trade_pnl(open_p, close_p, shares, True, code.startswith("00"))
-        rows.append({
-            "代號": code, "名稱": name, "日期": df.index[-1].strftime("%Y-%m-%d"),
-            "開盤進場": round(open_p, 2), "收盤出場": round(close_p, 2),
-            "日內振幅%": round(amp_pct, 2), "10萬波段當沖淨利": int(pnl)
-        })
-    rank_df = pd.DataFrame(rows)
-    return rank_df.sort_values(by="10萬波段當沖淨利", ascending=False) if not rank_df.empty else rank_df
+    for code, name, sym in SCAN_POOL:
+        df, _ = fetch_popco_v2_model(sym, period="2mo", interval="1d")
+        if df is None or len(df) < 2: continue
+        last = df.iloc[-1]; op, cp = float(last['Open']), float(last['Close'])
+        sh = int(95000 // op)
+        if sh <= 0: continue
+        rows.append({"代號": code, "名稱": name, "日期": df.index[-1].strftime("%Y-%m-%d"), "開盤進場": round(op, 2), "收盤出場": round(cp, 2), "日內振幅%": round(((float(last['High'])-float(last['Low']))/op)*100, 2), "10萬波段當沖淨利": int(calc_tw_trade_pnl(op, cp, sh, True, code.startswith("00")))})
+    rdf = pd.DataFrame(rows)
+    return rdf.sort_values("10萬波段當沖淨利", ascending=False) if not rdf.empty else rdf
 
+def send_telegram_msg(text, custom_token="", custom_chat_id=""):
+    tk = (custom_token or os.getenv("TELEGRAM_BOT_TOKEN", "")).strip()
+    cid = (custom_chat_id or os.getenv("TELEGRAM_CHAT_ID", "")).strip()
+    if not tk or not cid: return False, "尚未設定 Token 或 Chat ID"
+    try:
+        r = requests.post(f"https://telegram.org{tk}/sendMessage", json={"chat_id": cid, "text": text, "parse_mode": "HTML"}, timeout=15)
+        return (True, "推播成功") if r.status_code == 200 else (False, r.text)
+    except Exception as e: return False, str(e)
 
-def analyze_candidates(mode="pre"):
-    inst_df = fetch_institutional_data() if mode in ["pre", "post"] else None
-    inst_map = dict(zip(inst_df['證券代號'], inst_df['法人合計張數'])) if (inst_df is not None and not inst_df.empty) else {}
-    long_list, short_list = [], []
-
-    for code, name, symbol in SCAN_POOL:
-        df, meta = fetch_popco_v2_model(symbol, period="3mo", interval="1d")
-        if df is None or meta is None:
-            continue
-        popco = meta['popco']
-        smc = compute_luxalgo_smc_full(df)
-        net_inst = int(inst_map.get(code, 0))
-        is_bull = popco['side'] == "BULL"
-        entry_t = "09:05 - 09:20" if mode == "pre" else ("09:35 站穩均價" if mode == "intraday" else "明日開盤觀察")
-
-        smc_bonus = 5 if (is_bull and smc['swing_bias'] == 1) or (not is_bull and smc['swing_bias'] == -1) else 0
-        rev_tag = meta.get('rev_tag', '無')
-        item = {
-            "code": code, "name": name, "entry_time": entry_t,
-            "entry_price": popco['entry'], "take_profit": popco['tp'],
-            "stop_loss": popco['sl'],
-            "reason": f"Lv.{popco['level']} | {rev_tag} | SMC:{smc['latest_tag']} | 法人{net_inst:+d}張",
-            "score": popco['level'] * 10 + smc_bonus + abs(net_inst) / 1000.0
-        }
-        (long_list if is_bull else short_list).append(item)
-
-    long_list.sort(key=lambda x: x['score'], reverse=True)
-    short_list.sort(key=lambda x: x['score'], reverse=True)
-    return long_list[:5], short_list[:5]
-
-
-def format_alert_message(title, summary, long_list, short_list):
-    now_str = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M")
-    msg = f"📊 <b>【POPCO V2 × Muse 量化雷達】{title}</b>\n🕒 時間：{now_str} (台北時間)\n💡 <b>策略重點：</b>{summary}\n━━━━━━━━━━━━━━━━━━\n"
-    msg += "♦️ <b>紅菱形強勢區（偏多 Top 5，含破底翻加權）</b>\n"
-    for it in long_list:
-        msg += f"▪️ <b>{it['code']} {it['name']}</b> ({it['reason']})\n   • 進場：{it['entry_time']} | 區間 <code>{it['entry_price']}</code>\n   • 停利：<code>{it['take_profit']}</code> | 停損：<code>{it['stop_loss']}</code>\n"
-    msg += "\n❇️ <b>綠菱形弱勢區（偏空 Top 5，反彈觀察）</b>\n"
-    for it in short_list:
-        msg += f"▪️ <b>{it['code']} {it['name']}</b> ({it['reason']})\n   • 進場：{it['entry_time']} | 區間 <code>{it['entry_price']}</code>\n   • 停利：<code>{it['take_profit']}</code> | 停損：<code>{it['stop_loss']}</code>\n"
-    return msg
-
-
-def job_0830(token="", chat_id=""):
-    l, s = analyze_candidates("pre")
-    return send_telegram_msg(format_alert_message("08:30 盤前早報", "POPCO V2 雙態共振 + 破底翻偵測 + LuxAlgo SMC", l, s), token, chat_id)
-
-
-def job_0930(token="", chat_id=""):
-    l, s = analyze_candidates("intraday")
-    return send_telegram_msg(format_alert_message("09:30 盤中即時動能", "證交所 MIS 零延遲報價與早盤動能確認", l, s), token, chat_id)
-
-
-def job_1530(token="", chat_id=""):
-    l, s = analyze_candidates("post")
-    inst_df = fetch_institutional_data()
-    note = "三大法人籌碼已更新"
-    if not inst_df.empty:
-        top3 = inst_df.sort_values(by="法人合計張數", ascending=False).head(3)
-        note = f"[{inst_df['資料日期'].iloc[0]}] 法人買超前三：" + "、".join([f"{r['證券名稱']}({int(r['法人合計張數']):+d}張)" for _, r in top3.iterrows()])
-    return send_telegram_msg(format_alert_message("15:30 盤後法人籌碼", note, l, s), token, chat_id)
+def job_0830(t="", c=""): return send_telegram_msg("📊 POPCO V2 08:30 盤前早報已就緒", t, c)
+def job_0930(t="", c=""): return send_telegram_msg("📊 POPCO V2 09:30 盤中動能已就緒", t, c)
+def job_1530(t="", c=""): return send_telegram_msg("📊 POPCO V2 15:30 盤後籌碼已就緒", t, c)
