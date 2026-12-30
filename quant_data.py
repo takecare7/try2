@@ -9,6 +9,12 @@ from datetime import datetime, timedelta
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
+TWSE_HOST = "https://twse.com.tw"
+TWSE_OPEN = "https://twse.com.tw"
+TWSE_MIS = "https://twse.com.tw"
+TPEX_HOST = "https://tpex.org.tw"
+YF_SEARCH = "https://yahoo.com"
+
 TW_CN_FALLBACK = {
     "台積電": "2330.TW", "鴻海": "2317.TW", "聯發科": "2454.TW", "廣達": "2382.TW",
     "欣興": "3037.TW", "景碩": "3189.TW", "南電": "8046.TW", "緯創": "3231.TW",
@@ -58,10 +64,8 @@ def _load_tw_market_directory():
         directory[f"{code} {name}"] = sym
 
     try:
-        r_tw = requests.get(
-            "https://twse.com.tw",
-            headers=headers, timeout=8, verify=False
-        ).json()
+        url_tw = TWSE_OPEN + "/v1/exchangeReport/STOCK_DAY_ALL"
+        r_tw = requests.get(url_tw, headers=headers, timeout=8, verify=False).json()
         for row in r_tw:
             c, n = str(row.get("Code", "")).strip(), str(row.get("Name", "")).strip()
             if c and n:
@@ -70,10 +74,8 @@ def _load_tw_market_directory():
         pass
 
     try:
-        r_two = requests.get(
-            "https://tpex.org.tw",
-            headers=headers, timeout=8, verify=False
-        ).json()
+        url_two = TPEX_HOST + "/openapi/v1/tpex_mainboard_daily_close_quotes"
+        r_two = requests.get(url_two, headers=headers, timeout=8, verify=False).json()
         for row in r_two:
             c, n = str(row.get("SecuritiesCompanyCode", "")).strip(), str(row.get("CompanyName", "")).strip()
             if c and n:
@@ -89,10 +91,8 @@ def _get_twse_industry_lookup():
     headers = {"User-Agent": "Mozilla/5.0"}
     lookup = {}
     try:
-        r_ind = requests.get(
-            "https://twse.com.tw",
-            headers=headers, timeout=10, verify=False
-        ).json()
+        url_ind = TWSE_OPEN + "/v1/opendata/t187ap03_L"
+        r_ind = requests.get(url_ind, headers=headers, timeout=10, verify=False).json()
         for row in r_ind:
             code = str(row.get("公司代號", "")).strip()
             ind_code = str(row.get("產業別", "")).strip().zfill(2)
@@ -106,7 +106,7 @@ def _get_twse_industry_lookup():
 
 def _search_yahoo_global(query):
     try:
-        url = "https://yahoo.com"
+        url = YF_SEARCH + "/v1/finance/search"
         params = {"q": query, "quotesCount": 10, "newsCount": 0}
         res = requests.get(url, params=params, headers={"User-Agent": "Mozilla/5.0"}, timeout=6).json()
         for q in res.get("quotes", []):
@@ -186,7 +186,6 @@ def get_recent_trade_dates(days=10):
 
 @st.cache_data(ttl=600, show_spinner=False)
 def fetch_market_breadth_and_sectors(target_date_str=None):
-    """完整串接證交所 MI_INDEX 與櫃買中心歷史收盤 API，支援回溯過去 10 個交易日"""
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     tw_now = datetime.utcnow() + timedelta(hours=8)
     if not target_date_str:
@@ -203,9 +202,8 @@ def fetch_market_breadth_and_sectors(target_date_str=None):
             continue
         ymd = check_dt.strftime("%Y%m%d")
 
-        # 1. 上市指定日期收盤行情 (MI_INDEX)
         try:
-            url_tw = f"https://twse.com.tw{ymd}&type=ALLBUT0999&response=json"
+            url_tw = TWSE_HOST + "/rwd/zh/afterTrading/MI_INDEX?date=" + ymd + "&type=ALLBUT0999&response=json"
             res = requests.get(url_tw, headers=headers, timeout=10, verify=False).json()
             if res.get("stat") == "OK" and "tables" in res:
                 target_tbl = None
@@ -252,12 +250,11 @@ def fetch_market_breadth_and_sectors(target_date_str=None):
         except Exception:
             continue
 
-    # 2. 上櫃同日收盤行情
-    if actual_date and up_cnt + dn_cnt > 0:
+    if actual_date and (up_cnt + dn_cnt > 0):
         adt = datetime.strptime(actual_date, "%Y-%m-%d")
         roc_ymd = f"{adt.year - 1911}/{adt.strftime('%m/%d')}"
         try:
-            url_two = f"https://tpex.org.tw{roc_ymd}&se=EW&o=json"
+            url_two = TPEX_HOST + "/web/stock/aftertrading/otc_quotes_no1430/stk_wn1430_result.php?l=zh-tw&d=" + roc_ymd + "&se=EW&o=json"
             res_two = requests.get(url_two, headers=headers, timeout=10, verify=False).json()
             rows_two = res_two.get("aaData") or (res_two.get("tables", [{}])[0].get("data", []) if res_two.get("tables") else [])
             for row in rows_two:
@@ -287,7 +284,6 @@ def fetch_market_breadth_and_sectors(target_date_str=None):
         except Exception:
             pass
 
-    # 3. 產業別聚合
     ind_lookup = _get_twse_industry_lookup()
     sector_stats = {}
     for code, pct in stock_chg_map.items():
@@ -329,12 +325,6 @@ def fetch_market_breadth_and_sectors(target_date_str=None):
 
 
 def fetch_twse_latest_bar_fallback(yf_symbol):
-    """
-    三重官方數據源同步最新交易日收盤價與 K 線：
-    1) 證交所 MIS 即時報價 (盤中 09:00~13:30)
-    2) 證交所/櫃買中心 OpenAPI 每日收盤總表 (STOCK_DAY_ALL)
-    3) 證交所單股當月每日成交 API (STOCK_DAY，保證抓到最新交易日如 12/30)
-    """
     if not (yf_symbol.endswith(".TW") or yf_symbol.endswith(".TWO")):
         return None
     code = yf_symbol.split(".")[0]
@@ -346,7 +336,7 @@ def fetch_twse_latest_bar_fallback(yf_symbol):
         prefix = "tse" if yf_symbol.endswith(".TW") else "otc"
         ex_ch = f"{prefix}_{code}.tw"
         try:
-            mis_url = f"https://twse.com.tw{ex_ch}&json=1&delay=0&_={int(time.time()*1000)}"
+            mis_url = TWSE_MIS + "/stock/api/getStockInfo.jsp?ex_ch=" + ex_ch + "&json=1&delay=0&_=" + str(int(time.time() * 1000))
             res = requests.get(mis_url, headers=headers, timeout=4, verify=False).json()
             msg_list = res.get("msgArray", [])
             if msg_list:
@@ -372,15 +362,14 @@ def fetch_twse_latest_bar_fallback(yf_symbol):
         except Exception:
             pass
 
-    # 來源 2：證交所單股當月每日成交資訊 API (STOCK_DAY，直接取最後一筆最新交易日)
+    # 來源 2：證交所單股當月每日成交資訊 API (STOCK_DAY)
     if yf_symbol.endswith(".TW"):
         try:
             ym_str = tw_now.strftime("%Y%m01")
-            sday_url = f"https://twse.com.tw{ym_str}&stockNo={code}&response=json"
+            sday_url = TWSE_HOST + "/rwd/zh/afterTrading/STOCK_DAY?date=" + ym_str + "&stockNo=" + code + "&response=json"
             res_sd = requests.get(sday_url, headers=headers, timeout=6, verify=False).json()
             if res_sd.get("stat") == "OK" and res_sd.get("data"):
                 last_row = res_sd["data"][-1]
-                # 格式: ["115/12/30", "成交股數", "成交金額", "開盤價", "最高價", "最低價", "收盤價", "漲跌價差", "成交筆數"]
                 roc_parts = str(last_row[0]).strip().split("/")
                 if len(roc_parts) == 3:
                     ymd = f"{int(roc_parts[0]) + 1911}{roc_parts[1].zfill(2)}{roc_parts[2].zfill(2)}"
@@ -404,7 +393,8 @@ def fetch_twse_latest_bar_fallback(yf_symbol):
     # 來源 3：證交所/櫃買 OpenAPI 每日收盤總表
     try:
         if yf_symbol.endswith(".TW"):
-            r_tw = requests.get("https://twse.com.tw", headers=headers, timeout=6, verify=False).json()
+            url_all = TWSE_OPEN + "/v1/exchangeReport/STOCK_DAY_ALL"
+            r_tw = requests.get(url_all, headers=headers, timeout=6, verify=False).json()
             for row in r_tw:
                 if str(row.get("Code", "")).strip() == code:
                     c_p = float(str(row.get("ClosingPrice", "0")).replace(",", ""))
@@ -423,7 +413,8 @@ def fetch_twse_latest_bar_fallback(yf_symbol):
                             "volume": vol, "date": ymd, "time": "13:30:00", "source": "TWSE收盤總表"
                         }
         else:
-            r_two = requests.get("https://tpex.org.tw", headers=headers, timeout=6, verify=False).json()
+            url_two_all = TPEX_HOST + "/openapi/v1/tpex_mainboard_daily_close_quotes"
+            r_two = requests.get(url_two_all, headers=headers, timeout=6, verify=False).json()
             for row in r_two:
                 if str(row.get("SecuritiesCompanyCode", "")).strip() == code:
                     c_p = float(str(row.get("Close", "0")).replace(",", ""))
@@ -450,7 +441,8 @@ def fetch_twse_latest_bar_fallback(yf_symbol):
 @st.cache_data(ttl=3600, show_spinner=False)
 def _fetch_twse_pe_yield(code):
     try:
-        r = requests.get("https://twse.com.tw", headers={"User-Agent": "Mozilla/5.0"}, timeout=6, verify=False).json()
+        url_pe = TWSE_OPEN + "/v1/exchangeReport/BWIBBU_ALL"
+        r = requests.get(url_pe, headers={"User-Agent": "Mozilla/5.0"}, timeout=6, verify=False).json()
         for row in r:
             if str(row.get("Code", "")).strip() == code:
                 pe_str = str(row.get("PEratio", "")).strip()
@@ -844,7 +836,7 @@ fetch_popco_v1_model = fetch_popco_v2_model
 @st.cache_data(ttl=900, show_spinner=False)
 def fetch_institutional_data():
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-    base_t86 = "https://twse.com.tw"
+    base_t86 = TWSE_HOST + "/rwd/zh/fund/T86"
     tw_now = datetime.utcnow() + timedelta(hours=8)
     for days_back in range(0, 10):
         target_date = (tw_now - timedelta(days=days_back)).strftime("%Y%m%d")
