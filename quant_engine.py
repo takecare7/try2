@@ -1,4 +1,4 @@
-import os, requests, pytz, numpy as np, pandas as pd, yfinance as yf
+import os, math, requests, pytz, numpy as np, pandas as pd, yfinance as yf
 from datetime import datetime
 from quant_data import fetch_popco_v2_model, fetch_institutional_data
 
@@ -129,13 +129,21 @@ def _gen_intraday_path(rng, op, hp, lp, cp, steps=180):
     noise -= np.linspace(0, noise[-1], steps + 1)
     return np.clip(op + (cp - op) * t + wave + noise, lp, hp)
 
-def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=100000, trades_per_day=100, fee_discount=0.28):
-    """✅ 嚴格整張當沖 (1張 = 1,000股，絕無零股)：每天內部回測 100 次 ➔ 正式當沖上限 10 次"""
+def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=150000, trades_per_day=100, fee_discount=0.28):
+    """✅ 嚴格整張當沖 (1張 = 1,000股，絕無零股)：自動匹配 1 張最低所需本金，內部回測 100 次 ➔ 正式當沖 ≤ 10 次"""
     try:
-        df, _ = fetch_popco_v2_model(symbol, period=period, interval="1d")
-        if df is None or len(df) < 3: return pd.DataFrame(), pd.DataFrame(), {}
+        df_all, _ = fetch_popco_v2_model(symbol, period="6mo", interval="1d")
+        if df_all is None or len(df_all) < 3: return pd.DataFrame(), pd.DataFrame(), {}
+        slice_n = 22 if period == "1mo" else (65 if period == "3mo" else len(df_all))
+        df = df_all.tail(max(slice_n, 10)).copy()
+
         is_etf = symbol.startswith("00")
-        LOT_SHARES = 1000  # 台股當沖嚴格以 1 張 (1,000 股) 為單位，無零股
+        LOT_SHARES = 1000  # 嚴格 1 張 = 1,000 股，無零股
+        max_px = float(df['High'].max())
+        min_req_cap = int(math.ceil((max_px * LOT_SHARES * 1.05) / 10000.0) * 10000)
+        eff_cap = max(int(daily_capital), min_req_cap)
+        cap_note = f"ℹ️ 該標的期間最高價 {max_px:.1f} 元，買進 1 張 (1,000股) 至少需 {min_req_cap:,} 元；系統已自動以每日 {eff_cap:,} 元整張保證金執行模擬（絕無零股）。" if eff_cap > daily_capital else f"✅ 每日重置本金 {eff_cap:,} 元足以支應 1 張 (1,000股) 整張當沖。"
+
         records, daily_summaries = [], []
         rng = np.random.default_rng(42)
         INTERNAL_SIMS, LIVE_MAX_TRADES = 100, 10
@@ -144,10 +152,10 @@ def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=
             d_str = df.index[i].strftime("%Y-%m-%d")
             prev, curr = df.iloc[i-1], df.iloc[i]
             op, hp, lp, cp = float(curr['Open']), float(curr['High']), float(curr['Low']), float(curr['Close'])
-            if hp == lp or op <= 0: continue
+            if hp <= lp or op <= 0: continue
             bull_bias = (int(prev['ST10_Trend']) == 1) and bool(prev['Kernel_Bull'])
 
-            # 內部 100 次整張 (1,000股) 路徑回測
+            # 第一階段：內部執行 100 次整張 (1,000股) 路徑回測
             sim_wins = 0
             for _ in range(INTERNAL_SIMS):
                 sp_path = _gen_intraday_path(rng, op, hp, lp, cp, steps=120)
@@ -157,20 +165,19 @@ def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=
                 if pnl0 > 0: sim_wins += 1
             sim_win_rate = round((sim_wins / INTERNAL_SIMS) * 100, 1)
 
-            # 正式實戰當沖（嚴格 1 張 = 1,000 股，每日上限 10 次）
+            # 第二階段：正式實戰整張當沖（1張 = 1,000股，每日上限 10 次）
             live_path = _gen_intraday_path(rng, op, hp, lp, cp, steps=240)
-            cap, day_pnl, day_wins, live_cnt = daily_capital, 0, 0, 0
+            cap, day_pnl, day_wins, live_cnt = eff_cap, 0, 0, 0
             idx = 0
             while idx < 235 and live_cnt < LIVE_MAX_TRADES:
-                if day_pnl <= -daily_capital * 0.03: break
+                if day_pnl <= -eff_cap * 0.03: break
                 p_in, tick = _snap_tw_tick(float(live_path[idx]))
-                # 檢查本金是否足夠買進 1 張 (1,000股)，不足則不進行零股交易
                 if p_in * LOT_SHARES > cap:
-                    idx += 5
+                    idx += 3
                     continue
                 p_next, _ = _snap_tw_tick(float(live_path[idx + 2]))
                 est_cost = max(20, int(p_in * LOT_SHARES * 0.001425 * fee_discount)) * 2 + int(p_in * LOT_SHARES * (0.001 if is_etf else 0.0015))
-                min_edge = (est_cost / LOT_SHARES) * 1.2
+                min_edge = (est_cost / LOT_SHARES) * 1.15
 
                 mom = p_next - p_in
                 if abs(mom) < max(tick, min_edge):
@@ -201,18 +208,11 @@ def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=
                 idx = hold_end + 3
 
             if live_cnt > 0:
-                daily_summaries.append({
-                    "交易日": d_str,
-                    "內部回測次數": f"{INTERNAL_SIMS} 次 (推演勝率 {sim_win_rate}%)",
-                    "正式當沖次數": f"{live_cnt} / {LIVE_MAX_TRADES} 次 (1張/次)",
-                    "正式當日勝率": f"{(day_wins/live_cnt)*100:.1f}%",
-                    "正式當日淨損益": int(day_pnl),
-                    "日終餘額(隔日重置)": int(cap)
-                })
+                daily_summaries.append({"交易日": d_str, "內部回測次數": f"{INTERNAL_SIMS} 次 (勝率 {sim_win_rate}%)", "正式當沖次數": f"{live_cnt} / {LIVE_MAX_TRADES} 次 (1張/次)", "正式當日勝率": f"{(day_wins/live_cnt)*100:.1f}%", "正式當日淨損益": int(day_pnl), "日終餘額(隔日重置)": int(cap)})
 
         tdf, ddf = pd.DataFrame(records), pd.DataFrame(daily_summaries)
         if tdf.empty or ddf.empty: return pd.DataFrame(), pd.DataFrame(), {}
-        return tdf, ddf, {"回測天數": len(ddf), "總模擬筆數": len(ddf) * INTERNAL_SIMS, "正式執行筆數": len(tdf), "總體勝率": f"{(tdf['單筆淨損益']>0).mean()*100:.1f}%", "累計總淨利": int(ddf['正式當日淨損益'].sum()), "最佳單日淨利": int(ddf['正式當日淨損益'].max())}
+        return tdf, ddf, {"cap_note": cap_note, "回測天數": len(ddf), "總模擬筆數": len(ddf) * INTERNAL_SIMS, "正式執行筆數": len(tdf), "總體勝率": f"{(tdf['單筆淨損益']>0).mean()*100:.1f}%", "累計總淨利": int(ddf['正式當日淨損益'].sum()), "最佳單日淨利": int(ddf['正式當日淨利'].max())}
     except Exception: return pd.DataFrame(), pd.DataFrame(), {}
 
 def get_yesterday_daytrade_ranking():
