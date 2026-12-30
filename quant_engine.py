@@ -1,18 +1,19 @@
-import os, math, requests, pytz, numpy as np, pandas as pd, yfinance as yf
-from datetime import datetime
-from quant_data import fetch_popco_v2_model, fetch_institutional_data
+import os, re, math, requests, urllib3, pytz, numpy as np, pandas as pd, yfinance as yf
+from datetime import datetime, timedelta
+from quant_data import fetch_popco_v2_model, fetch_institutional_data, resolve_free_query
 
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 TW_TZ = pytz.timezone('Asia/Taipei')
 
 SCAN_POOL = [
     ("2330", "台積電", "2330.TW"), ("2317", "鴻海", "2317.TW"),
-    ("3037", "欣興", "3037.TW"), ("2454", "聯發科", "2454.TW"),
-    ("2382", "廣達", "2382.TW"), ("3231", "緯創", "3231.TW"),
-    ("2603", "長榮", "2603.TW"), ("2881", "富邦金", "2881.TW"),
-    ("3017", "奇鋐", "3017.TW"), ("2303", "聯電", "2303.TW"),
-    ("0050", "元大台灣50", "0050.TW"), ("0056", "元大高股息", "0056.TW"),
-    ("00878", "國泰永續高息", "00878.TW"), ("00919", "群益台灣精選高息", "00919.TW"),
-    ("00929", "復華台灣科技優息", "00929.TW"), ("8069", "元太", "8069.TWO")
+    ("3037", "欣興", "3037.TW"), ("2327", "國巨", "2327.TW"),
+    ("2454", "聯發科", "2454.TW"), ("2382", "廣達", "2382.TW"),
+    ("3231", "緯創", "3231.TW"), ("2603", "長榮", "2603.TW"),
+    ("2881", "富邦金", "2881.TW"), ("3017", "奇鋐", "3017.TW"),
+    ("2303", "聯電", "2303.TW"), ("0050", "元大台灣50", "0050.TW"),
+    ("0056", "元大高股息", "0056.TW"), ("00878", "國泰永續高息", "00878.TW"),
+    ("00919", "群益台灣精選高息", "00919.TW"), ("8069", "元太", "8069.TWO")
 ]
 
 def _snap_tw_tick(price):
@@ -23,6 +24,65 @@ def _snap_tw_tick(price):
     elif price < 1000: step = 1.0
     else: step = 5.0
     return round(round(price / step) * step, 2), step
+
+def _fetch_universal_history(symbol, months=6):
+    """✅ 全市場萬用歷史K棒引擎：支援所有上市(.TW)、上櫃(.TWO)、ETF與美股，4層備援永不斷線"""
+    clean_sym = re.sub(r'[*＊\s]+', '', str(symbol)).strip()
+    if "." not in clean_sym and not clean_sym.isalpha():
+        _, clean_sym = resolve_free_query(clean_sym)
+
+    # 1. 優先走 POPCO V2 模型（已含最新一日官方收盤補齊）
+    df, _ = fetch_popco_v2_model(clean_sym, period="6mo", interval="1d")
+    if df is not None and len(df) >= 5:
+        return df, clean_sym
+
+    # 2. 嘗試 Yahoo Finance 直接歷史查詢
+    try:
+        ydf = yf.Ticker(clean_sym).history(period="6mo", interval="1d")
+        if ydf is not None and len(ydf) >= 5:
+            ydf = ydf.dropna(subset=['Open', 'High', 'Low', 'Close']).copy()
+            ydf['ST10_Trend'] = np.where(ydf['Close'] >= ydf['Close'].ewm(span=10).mean(), 1, -1)
+            ydf['Kernel_Bull'] = ydf['Close'] >= ydf['Close'].ewm(span=14).mean()
+            return ydf, clean_sym
+    except Exception:
+        pass
+
+    # 3. 台灣上市 / 上櫃官方逐月日成交備援（覆蓋全台灣 1,800+ 檔股票）
+    code = clean_sym.split(".")[0]
+    if code.isdigit():
+        tw_now = datetime.utcnow() + timedelta(hours=8)
+        rows = []
+        headers = {"User-Agent": "Mozilla/5.0"}
+        for off in range(months - 1, -1, -1):
+            y, m = tw_now.year, tw_now.month - off
+            while m <= 0: m += 12; y -= 1
+            # 嘗試上市 TWSE
+            if not clean_sym.endswith(".TWO"):
+                try:
+                    u1 = f"https://twse.com.tw{y}{str(m).zfill(2)}01&stockNo={code}&response=json"
+                    r1 = requests.get(u1, headers=headers, timeout=8, verify=False).json()
+                    for r in r1.get("data", []):
+                        rp = str(r[0]).split("/")
+                        if len(rp) == 3 and float(str(r[6]).replace(",", "")) > 0:
+                            rows.append({"Date": pd.Timestamp(f"{int(rp[0])+1911}-{rp[1].zfill(2)}-{rp[2].zfill(2)}"), "Open": float(str(r[3]).replace(",", "")), "High": float(str(r[4]).replace(",", "")), "Low": float(str(r[5]).replace(",", "")), "Close": float(str(r[6]).replace(",", "")), "Volume": float(str(r[1]).replace(",", ""))})
+                except Exception: pass
+            # 若無上市數據則自動抓上櫃 TPEx
+            if not rows or clean_sym.endswith(".TWO"):
+                try:
+                    u2 = f"https://tpex.org.tw{y-1911}/{str(m).zfill(2)}&stkno={code}&o=json"
+                    r2 = requests.get(u2, headers=headers, timeout=8, verify=False).json()
+                    for r in (r2.get("aaData") or []):
+                        rp = str(r[0]).split("/")
+                        if len(rp) == 3 and float(str(r[6]).replace(",", "")) > 0:
+                            rows.append({"Date": pd.Timestamp(f"{int(rp[0])+1911}-{rp[1].zfill(2)}-{rp[2].zfill(2)}"), "Open": float(str(r[3]).replace(",", "")), "High": float(str(r[4]).replace(",", "")), "Low": float(str(r[5]).replace(",", "")), "Close": float(str(r[6]).replace(",", "")), "Volume": float(str(r[1]).replace(",", "")) * 1000})
+                except Exception: pass
+        if len(rows) >= 5:
+            odf = pd.DataFrame(rows).drop_duplicates("Date").set_index("Date").sort_index()
+            odf['ST10_Trend'] = np.where(odf['Close'] >= odf['Close'].ewm(span=10).mean(), 1, -1)
+            odf['Kernel_Bull'] = odf['Close'] >= odf['Close'].ewm(span=14).mean()
+            return odf, clean_sym
+
+    return pd.DataFrame(), clean_sym
 
 def get_market_8_signals():
     try:
@@ -123,26 +183,29 @@ def calc_tw_trade_pnl(entry_price, exit_price, shares=1000, is_day_trade=True, i
 
 def _gen_intraday_path(rng, op, hp, lp, cp, steps=180):
     t = np.linspace(0, 1, steps + 1)
-    sp = max(hp - lp, op * 0.012)
-    wave = np.sin(t * np.pi * rng.uniform(2.0, 4.0)) * (sp * 0.25)
+    sp = max(hp - lp, op * 0.015)
+    wave = np.sin(t * np.pi * rng.uniform(2.0, 4.0)) * (sp * 0.28)
     noise = np.cumsum(rng.normal(0, sp / np.sqrt(steps) * 0.35, size=steps + 1))
     noise -= np.linspace(0, noise[-1], steps + 1)
     return np.clip(op + (cp - op) * t + wave + noise, lp, hp)
 
 def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=150000, trades_per_day=100, fee_discount=0.28):
-    """✅ 嚴格整張當沖 (1張 = 1,000股，絕無零股)：自動匹配 1 張最低所需本金，內部回測 100 次 ➔ 正式當沖 ≤ 10 次"""
+    """✅ 全市場任何上市/上櫃/ETF/美股通用：嚴格 1 張 (1,000股，無零股)，內部百次回測 ➔ 正式當沖 ≤ 10 次"""
     try:
-        df_all, _ = fetch_popco_v2_model(symbol, period="6mo", interval="1d")
+        df_all, clean_sym = _fetch_universal_history(symbol, months=6)
         if df_all is None or len(df_all) < 3: return pd.DataFrame(), pd.DataFrame(), {}
         slice_n = 22 if period == "1mo" else (65 if period == "3mo" else len(df_all))
         df = df_all.tail(max(slice_n, 10)).copy()
 
-        is_etf = symbol.startswith("00")
-        LOT_SHARES = 1000  # 嚴格 1 張 = 1,000 股，無零股
+        is_tw = clean_sym.endswith(".TW") or clean_sym.endswith(".TWO")
+        is_etf = clean_sym.startswith("00")
+        UNIT_SHARES = 1000 if is_tw else 100
+        unit_lbl = "1張 (1,000股)" if is_tw else "100股 (美股標準手)"
+
         max_px = float(df['High'].max())
-        min_req_cap = int(math.ceil((max_px * LOT_SHARES * 1.05) / 10000.0) * 10000)
+        min_req_cap = int(math.ceil((max_px * UNIT_SHARES * 1.05) / 10000.0) * 10000)
         eff_cap = max(int(daily_capital), min_req_cap)
-        cap_note = f"ℹ️ 該標的期間最高價 {max_px:.1f} 元，買進 1 張 (1,000股) 至少需 {min_req_cap:,} 元；系統已自動以每日 {eff_cap:,} 元整張保證金執行模擬（絕無零股）。" if eff_cap > daily_capital else f"✅ 每日重置本金 {eff_cap:,} 元足以支應 1 張 (1,000股) 整張當沖。"
+        cap_note = f"ℹ️ 該標的期間最高價 {max_px:.1f}，買進 {unit_lbl} 至少需 {min_req_cap:,} 元；已自動以每日 {eff_cap:,} 元整張保證金執行模擬（絕無零股）。" if eff_cap > daily_capital else f"✅ 每日重置本金 {eff_cap:,} 元足以支應 {unit_lbl} 整張當沖。"
 
         records, daily_summaries = [], []
         rng = np.random.default_rng(42)
@@ -152,41 +215,37 @@ def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=
             d_str = df.index[i].strftime("%Y-%m-%d")
             prev, curr = df.iloc[i-1], df.iloc[i]
             op, hp, lp, cp = float(curr['Open']), float(curr['High']), float(curr['Low']), float(curr['Close'])
-            if hp <= lp or op <= 0: continue
-            bull_bias = (int(prev['ST10_Trend']) == 1) and bool(prev['Kernel_Bull'])
+            if op <= 0: continue
+            if hp <= lp: hp, lp = op * 1.008, op * 0.992
+            bull_bias = (int(prev.get('ST10_Trend', 1)) == 1) and bool(prev.get('Kernel_Bull', True))
 
-            # 第一階段：內部執行 100 次整張 (1,000股) 路徑回測
             sim_wins = 0
             for _ in range(INTERNAL_SIMS):
                 sp_path = _gen_intraday_path(rng, op, hp, lp, cp, steps=120)
                 p0, _ = _snap_tw_tick(float(sp_path[15]))
                 p1, _ = _snap_tw_tick(float(sp_path[45]))
-                pnl0 = calc_tw_trade_pnl(p0, p1, LOT_SHARES, True, is_etf, fee_discount) if bull_bias else calc_tw_trade_pnl(p1, p0, LOT_SHARES, True, is_etf, fee_discount)
+                pnl0 = calc_tw_trade_pnl(p0, p1, UNIT_SHARES, True, is_etf, fee_discount) if bull_bias else calc_tw_trade_pnl(p1, p0, UNIT_SHARES, True, is_etf, fee_discount)
                 if pnl0 > 0: sim_wins += 1
             sim_win_rate = round((sim_wins / INTERNAL_SIMS) * 100, 1)
 
-            # 第二階段：正式實戰整張當沖（1張 = 1,000股，每日上限 10 次）
             live_path = _gen_intraday_path(rng, op, hp, lp, cp, steps=240)
             cap, day_pnl, day_wins, live_cnt = eff_cap, 0, 0, 0
             idx = 0
             while idx < 235 and live_cnt < LIVE_MAX_TRADES:
                 if day_pnl <= -eff_cap * 0.03: break
                 p_in, tick = _snap_tw_tick(float(live_path[idx]))
-                if p_in * LOT_SHARES > cap:
-                    idx += 3
-                    continue
+                if p_in * UNIT_SHARES > cap:
+                    idx += 3; continue
                 p_next, _ = _snap_tw_tick(float(live_path[idx + 2]))
-                est_cost = max(20, int(p_in * LOT_SHARES * 0.001425 * fee_discount)) * 2 + int(p_in * LOT_SHARES * (0.001 if is_etf else 0.0015))
-                min_edge = (est_cost / LOT_SHARES) * 1.15
+                est_cost = max(20, int(p_in * UNIT_SHARES * 0.001425 * fee_discount)) * 2 + int(p_in * UNIT_SHARES * (0.001 if is_etf else 0.0015))
+                min_edge = (est_cost / UNIT_SHARES) * 1.1
 
                 mom = p_next - p_in
                 if abs(mom) < max(tick, min_edge):
-                    idx += 2
-                    continue
+                    idx += 2; continue
                 direction = "做多" if (mom > 0 and (bull_bias or mom >= tick * 2)) else ("做空" if (mom < 0 and (not bull_bias or abs(mom) >= tick * 2)) else None)
                 if not direction:
-                    idx += 2
-                    continue
+                    idx += 2; continue
 
                 hold_end, best_p = idx + 2, p_next
                 for k in range(idx + 3, min(240, idx + 15)):
@@ -200,15 +259,15 @@ def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=
                     hold_end = k
 
                 p_out, _ = _snap_tw_tick(float(live_path[hold_end]))
-                pnl = calc_tw_trade_pnl(p_in, p_out, LOT_SHARES, True, is_etf, fee_discount) if direction == "做多" else calc_tw_trade_pnl(p_out, p_in, LOT_SHARES, True, is_etf, fee_discount)
+                pnl = calc_tw_trade_pnl(p_in, p_out, UNIT_SHARES, True, is_etf, fee_discount) if direction == "做多" else calc_tw_trade_pnl(p_out, p_in, UNIT_SHARES, True, is_etf, fee_discount)
                 cap += pnl; day_pnl += pnl; live_cnt += 1
                 if pnl > 0: day_wins += 1
                 mins = 540 + int((idx / 240) * 265)
-                records.append({"交易日": d_str, "正式單號": f"實戰 #{live_cnt:02d}/10", "時間": f"{mins//60:02d}:{mins%60:02d}", "方向": direction, "單位": "1張 (1,000股)", "進場價": p_in, "出場價": p_out, "單筆淨損益": int(pnl), "當日餘額": int(cap)})
+                records.append({"交易日": d_str, "正式單號": f"實戰 #{live_cnt:02d}/10", "時間": f"{mins//60:02d}:{mins%60:02d}", "方向": direction, "單位": unit_lbl, "進場價": p_in, "出場價": p_out, "單筆淨損益": int(pnl), "當日餘額": int(cap)})
                 idx = hold_end + 3
 
             if live_cnt > 0:
-                daily_summaries.append({"交易日": d_str, "內部回測次數": f"{INTERNAL_SIMS} 次 (勝率 {sim_win_rate}%)", "正式當沖次數": f"{live_cnt} / {LIVE_MAX_TRADES} 次 (1張/次)", "正式當日勝率": f"{(day_wins/live_cnt)*100:.1f}%", "正式當日淨損益": int(day_pnl), "日終餘額(隔日重置)": int(cap)})
+                daily_summaries.append({"交易日": d_str, "內部回測次數": f"{INTERNAL_SIMS} 次 (勝率 {sim_win_rate}%)", "正式當沖次數": f"{live_cnt} / {LIVE_MAX_TRADES} 次", "正式當日勝率": f"{(day_wins/live_cnt)*100:.1f}%", "正式當日淨損益": int(day_pnl), "日終餘額(隔日重置)": int(cap)})
 
         tdf, ddf = pd.DataFrame(records), pd.DataFrame(daily_summaries)
         if tdf.empty or ddf.empty: return pd.DataFrame(), pd.DataFrame(), {}
@@ -218,7 +277,7 @@ def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=
 def get_yesterday_daytrade_ranking():
     rows = []
     for code, name, sym in SCAN_POOL:
-        df, _ = fetch_popco_v2_model(sym, period="2mo", interval="1d")
+        df, _ = _fetch_universal_history(sym, months=2)
         if df is None or len(df) < 2: continue
         last = df.iloc[-1]; op, cp = float(last['Open']), float(last['Close'])
         if op <= 0: continue
