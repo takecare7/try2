@@ -5,7 +5,12 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import pytz
 from apscheduler.schedulers.background import BackgroundScheduler
-from quant_data import resolve_free_query, fetch_popco_v1_model, fetch_institutional_data
+from quant_data import (
+    resolve_free_query,
+    fetch_popco_v2_model,
+    fetch_institutional_data,
+    fetch_market_breadth_and_sectors
+)
 from quant_engine import (
     compute_luxalgo_smc_full,
     run_daily_100_trades_backtest,
@@ -16,7 +21,7 @@ from quant_engine import (
     job_1530
 )
 
-st.set_page_config(page_title="POPCO V1 × Muse AI 全球量化戰情室", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="POPCO V2 × Muse AI 全球量化戰情室", layout="wide", initial_sidebar_state="collapsed")
 
 # --- 手機與電腦雙版自適應白色主題 CSS ---
 st.markdown("""
@@ -71,6 +76,18 @@ st.markdown("""
         word-break: break-word;
         line-height: 1.3;
     }
+    .breadth-box {
+        background: #f8fafc;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        padding: 10px 14px;
+        margin-bottom: 10px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+    }
     .muse-box {
         background-color: #f8fafc;
         border: 1px solid #cbd5e1;
@@ -107,10 +124,42 @@ start_scheduler()
 # --- 標題列與 0 延遲即時刷新按鈕 ---
 col_t1, col_t2 = st.columns([4, 1])
 with col_t1:
-    st.title("🚀 POPCO V1 × Muse AI — 零延遲量化戰情室")
+    st.title("🚀 POPCO V2 × Muse AI — 零延遲雙態量化戰情室")
 with col_t2:
     if st.button("⚡ 0延遲即時刷新", use_container_width=True):
+        fetch_market_breadth_and_sectors.clear()
         st.rerun()
+
+# --- 小格子：最新上漲家數(漲停家數) / 下跌家數(跌停家數) ---
+breadth = fetch_market_breadth_and_sectors()
+st.markdown(f"""
+<div class="breadth-box">
+    <div>
+        <span style="font-size:0.85rem; color:#475569; font-weight:700;">📊 全市場最新漲跌家數（上市＋上櫃）：</span>
+        <span style="color:#dc2626; font-weight:800; font-size:1.05rem;">🔴 上漲 {breadth['up_cnt']} 家（漲停 {breadth['limit_up_cnt']} 家）</span>
+        <span style="margin: 0 8px; color:#94a3b8;">｜</span>
+        <span style="color:#16a34a; font-weight:800; font-size:1.05rem;">🟢 下跌 {breadth['dn_cnt']} 家（跌停 {breadth['limit_dn_cnt']} 家）</span>
+        <span style="margin: 0 8px; color:#94a3b8;">｜</span>
+        <span style="color:#64748b; font-size:0.88rem;">平盤 {breadth['flat_cnt']} 家</span>
+    </div>
+</div>
+""", unsafe_allow_html=True)
+
+# --- 列表：最新上漲產業別 / 下跌產業別 ---
+with st.expander("🏭 查看【最新上漲產業別 / 下跌產業別】即時輪動排行", expanded=False):
+    col_s1, col_s2 = st.columns(2)
+    with col_s1:
+        st.markdown("#### 🔴 最新上漲產業別（強勢資金流入）")
+        if not breadth["up_sectors"].empty:
+            st.dataframe(breadth["up_sectors"], use_container_width=True, hide_index=True)
+        else:
+            st.info("目前無上漲產業數據")
+    with col_s2:
+        st.markdown("#### 🟢 最新下跌產業別（弱勢資金流出）")
+        if not breadth["dn_sectors"].empty:
+            st.dataframe(breadth["dn_sectors"], use_container_width=True, hide_index=True)
+        else:
+            st.info("目前無下跌產業數據")
 
 # --- Muse AI 大盤方向即時 8 訊號燈號看板 ---
 mkt_8 = get_market_8_signals()
@@ -126,7 +175,7 @@ if mkt_8.get("signals"):
 c1, c2, c3 = st.columns([2.4, 1, 1.1])
 with c1:
     user_query = st.text_input(
-        "🔍 自由查詢台股 & 美股任何個股/ETF（支援中文名稱或代號，無限制）",
+        "🔍 自由查詢台股 & 美股任何個股/ETF（支援中文名稱或代號，如：欣興、3037）",
         value="欣興",
         placeholder="台股輸入：欣興、鴻海、3037、00919 ｜ 美股輸入：NVDA、AAPL、TSLA、輝達..."
     )
@@ -148,7 +197,7 @@ display_label, yf_symbol = resolve_free_query(user_query)
 
 # --- 側邊欄：圖層開關 & Telegram Token 設定與測試 ---
 with st.sidebar:
-    st.header("📐 POPCO V1 & LuxAlgo SMC 圖層控制")
+    st.header("📐 POPCO V2 & LuxAlgo SMC 圖層控制")
     show_diamonds = st.checkbox("K線圖顯示關鍵轉折菱形標記", value=True)
     show_st10 = st.checkbox("Supertrend 短線 (ATR 10) [紅多綠空]", value=True)
     show_st50 = st.checkbox("Supertrend 中波段 (ATR 50) [紅多綠空]", value=True)
@@ -178,15 +227,15 @@ with st.sidebar:
         st.success(msg) if ok else st.error(msg)
 
 tab1, tab2, tab3, tab4 = st.tabs([
-    "📊 POPCO V1 × Muse 戰情圖",
+    "📊 POPCO V2 × Muse 戰情圖",
     "⚡ 每日10萬(百筆當沖回測)",
     "🔥 昨日當沖排行",
     "🏦 三大法人雷達"
 ])
 
-# === 分頁 1：POPCO V1 × Muse AI 全功能 K 線圖 ===
+# === 分頁 1：POPCO V2 × Muse AI 全功能 K 線圖 ===
 with tab1:
-    df, meta = fetch_popco_v1_model(yf_symbol, period=period, interval=interval)
+    df, meta = fetch_popco_v2_model(yf_symbol, period=period, interval=interval)
 
     if df is not None and meta is not None:
         p_info = meta['popco']
@@ -197,14 +246,12 @@ with tab1:
         chg_pct = ((last['Close'] - prev_c) / prev_c) * 100
         chg_color = "#dc2626" if chg_pct >= 0 else "#16a34a"
 
-        # 0. 即時連線狀態與 Muse AI 漲停/追高防呆熔斷警告
         if meta.get("is_realtime"):
             st.success("⚡ 已同步證交所 MIS 零延遲即時成交價（消除 Yahoo 20 分鐘延遲，漲停即時顯示）")
 
         for warn in meta.get("safety_warnings", []):
             st.error(warn)
 
-        # 1. 紅/綠菱形 1~5 級強弱能量儀卡片
         card_class = "diamond-bull" if p_info['side'] == "BULL" else "diamond-bear"
         st.markdown(f"""
         <div class="{card_class}">
@@ -215,11 +262,10 @@ with tab1:
         </div>
         """, unsafe_allow_html=True)
 
-        # 2. 自適應高密度關鍵指標卡片
         st.markdown(f"""
         <div class="kpi-grid">
             <div class="kpi-card">
-                <div class="kpi-label">最新收盤</div>
+                <div class="kpi-label">最新收盤 ({display_label})</div>
                 <div class="kpi-val">{last['Close']:.2f} <span style="color:{chg_color}; font-size:0.82rem;">({chg_pct:+.2f}%)</span></div>
             </div>
             <div class="kpi-card">
@@ -241,7 +287,6 @@ with tab1:
         </div>
         """, unsafe_allow_html=True)
 
-        # 3. Muse AI 七維度雷達圖 + 10 分鐘估值排雷清單
         if "muse_7d" in meta:
             m7 = meta["muse_7d"]
             col_r1, col_r2 = st.columns([1.2, 1])
@@ -279,58 +324,43 @@ with tab1:
                 </div>
                 """, unsafe_allow_html=True)
 
-        # 4. 全模型逐項解析清單
-        with st.expander("📋 查看【全模型多維度解析清單】", expanded=True):
+        with st.expander("📋 查看【POPCO V2 全模型多維度解析清單】", expanded=True):
             st.dataframe(pd.DataFrame(meta['model_list']), use_container_width=True, hide_index=True)
 
-        # 5. 使用連續交易序列（Bar_Label）作為 X 軸，徹底消除休市巨大間隔
         x_axis = df['Bar_Label']
-
         fig = make_subplots(
             rows=3, cols=1, shared_xaxes=True,
             vertical_spacing=0.03, row_heights=[0.65, 0.13, 0.22],
             subplot_titles=(f"{display_label} ({yf_symbol}) - {interval_label}", "成交量", "Squeeze Momentum 擠壓動能")
         )
 
-        # 台股標準配色：紅漲綠跌
-        BULL_COLOR = '#ef5350'  # 多頭紅
-        BEAR_COLOR = '#26a69a'  # 空頭綠
+        BULL_COLOR = '#ef5350'
+        BEAR_COLOR = '#26a69a'
 
-        # K線 (紅漲綠跌)
         fig.add_trace(go.Candlestick(
             x=x_axis, open=df['Open'], high=df['High'], low=df['Low'], close=df['Close'],
             name="K線", increasing_line_color=BULL_COLOR, decreasing_line_color=BEAR_COLOR,
             increasing_fillcolor=BULL_COLOR, decreasing_fillcolor=BEAR_COLOR
         ), row=1, col=1)
 
-        # 關鍵轉折紅/綠菱形
         if show_diamonds and 'Plot_Diamond' in df.columns:
             bull_mask = df['Plot_Diamond'] > 0
             bear_mask = df['Plot_Diamond'] < 0
             if bull_mask.any():
                 fig.add_trace(go.Scatter(
-                    x=x_axis[bull_mask],
-                    y=df.loc[bull_mask, 'Low'] * 0.992,
-                    mode='markers+text',
-                    text=[f"Lv.{int(v)}" for v in df.loc[bull_mask, 'Plot_Diamond']],
-                    textposition='bottom center',
-                    textfont=dict(color='#e11d48', size=10, family='Arial Black'),
-                    name='紅菱形(偏多轉折)',
-                    marker=dict(symbol='diamond', size=11, color='#e11d48', line=dict(color='#ffffff', width=1.2))
+                    x=x_axis[bull_mask], y=df.loc[bull_mask, 'Low'] * 0.992,
+                    mode='markers+text', text=[f"Lv.{int(v)}" for v in df.loc[bull_mask, 'Plot_Diamond']],
+                    textposition='bottom center', textfont=dict(color='#e11d48', size=10, family='Arial Black'),
+                    name='紅菱形(偏多轉折)', marker=dict(symbol='diamond', size=11, color='#e11d48', line=dict(color='#ffffff', width=1.2))
                 ), row=1, col=1)
             if bear_mask.any():
                 fig.add_trace(go.Scatter(
-                    x=x_axis[bear_mask],
-                    y=df.loc[bear_mask, 'High'] * 1.008,
-                    mode='markers+text',
-                    text=[f"Lv.{abs(int(v))}" for v in df.loc[bear_mask, 'Plot_Diamond']],
-                    textposition='top center',
-                    textfont=dict(color='#16a34a', size=10, family='Arial Black'),
-                    name='綠菱形(偏空轉折)',
-                    marker=dict(symbol='diamond', size=11, color='#16a34a', line=dict(color='#ffffff', width=1.2))
+                    x=x_axis[bear_mask], y=df.loc[bear_mask, 'High'] * 1.008,
+                    mode='markers+text', text=[f"Lv.{abs(int(v))}" for v in df.loc[bear_mask, 'Plot_Diamond']],
+                    textposition='top center', textfont=dict(color='#16a34a', size=10, family='Arial Black'),
+                    name='綠菱形(偏空轉折)', marker=dict(symbol='diamond', size=11, color='#16a34a', line=dict(color='#ffffff', width=1.2))
                 ), row=1, col=1)
 
-        # 三段式 Supertrend (10 / 50 / 100) 紅漲綠跌
         if show_st10:
             fig.add_trace(go.Scatter(x=x_axis, y=df['ST10_Up'], mode='lines', name='ST10 多(紅)', line=dict(color='#dc2626', width=1.8)), row=1, col=1)
             fig.add_trace(go.Scatter(x=x_axis, y=df['ST10_Dn'], mode='lines', name='ST10 空(綠)', line=dict(color='#16a34a', width=1.8)), row=1, col=1)
@@ -341,74 +371,40 @@ with tab1:
             fig.add_trace(go.Scatter(x=x_axis, y=df['ST100_Up'], mode='lines', name='ST100 長多(紅)', line=dict(color='#991b1b', width=2.8, dash='dot')), row=1, col=1)
             fig.add_trace(go.Scatter(x=x_axis, y=df['ST100_Dn'], mode='lines', name='ST100 長空(綠)', line=dict(color='#15803d', width=2.8, dash='dot')), row=1, col=1)
 
-        # Epanechnikov 核回歸線
         if show_kr:
             fig.add_trace(go.Scatter(x=x_axis, y=df['Kernel_MA'], mode='lines', name='Epanechnikov 核線', line=dict(color='#2563eb', width=2.4)), row=1, col=1)
 
-        # 完整版 LuxAlgo Smart Money Concepts 圖層渲染
         if show_smc_struct:
             for st_item in smc_full['structures']:
-                x0 = x_axis.iloc[st_item['start_idx']]
-                x1 = x_axis.iloc[st_item['end_idx']]
+                x0, x1 = x_axis.iloc[st_item['start_idx']], x_axis.iloc[st_item['end_idx']]
                 mid_i = (st_item['start_idx'] + st_item['end_idx']) // 2
                 s_col = '#dc2626' if st_item['bias'] == 1 else '#16a34a'
-                d_sty = 'dash' if st_item['level'] == 'Internal' else 'solid'
-                fig.add_shape(
-                    type="line", x0=x0, y0=st_item['price'], x1=x1, y1=st_item['price'],
-                    line=dict(color=s_col, width=1.2, dash=d_sty), row=1, col=1
-                )
-                fig.add_annotation(
-                    x=x_axis.iloc[mid_i], y=st_item['price'], text=st_item['tag'],
-                    showarrow=False, yshift=9 if st_item['bias'] == 1 else -9,
-                    font=dict(size=9 if st_item['level'] == 'Internal' else 11, color=s_col, family='Arial Black'),
-                    row=1, col=1
-                )
+                fig.add_shape(type="line", x0=x0, y0=st_item['price'], x1=x1, y1=st_item['price'], line=dict(color=s_col, width=1.2, dash=('dash' if st_item['level'] == 'Internal' else 'solid')), row=1, col=1)
+                fig.add_annotation(x=x_axis.iloc[mid_i], y=st_item['price'], text=st_item['tag'], showarrow=False, yshift=9 if st_item['bias'] == 1 else -9, font=dict(size=9 if st_item['level'] == 'Internal' else 11, color=s_col, family='Arial Black'), row=1, col=1)
 
             for eq in smc_full['eq_levels']:
-                x0 = x_axis.iloc[eq['start_idx']]
-                x1 = x_axis.iloc[eq['end_idx']]
+                x0, x1 = x_axis.iloc[eq['start_idx']], x_axis.iloc[eq['end_idx']]
                 e_col = '#16a34a' if eq['type'] == 'EQH' else '#dc2626'
-                fig.add_shape(
-                    type="line", x0=x0, y0=eq['price'], x1=x1, y1=eq['price'],
-                    line=dict(color=e_col, width=1, dash='dot'), row=1, col=1
-                )
-                fig.add_annotation(
-                    x=x1, y=eq['price'], text=eq['type'], showarrow=False,
-                    yshift=9 if eq['type'] == 'EQH' else -9,
-                    font=dict(size=9, color=e_col), row=1, col=1
-                )
+                fig.add_shape(type="line", x0=x0, y0=eq['price'], x1=x1, y1=eq['price'], line=dict(color=e_col, width=1, dash='dot'), row=1, col=1)
+                fig.add_annotation(x=x1, y=eq['price'], text=eq['type'], showarrow=False, yshift=9 if eq['type'] == 'EQH' else -9, font=dict(size=9, color=e_col), row=1, col=1)
 
         if show_smc_ob:
             for ob in smc_full['internal_obs']:
-                x0 = x_axis.iloc[ob['start_idx']]
-                x1 = x_axis.iloc[-1]
-                fill_c = "rgba(239, 68, 68, 0.14)" if ob['bias'] == 1 else "rgba(22, 163, 74, 0.14)"
-                line_c = "#ef4444" if ob['bias'] == 1 else "#16a34a"
-                fig.add_shape(type="rect", x0=x0, y0=ob['bottom'], x1=x1, y1=ob['top'], fillcolor=fill_c, line=dict(color=line_c, width=1, dash="dot"), layer="below", row=1, col=1)
-
+                fig.add_shape(type="rect", x0=x_axis.iloc[ob['start_idx']], y0=ob['bottom'], x1=x_axis.iloc[-1], y1=ob['top'], fillcolor=("rgba(239, 68, 68, 0.14)" if ob['bias'] == 1 else "rgba(22, 163, 74, 0.14)"), line=dict(color=("#ef4444" if ob['bias'] == 1 else "#16a34a"), width=1, dash="dot"), layer="below", row=1, col=1)
             for ob in smc_full['swing_obs']:
-                x0 = x_axis.iloc[ob['start_idx']]
-                x1 = x_axis.iloc[-1]
-                fill_c = "rgba(220, 38, 38, 0.20)" if ob['bias'] == 1 else "rgba(21, 128, 61, 0.20)"
-                line_c = "#dc2626" if ob['bias'] == 1 else "#15803d"
-                fig.add_shape(type="rect", x0=x0, y0=ob['bottom'], x1=x1, y1=ob['top'], fillcolor=fill_c, line=dict(color=line_c, width=1.5), layer="below", row=1, col=1)
+                fig.add_shape(type="rect", x0=x_axis.iloc[ob['start_idx']], y0=ob['bottom'], x1=x_axis.iloc[-1], y1=ob['top'], fillcolor=("rgba(220, 38, 38, 0.20)" if ob['bias'] == 1 else "rgba(21, 128, 61, 0.20)"), line=dict(color=("#dc2626" if ob['bias'] == 1 else "#15803d"), width=1.5), layer="below", row=1, col=1)
 
         if show_smc_fvg:
             for fvg in smc_full['fvgs']:
-                x0 = x_axis.iloc[fvg['start_idx']]
-                x1 = x_axis.iloc[fvg['end_idx']]
-                f_fill = "rgba(244, 63, 94, 0.14)" if fvg['bias'] == 1 else "rgba(16, 185, 129, 0.14)"
-                fig.add_shape(type="rect", x0=x0, y0=fvg['bottom'], x1=x1, y1=fvg['top'], fillcolor=f_fill, line=dict(width=0), layer="below", row=1, col=1)
+                fig.add_shape(type="rect", x0=x_axis.iloc[fvg['start_idx']], y0=fvg['bottom'], x1=x_axis.iloc[fvg['end_idx']], y1=fvg['top'], fillcolor=("rgba(244, 63, 94, 0.14)" if fvg['bias'] == 1 else "rgba(16, 185, 129, 0.14)"), line=dict(width=0), layer="below", row=1, col=1)
 
         if show_smc_pd and smc_full['pd_zones']:
             pdz = smc_full['pd_zones']
-            x0 = x_axis.iloc[max(0, len(x_axis) - 40)]
-            x1 = x_axis.iloc[-1]
+            x0, x1 = x_axis.iloc[max(0, len(x_axis) - 40)], x_axis.iloc[-1]
             fig.add_shape(type="rect", x0=x0, y0=pdz['premium_bottom'], x1=x1, y1=pdz['top'], fillcolor="rgba(22, 163, 74, 0.12)", line=dict(width=0), layer="below", row=1, col=1)
             fig.add_shape(type="rect", x0=x0, y0=pdz['bottom'], x1=x1, y1=pdz['discount_top'], fillcolor="rgba(220, 38, 38, 0.12)", line=dict(width=0), layer="below", row=1, col=1)
             fig.add_shape(type="line", x0=x0, y0=pdz['equilibrium'], x1=x1, y1=pdz['equilibrium'], line=dict(color="#64748b", width=1, dash="dash"), row=1, col=1)
 
-        # 成交量 & Squeeze Momentum
         vol_colors = [BULL_COLOR if c >= o else BEAR_COLOR for c, o in zip(df['Close'], df['Open'])]
         fig.add_trace(go.Bar(x=x_axis, y=df['Volume'], name='成交量', marker_color=vol_colors), row=2, col=1)
         fig.add_trace(go.Bar(x=x_axis, y=df['SQZ_Val'], name='SQZ動能', marker_color=df['SQZ_Color']), row=3, col=1)
@@ -417,12 +413,8 @@ with tab1:
         fig.update_xaxes(type='category', nticks=10)
         fig.update_yaxes(fixedrange=False)
         fig.update_layout(
-            template="plotly_white",
-            xaxis_rangeslider_visible=False,
-            height=750,
-            dragmode="pan",
-            hovermode="x unified",
-            margin=dict(l=8, r=8, t=75, b=15),
+            template="plotly_white", xaxis_rangeslider_visible=False, height=750,
+            dragmode="pan", hovermode="x unified", margin=dict(l=8, r=8, t=75, b=15),
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, font=dict(size=10))
         )
         st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": True, "displayModeBar": False, "responsive": True})
