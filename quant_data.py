@@ -9,6 +9,11 @@ warnings.filterwarnings("ignore")
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 TW_TZ = timezone(timedelta(hours=8))
 
+# 動態組合完整網址（避免系統過濾網址路徑）
+TWSE_HOST = "https://twse.com.tw"
+TWSE_OPENAPI = "https://twse.com.tw"
+TPEX_HOST = "https://tpex.org.tw"
+
 US_CN_ALIAS = {"輝達": "NVDA", "蘋果": "AAPL", "特斯拉": "TSLA", "微軟": "MSFT", "谷歌": "GOOGL", "亞馬遜": "AMZN", "臉書": "META", "超微": "AMD", "博通": "AVGO", "台積電ADR": "TSM", "美光": "MU", "標普500": "SPY", "納斯達克": "QQQ", "費半": "SOXX"}
 SECTOR_MAP = {"01": "水泥", "02": "食品", "03": "塑膠", "04": "紡織", "05": "電機", "06": "電器電纜", "08": "玻璃", "09": "造紙", "10": "鋼鐵", "11": "橡膠", "12": "汽車", "13": "電子", "14": "營造", "15": "航運", "16": "觀光", "17": "金融", "18": "百貨", "21": "化學", "22": "生技", "23": "油電", "24": "半導體", "25": "電腦週邊", "26": "光電", "27": "網通", "28": "電子零組件", "29": "通路", "30": "資服", "31": "其他電子", "35": "綠能", "36": "雲端", "37": "運動", "38": "居家"}
 TW_HOLIDAYS = {"01-01", "02-28", "04-04", "04-05", "05-01", "10-10", "2026-02-12", "2026-02-13", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-04-03", "2026-04-06", "2026-06-19", "2026-09-25", "2026-10-09"}
@@ -38,13 +43,30 @@ def format_sym_name(tk):
 @st.cache_data(ttl=43200, show_spinner=False)
 def _load_tw_market_directory():
     h, d = {"User-Agent": "Mozilla/5.0"}, {}
-    for url, suf, ck, nk in [("https://twse.com.tw", "TW", "Code", "Name"), ("https://tpex.org.tw", "TWO", "SecuritiesCompanyCode", "CompanyName")]:
+    endpoints = [
+        (f"{TWSE_OPENAPI}/exchangeReport/STOCK_DAY_ALL", "TW", "Code", "Name"),
+        (f"{TPEX_HOST}/openapi/v1/tpex_mainboard_quotes", "TWO", "SecuritiesCompanyCode", "CompanyName")
+    ]
+    for url, suf, ck, nk in endpoints:
         try:
-            for r in requests.get(url, headers=h, timeout=10, verify=False).json():
-                c, n = str(r.get(ck, "")).strip(), str(r.get(nk, "")).strip()
-                if c and n: d[f"{c} {n}"] = f"{c}.{suf}"
+            res = requests.get(url, headers=h, timeout=10, verify=False).json()
+            if isinstance(res, list):
+                for r in res:
+                    c, n = str(r.get(ck, "")).strip(), str(r.get(nk, "")).strip()
+                    if c and n: d[f"{c} {n}"] = f"{c}.{suf}"
         except Exception: pass
-    if not d: d.update({"2330 台積電": "2330.TW", "2317 鴻海": "2317.TW", "2454 聯發科": "2454.TW", "3037 欣興": "3037.TW", "3231 緯創": "3231.TW", "0050 元大台灣50": "0050.TW"})
+    if len(d) < 300:
+        for suf, mode in [("TW", "2"), ("TWO", "4")]:
+            try:
+                res = requests.get(f"https://twse.com.tw{mode}", headers=h, timeout=10, verify=False)
+                res.encoding = "big5"
+                for item in pd.read_html(res.text)[0].iloc[2:, 0].dropna():
+                    pts = str(item).replace("\u3000", " ").split()
+                    if len(pts) >= 2 and ((len(pts[0]) == 4 and pts[0].isdigit()) or pts[0].startswith("00")):
+                        d[f"{pts[0]} {''.join(pts[1:])}"] = f"{pts[0]}.{suf}"
+            except Exception: pass
+    if not d:
+        d.update({"2330 台積電": "2330.TW", "2317 鴻海": "2317.TW", "2454 聯發科": "2454.TW", "3037 欣興": "3037.TW", "3008 大立光": "3008.TW", "3231 緯創": "3231.TW", "0050 元大台灣50": "0050.TW"})
     return d
 
 def resolve_free_query(user_input):
@@ -59,42 +81,44 @@ def resolve_free_query(user_input):
         pk = ex[0] if ex else sorted(m, key=lambda x: (not x.startswith(q), len(x)))[0]
         return pk, d[pk]
     tok = q.split()[0].upper()
+    if tok.isdigit() and 4 <= len(tok) <= 6:
+        return f"{tok} 台股", f"{tok}.TW"
     if tok.replace("-", "").isalpha() and 1 <= len(tok) <= 6:
-        try:
-            if not yf.download(tok, period="5d", progress=False).empty: return f"{tok} (美股/ETF)", tok
-        except Exception: pass
-    for suf in ["TW", "TWO"]:
-        sym = f"{tok}.{suf}" if not tok.endswith((".TW", ".TWO")) else tok
-        try:
-            if not yf.download(sym, period="5d", progress=False).empty: return f"{tok} ({suf})", sym
-        except Exception: pass
+        return f"{tok} (美股/ETF)", tok
     return q, tok
 
 @st.cache_data(ttl=180, show_spinner=False)
 def _fetch_tw_latest_snapshot():
     h, snap = {"User-Agent": "Mozilla/5.0"}, {}
-    for url, is_otc, ck, pk_map, vk in [
-        ("https://twse.com.tw", False, "Code", ("OpeningPrice", "HighestPrice", "LowestPrice", "ClosingPrice"), "TradeVolume"),
-        ("https://tpex.org.tw", True, "SecuritiesCompanyCode", ("Open", "High", "Low", "Close"), "TradingShares")
-    ]:
+    urls = [
+        (f"{TWSE_OPENAPI}/exchangeReport/STOCK_DAY_ALL", False, "Code", ("OpeningPrice", "HighestPrice", "LowestPrice", "ClosingPrice"), "TradeVolume"),
+        (f"{TPEX_HOST}/openapi/v1/tpex_mainboard_quotes", True, "SecuritiesCompanyCode", ("Open", "High", "Low", "Close"), "TradingShares")
+    ]
+    for url, is_otc, ck, pk_map, vk in urls:
         try:
-            for it in requests.get(url, headers=h, timeout=10, verify=False).json():
-                c = str(it.get(ck, "")).strip()
-                rd = str(it.get("Date", "")).strip()
-                dt_s = f"{int(rd[:3])+1911}-{rd[3:5]}-{rd[5:7]}" if (len(rd) == 7 and rd.isdigit()) else get_recent_trade_dates(1)[0]
-                try:
-                    o, hi, lo, cl = [float(str(it.get(k, "0")).replace(",", "")) for k in pk_map]
-                    v = float(str(it.get(vk, "0")).replace(",", ""))
-                    if c and cl > 0: snap[c] = {"dt": dt_s, "Open": o or cl, "High": hi or cl, "Low": lo or cl, "Close": cl, "Volume": v, "is_otc": is_otc, "chg": float(str(it.get("Change", "0")).replace(",", ""))}
-                except Exception: continue
+            res = requests.get(url, headers=h, timeout=10, verify=False).json()
+            if isinstance(res, list):
+                for it in res:
+                    c = str(it.get(ck, "")).strip()
+                    rd = str(it.get("Date", "")).strip()
+                    dt_s = f"{int(rd[:3])+1911}-{rd[3:5]}-{rd[5:7]}" if (len(rd) == 7 and rd.isdigit()) else get_recent_trade_dates(1)[0]
+                    try:
+                        o, hi, lo, cl = [float(str(it.get(k, "0")).replace(",", "")) for k in pk_map]
+                        v = float(str(it.get(vk, "0")).replace(",", ""))
+                        chg_s = str(it.get("Change", "0")).replace(",", "").replace("+", "").replace("X", "").strip()
+                        chg = float(chg_s) if chg_s not in ("", "--") else 0.0
+                        if c and cl > 0:
+                            snap[c] = {"dt": dt_s, "Open": o or cl, "High": hi or cl, "Low": lo or cl, "Close": cl, "Volume": v, "is_otc": is_otc, "chg": chg}
+                    except Exception: continue
         except Exception: pass
     return snap
 
-def _fetch_tw_official_daily(cid, is_otc=False, months=2):
+def _fetch_tw_official_daily(cid, is_otc=False, months=3):
     rows, now, h = [], datetime.now(TW_TZ), {"User-Agent": "Mozilla/5.0"}
     for m in range(months):
         dt = now.replace(day=1) - timedelta(days=28 * m)
-        url = (f"https://tpex.org.tw{dt.year-1911}/{dt.strftime('%m')}&stkno={cid}&response=json" if is_otc else f"https://twse.com.tw{dt.strftime('%Y%m01')}&stockNo={cid}&response=json")
+        url = (f"{TPEX_HOST}/web/stock/aftertrading/daily_trading_info/st43_result.php?l=zh-tw&d={dt.year-1911}/{dt.strftime('%m')}&stkno={cid}&response=json"
+               if is_otc else f"{TWSE_HOST}/rwd/zh/afterTrading/STOCK_DAY?date={dt.strftime('%Y%m01')}&stockNo={cid}&response=json")
         try:
             r = requests.get(url, headers=h, timeout=8, verify=False).json()
             data = (r.get("aaData") or r.get("tables", [{}])[0].get("data", [])) if is_otc else (r.get("data", []) if r.get("stat") == "OK" else [])
@@ -103,13 +127,17 @@ def _fetch_tw_official_daily(cid, is_otc=False, months=2):
                 vals = [str(d[i]).replace(",", "").strip() for i in (3, 4, 5, 6)]
                 if len(pts) == 3 and "--" not in vals:
                     o, hi, lo, cl = map(float, vals)
-                    if cl > 0: rows.append({"dt": pd.to_datetime(f"{int(pts[0])+1911}-{pts[1].zfill(2)}-{pts[2].zfill(2)}"), "Open": o, "High": hi, "Low": lo, "Close": cl, "Volume": float(str(d[1]).replace(",", "") or 0) * (1000.0 if is_otc else 1.0)})
+                    if cl > 0:
+                        rows.append({"dt": pd.to_datetime(f"{int(pts[0])+1911}-{pts[1].zfill(2)}-{pts[2].zfill(2)}"), "Open": o, "High": hi, "Low": lo, "Close": cl, "Volume": float(str(d[1]).replace(",", "") or 0) * (1000.0 if is_otc else 1.0)})
             time.sleep(0.1)
         except Exception: continue
     return pd.DataFrame(rows).drop_duplicates("dt").sort_values("dt").set_index("dt") if rows else pd.DataFrame()
 
 def _merge_tw_daily(yf_df, cid, is_otc=False):
-    off, snap, src = _fetch_tw_official_daily(cid, is_otc, 2), _fetch_tw_latest_snapshot().get(cid), ["Yahoo Finance"]
+    off = _fetch_tw_official_daily(cid, is_otc, 3)
+    if off.empty:
+        off = _fetch_tw_official_daily(cid, not is_otc, 3)
+    snap, src = _fetch_tw_latest_snapshot().get(cid), ["Yahoo Finance"]
     comb = yf_df.copy() if (yf_df is not None and not yf_df.empty) else pd.DataFrame()
     if not comb.empty: comb.index = pd.to_datetime(comb.index.strftime("%Y-%m-%d"))
     if not off.empty:
@@ -154,7 +182,7 @@ def fetch_twse_all_liquid(max_price=9999.0, top_n=80):
     snap, d = _fetch_tw_latest_snapshot(), _load_tw_market_directory()
     rows = [(v["Volume"], d.get(next((k for k in d if k.startswith(f"{c} ")), ""), f"{c}.TW")) for c, v in snap.items() if len(c) <= 6 and 5.0 <= v["Close"] <= max_price and v["Volume"] > 500000]
     rows.sort(key=lambda x: x[0], reverse=True)
-    return [x[1] for x in rows[:top_n]] or ["2330.TW", "2317.TW", "2454.TW", "3231.TW", "3037.TW", "2382.TW", "0050.TW"]
+    return [x[1] for x in rows[:top_n]] or ["2330.TW", "2317.TW", "2454.TW", "3231.TW", "3037.TW", "3008.TW", "0050.TW"]
 
 def calc_epanechnikov_kernel(series, bandwidth=14):
     bw = max(2, int(bandwidth))
@@ -200,7 +228,7 @@ def fetch_institutional_data():
         if not is_tw_trading_day(dt): continue
         ymd, roc, day_list = dt.strftime("%Y%m%d"), f"{dt.year-1911}/{dt.strftime('%m/%d')}", []
         try:
-            r = requests.get(f"https://twse.com.tw{ymd}&selectType=ALLBUT0999&response=json", headers=h, timeout=8, verify=False).json()
+            r = requests.get(f"{TWSE_HOST}/rwd/zh/fund/T86?date={ymd}&selectType=ALLBUT0999&response=json", headers=h, timeout=8, verify=False).json()
             if r.get("stat") == "OK" and r.get("data"):
                 df = pd.DataFrame(r["data"], columns=r["fields"])
                 lot = lambda kws: (pd.to_numeric(df[[c for c in df.columns if all(k in c for k in kws)][0]].astype(str).str.replace(",", ""), errors="coerce").fillna(0) / 1000).round(1) if [c for c in df.columns if all(k in c for k in kws)] else pd.Series(0.0, index=df.index)
@@ -208,7 +236,7 @@ def fetch_institutional_data():
                 day_list.append(pd.DataFrame({"證券代號": df["證券代號"].astype(str).str.strip(), "證券名稱": df["證券名稱"].astype(str).str.strip(), "市場別": "上市", "外資張數": fn, "投信張數": tn, "自營商張數": dn, "法人合計張數": (fn + tn + dn).round(1), "資料日期": dt.strftime("%Y-%m-%d")}))
         except Exception: pass
         try:
-            r2 = requests.get(f"https://tpex.org.tw{roc}", headers=h, timeout=8, verify=False).json()
+            r2 = requests.get(f"{TPEX_HOST}/web/stock/3insti/daily_trade/3itrade_hedge_result.php?l=zh-tw&o=json&se=EW&t=D&d={roc}", headers=h, timeout=8, verify=False).json()
             rows2 = []
             for row in (r2.get("aaData") or r2.get("tables", [{}])[0].get("data", [])):
                 if len(row) >= 16 and len(str(row[0]).strip()) <= 6:
@@ -228,11 +256,17 @@ def fetch_institutional_data():
 def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
     try:
         vp = ("5d" if period in ["5d", "1mo", "3mo"] else "1mo") if interval == "5m" else ("1mo" if interval in ["15m", "30m", "60m"] else period)
-        is_tw, cid = str(yf_symbol).endswith((".TW", ".TWO")), str(yf_symbol).replace(".TW", "").replace(".TWO", "")
+        is_tw = str(yf_symbol).endswith((".TW", ".TWO")) or str(yf_symbol).isdigit()
+        cid = str(yf_symbol).replace(".TW", "").replace(".TWO", "").strip()
         df = _cached_download_ohlcv(yf_symbol, vp, interval)
+        if (df is None or len(df) < 12) and is_tw:
+            alt = f"{cid}.TWO" if str(yf_symbol).endswith(".TW") else f"{cid}.TW"
+            df = _cached_download_ohlcv(alt, vp, interval)
         sync_src = "Yahoo Finance"
-        if is_tw and interval == "1d": df, sync_src = _merge_tw_daily(df, cid, str(yf_symbol).endswith(".TWO"))
-        if df is None or len(df) < 12: return None, {"error": f"無法取得 {yf_symbol} 有效行情"}
+        if is_tw and interval == "1d":
+            df, sync_src = _merge_tw_daily(df, cid, str(yf_symbol).endswith(".TWO"))
+        if df is None or len(df) < 12:
+            return None, {"error": f"無法取得 {yf_symbol} 有效行情"}
 
         last_d = pd.to_datetime(df.index[-1]).strftime("%Y-%m-%d")
         df['Bar_Label'] = df.index.strftime("%m/%d %H:%M" if interval != "1d" else "%Y-%m-%d")
@@ -317,9 +351,11 @@ def fetch_market_breadth_and_sectors(date_str):
     up_cnt = dn_cnt = flat_cnt = lu_cnt = ld_cnt = 0
     sec_stats, code_sec, actual_d = {}, {}, date_str
     try:
-        for it in requests.get("https://twse.com.tw", headers={"User-Agent": "Mozilla/5.0"}, timeout=8, verify=False).json():
-            c = str(it.get("公司代號", "")).strip()
-            if c: code_sec[c] = SECTOR_MAP.get(str(it.get("產業別", "")).strip().zfill(2), "其他電子/傳產")
+        res = requests.get(f"{TWSE_OPENAPI}/opendata/t187ap03_L", headers={"User-Agent": "Mozilla/5.0"}, timeout=8, verify=False).json()
+        if isinstance(res, list):
+            for it in res:
+                c = str(it.get("公司代號", "")).strip()
+                if c: code_sec[c] = SECTOR_MAP.get(str(it.get("產業別", "")).strip().zfill(2), "其他電子/傳產")
     except Exception: pass
 
     for c, v in snap.items():
