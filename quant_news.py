@@ -9,6 +9,7 @@ import yfinance as yf
 
 TW_TZ = timezone(timedelta(hours=8))
 
+
 def _translate_to_zh_tw(text: str) -> str:
     if not text:
         return ""
@@ -17,7 +18,7 @@ def _translate_to_zh_tw(text: str) -> str:
         return text
     try:
         q = urllib.parse.quote(text)
-        url = "https://" + "googleapis.com" + q
+        url = f"https://googleapis.com{q}"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=4) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -25,6 +26,7 @@ def _translate_to_zh_tw(text: str) -> str:
         return f"{translated} ({text})" if translated else text
     except Exception:
         return text
+
 
 def _format_tw_time(raw_dt_str: str) -> str:
     if not raw_dt_str:
@@ -41,33 +43,55 @@ def _format_tw_time(raw_dt_str: str) -> str:
         except Exception:
             return datetime.now(TW_TZ).strftime("%m-%d %H:%M")
 
+
 def _predict_impact(title: str):
-    bull_strong = ["大買", "飆漲", "漲停", "創高", "大增", "暴衝", "強勢突破", "噴出", "超預期", "surge", "soar", "rally", "beat", "record high", "bullish"]
-    bull_mild = ["買超", "利多", "看旺", "加碼", "受惠", "成長", "回溫", "翻紅", "走高", "gain", "rise", "up", "growth", "buy", "upgrade"]
-    bear_strong = ["重挫", "暴跌", "跌停", "大賣", "崩跌", "砍單", "衰退", "恐慌", "plunge", "crash", "tumble", "bearish", "slump", "miss"]
-    bear_mild = ["賣超", "利空", "跌破", "下修", "疲弱", "震盪走低", "回檔", "警告", "drop", "fall", "down", "cut", "warn", "sell"]
+    bull_strong = [
+        "大買", "飆漲", "漲停", "創高", "大增", "暴衝", "強勢突破", "噴出", "超預期",
+        "庫藏股", "主動式etf", "瘋搶", "狂掃", "調升目標價", "滿載", "供不應求",
+        "surge", "soar", "rally", "beat", "record high", "bullish", "buyback", "upgrade"
+    ]
+    bull_mild = [
+        "買超", "利多", "看旺", "加碼", "受惠", "成長", "回溫", "翻紅", "走高",
+        "補漲", "轉強", "擴產", "訂單", "優於預期", "反彈",
+        "gain", "rise", "up", "growth", "buy", "outperform", "rebound"
+    ]
+    bear_strong = [
+        "重挫", "暴跌", "跌停", "大賣", "崩跌", "砍單", "衰退", "恐慌",
+        "下調財測", "違約", "虧損擴大", "停工",
+        "plunge", "crash", "tumble", "bearish", "slump", "miss", "downgrade"
+    ]
+    bear_mild = [
+        "賣超", "利空", "跌破", "下修", "疲弱", "震盪走低", "回檔", "警告",
+        "調節", "獲利了結", "觀望", "承壓", "庫存調整",
+        "drop", "fall", "down", "cut", "warn", "sell", "weak"
+    ]
 
     t_low = title.lower()
     sc = 0
     for k in bull_strong:
-        if k in t_low: sc += 20
+        if k in t_low:
+            sc += 20
     for k in bull_mild:
-        if k in t_low: sc += 10
+        if k in t_low:
+            sc += 10
     for k in bear_strong:
-        if k in t_low: sc -= 20
+        if k in t_low:
+            sc -= 20
     for k in bear_mild:
-        if k in t_low: sc -= 10
+        if k in t_low:
+            sc -= 10
 
     if sc >= 20:
-        return "🟢 強烈做多利多", sc
+        return "🔴 強烈做多利多", sc
     elif sc > 0:
-        return "🟢 偏多正面影響", sc
+        return "🔴 偏多正面影響", sc
     elif sc <= -20:
-        return "🔴 強烈偏空利空", sc
+        return "🟢 強烈偏空利空", sc
     elif sc < 0:
-        return "🔴 偏空負面影響", sc
+        return "🟢 偏空負面影響", sc
     else:
         return "⚪ 中性盤整觀望", 0
+
 
 def _parse_rss(url, cat_label, source_default, limit=10):
     rows = []
@@ -82,7 +106,7 @@ def _parse_rss(url, cat_label, source_default, limit=10):
         with urllib.request.urlopen(req, timeout=6) as resp:
             xml_data = resp.read()
         root = ET.fromstring(xml_data)
-        atom_ns = "{http://" + "www.w3.org/2005/Atom}"
+        atom_ns = "{http://w3.org}"
         items = root.findall(".//item") or root.findall(f".//{atom_ns}entry")
         for item in items[:limit]:
             t_el = item.find("title") if item.find("title") is not None else item.find(f"{atom_ns}title")
@@ -111,12 +135,13 @@ def _parse_rss(url, cat_label, source_default, limit=10):
         pass
     return rows
 
+
 def fetch_global_bigdata_intel():
     feeds = [
-        ("https://" + "yahoo.com", "📰 財經媒體頭條", "Yahoo奇摩股市"),
-        ("https://" + "yahoo.com", "🌐 國際與美股風向", "Yahoo國際財經"),
-        ("https://" + "feedburner.com", "📰 財經媒體頭條", "鉅亨網 Anue"),
-        ("https://" + "www.ptt.cc/atom/Stock.xml", "💬 社群 / 小道熱議", "PTT 股版熱議")
+        ("https://yahoo.com", "📰 財經媒體頭條", "Yahoo奇摩股市"),
+        ("https://yahoo.com", "🌐 國際與美股風向", "Yahoo國際財經"),
+        ("https://google.com", "📰 族群資金熱點", "Google財經即時"),
+        ("https://ptt.cc", "💬 社群 / 小道熱議", "PTT 股版熱議")
     ]
 
     all_rows = []
@@ -162,15 +187,15 @@ def fetch_global_bigdata_intel():
     summary = f"全網域共彙整 {len(all_rows)} 則大數據情報（已自動翻譯繁中）｜ 整體多空動能淨值：{total_sc:+d}"
     return all_rows, total_sc, summary
 
+
 def send_telegram_message(token: str, chat_id: str, text: str):
     if not token or not chat_id:
         return False, "請先填寫 Telegram Bot Token 與 Chat ID"
     try:
         clean_token = token.strip()
-        if not clean_token.startswith("bot"):
+        if clean_token.startswith("bot"):
             clean_token = "bot" + clean_token
-        api_base = "https://" + "api.telegram.org/"
-        url = api_base + clean_token + "/sendMessage"
+        url = f"https://telegram.org{clean_token}/sendMessage"
         payload = urllib.parse.urlencode({
             "chat_id": chat_id.strip(),
             "text": text,
