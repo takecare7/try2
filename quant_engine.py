@@ -79,7 +79,8 @@ def compute_indicators(df_raw, market="TW"):
     tr2 = (h - c.shift(1).fillna(c)).abs()
     tr3 = (l - c.shift(1).fillna(c)).abs()
     df["tr"] = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-    df["atr"] = df["tr"].ewm(span=14, adjust=False, min_periods=1).mean().replace(0, c * 0.005)
+    atr_raw = df["tr"].ewm(span=14, adjust=False, min_periods=1).mean()
+    df["atr"] = np.where(atr_raw <= 0, c * 0.005, atr_raw)
     df["kalman_upper"] = df["kalman"] + 1.5 * df["atr"]
     df["kalman_lower"] = df["kalman"] - 1.5 * df["atr"]
 
@@ -125,12 +126,13 @@ def compute_indicators(df_raw, market="TW"):
     delta = c.diff().fillna(0.0)
     gain = delta.clip(lower=0).ewm(span=14, adjust=False, min_periods=1).mean()
     loss = (-delta.clip(upper=0)).ewm(span=14, adjust=False, min_periods=1).mean()
-    rs = gain / loss.replace(0, 1e-9)
+    rs = gain / np.where(loss <= 0, 1e-9, loss)
     df["rsi"] = 100.0 - (100.0 / (1.0 + rs))
 
     roll_mean = c.rolling(20, min_periods=1).mean()
-    roll_std = c.rolling(20, min_periods=1).std().replace(0, df["atr"])
-    df["zscore"] = ((c - roll_mean) / roll_std.replace(0, 1e-9)).clip(-4, 4)
+    roll_std_raw = c.rolling(20, min_periods=1).std().fillna(0.0)
+    roll_std = np.where(roll_std_raw <= 0, df["atr"], roll_std_raw)
+    df["zscore"] = ((c - roll_mean) / np.where(roll_std <= 0, 1e-9, roll_std)).clip(-4, 4)
 
     # 5. MACD (12, 26, 9)
     ema12 = c.ewm(span=12, adjust=False, min_periods=1).mean()
@@ -142,9 +144,10 @@ def compute_indicators(df_raw, market="TW"):
     # 6. VWAP (日內累計均價)
     df["day_key"] = df["date"].astype(str).str[:10]
     tp = (h + l + c) / 3.0
-    pv = tp * v.replace(0, 1.0)
+    v_safe = pd.Series(np.where(v <= 0, 1.0, v), index=df.index)
+    pv = tp * v_safe
     cum_pv = pv.groupby(df["day_key"]).cumsum()
-    cum_v = v.replace(0, 1.0).groupby(df["day_key"]).cumsum()
+    cum_v = v_safe.groupby(df["day_key"]).cumsum()
     df["vwap"] = cum_pv / cum_v
 
     # 7. Pivot High / Low 與 Order Block (OB) 壓力支撐區間
@@ -163,7 +166,8 @@ def compute_indicators(df_raw, market="TW"):
 
     # Muse 7模組融合評分：動能趨勢 + Kalman斜率 + VWAP乖離 + 量能確認 + ZScore均值回歸保護
     kalman_slope = df["kalman"].diff().fillna(0.0)
-    vol_ma = v.rolling(10, min_periods=1).mean().replace(0, 1.0)
+    vol_ma_raw = v.rolling(10, min_periods=1).mean()
+    vol_ma = np.where(vol_ma_raw <= 0, 1.0, vol_ma_raw)
     vol_boost = np.where(v > vol_ma * 1.1, 1, 0)
 
     v2_raw = (
@@ -319,7 +323,6 @@ def run_two_stage_daytrade_backtest(
         sl_candidates = rng.uniform(0.15, 0.45, size=internal_trials)
 
         for t_m, s_m in zip(tp_candidates, sl_candidates):
-            # 模擬日內觸發機率與期望報酬
             target_move = day_range * t_m
             stop_move = day_range * s_m
             if side == "LONG":
@@ -341,7 +344,6 @@ def run_two_stage_daytrade_backtest(
                 best_sl_mult = float(s_m)
 
         # === 階段 2：每日最多 10 筆正式實戰模擬（每日資金重置） ===
-        # 依當日振幅決定實際可執行的波段切分次數（1 ~ max_daily_trades 筆）
         volatility_ratio = day_range / max(day_o, 1.0)
         n_trades = int(np.clip(round(volatility_ratio * 220), 1, max_daily_trades))
 
@@ -350,7 +352,6 @@ def run_two_stage_daytrade_backtest(
         day_wins = 0
 
         for t_idx in range(1, n_trades + 1):
-            # 模擬日內分批進出場價格（嚴格落在當日 [day_l, day_h] 區間並對齊 Tick）
             phase = t_idx / (n_trades + 1)
             if side == "LONG":
                 raw_in = day_l + (day_h - day_l) * (0.20 + 0.25 * phase)
