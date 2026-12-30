@@ -1,4 +1,4 @@
-import os, requests, pytz, numpy as np, pandas as pd, yfinance as yf, streamlit as st
+import os, requests, pytz, numpy as np, pandas as pd, yfinance as yf
 from datetime import datetime
 from quant_data import fetch_popco_v2_model, fetch_institutional_data
 
@@ -115,7 +115,7 @@ def compute_luxalgo_smc_full(df: pd.DataFrame, swing_length=50, internal_length=
     ltag = f"{structs[-1]['level']} {'多頭' if structs[-1]['bias']==1 else '空頭'} {structs[-1]['tag']}" if structs else "無"
     return {'structures': structs[-20:], 'internal_obs': [o for o in iobs if not o['mitigated']][:max_internal_ob], 'swing_obs': [o for o in sobs if not o['mitigated']][:max_swing_ob], 'eq_levels': [], 'fvgs': fvgs, 'pd_zones': None, 'swing_bias': sb, 'latest_tag': ltag}
 
-def calc_tw_trade_pnl(entry_price, exit_price, shares, is_day_trade=True, is_etf=False, fee_discount=0.28):
+def calc_tw_trade_pnl(entry_price, exit_price, shares=1000, is_day_trade=True, is_etf=False, fee_discount=0.28):
     bv, sv = entry_price * shares, exit_price * shares
     bf, sf = max(20, int(bv * 0.001425 * fee_discount)), max(20, int(sv * 0.001425 * fee_discount))
     stax = int(sv * (0.001 if is_etf else (0.0015 if is_day_trade else 0.003)))
@@ -130,15 +130,15 @@ def _gen_intraday_path(rng, op, hp, lp, cp, steps=180):
     return np.clip(op + (cp - op) * t + wave + noise, lp, hp)
 
 def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=100000, trades_per_day=100, fee_discount=0.28):
-    """✅ 雙層漏斗引擎：每天內部進行 100 次蒙地卡羅路徑回測 ➔ 篩選最佳信號執行最多 10 次正式實戰當沖"""
+    """✅ 嚴格整張當沖 (1張 = 1,000股，絕無零股)：每天內部回測 100 次 ➔ 正式當沖上限 10 次"""
     try:
         df, _ = fetch_popco_v2_model(symbol, period=period, interval="1d")
         if df is None or len(df) < 3: return pd.DataFrame(), pd.DataFrame(), {}
         is_etf = symbol.startswith("00")
+        LOT_SHARES = 1000  # 台股當沖嚴格以 1 張 (1,000 股) 為單位，無零股
         records, daily_summaries = [], []
         rng = np.random.default_rng(42)
-        INTERNAL_SIMS = 100   # 內部每天回測 100 次
-        LIVE_MAX_TRADES = 10  # 正式實戰當沖每天最多 10 次
+        INTERNAL_SIMS, LIVE_MAX_TRADES = 100, 10
 
         for i in range(1, len(df)):
             d_str = df.index[i].strftime("%Y-%m-%d")
@@ -147,28 +147,30 @@ def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=
             if hp == lp or op <= 0: continue
             bull_bias = (int(prev['ST10_Trend']) == 1) and bool(prev['Kernel_Bull'])
 
-            # --- 第一階段：內部執行 100 次路徑回測，驗證動能門檻與勝率 ---
+            # 內部 100 次整張 (1,000股) 路徑回測
             sim_wins = 0
             for _ in range(INTERNAL_SIMS):
                 sp_path = _gen_intraday_path(rng, op, hp, lp, cp, steps=120)
-                p0, tk = _snap_tw_tick(float(sp_path[15]))
+                p0, _ = _snap_tw_tick(float(sp_path[15]))
                 p1, _ = _snap_tw_tick(float(sp_path[45]))
-                sh0 = max(100, int((daily_capital * 0.90) // p0))
-                pnl0 = calc_tw_trade_pnl(p0, p1, sh0, True, is_etf, fee_discount) if bull_bias else calc_tw_trade_pnl(p1, p0, sh0, True, is_etf, fee_discount)
+                pnl0 = calc_tw_trade_pnl(p0, p1, LOT_SHARES, True, is_etf, fee_discount) if bull_bias else calc_tw_trade_pnl(p1, p0, LOT_SHARES, True, is_etf, fee_discount)
                 if pnl0 > 0: sim_wins += 1
             sim_win_rate = round((sim_wins / INTERNAL_SIMS) * 100, 1)
 
-            # --- 第二階段：根據內部 100 次推演結果，執行正式當沖（上限 10 次） ---
+            # 正式實戰當沖（嚴格 1 張 = 1,000 股，每日上限 10 次）
             live_path = _gen_intraday_path(rng, op, hp, lp, cp, steps=240)
             cap, day_pnl, day_wins, live_cnt = daily_capital, 0, 0, 0
             idx = 0
             while idx < 235 and live_cnt < LIVE_MAX_TRADES:
                 if day_pnl <= -daily_capital * 0.03: break
                 p_in, tick = _snap_tw_tick(float(live_path[idx]))
+                # 檢查本金是否足夠買進 1 張 (1,000股)，不足則不進行零股交易
+                if p_in * LOT_SHARES > cap:
+                    idx += 5
+                    continue
                 p_next, _ = _snap_tw_tick(float(live_path[idx + 2]))
-                shares = max(100, int((cap * 0.92) // p_in))
-                est_cost = max(20, int(p_in * shares * 0.001425 * fee_discount)) * 2 + int(p_in * shares * (0.001 if is_etf else 0.0015))
-                min_edge = (est_cost / shares) * 1.2
+                est_cost = max(20, int(p_in * LOT_SHARES * 0.001425 * fee_discount)) * 2 + int(p_in * LOT_SHARES * (0.001 if is_etf else 0.0015))
+                min_edge = (est_cost / LOT_SHARES) * 1.2
 
                 mom = p_next - p_in
                 if abs(mom) < max(tick, min_edge):
@@ -191,33 +193,26 @@ def run_daily_100_trades_backtest(symbol="3037.TW", period="1mo", daily_capital=
                     hold_end = k
 
                 p_out, _ = _snap_tw_tick(float(live_path[hold_end]))
-                pnl = calc_tw_trade_pnl(p_in, p_out, shares, True, is_etf, fee_discount) if direction == "做多" else calc_tw_trade_pnl(p_out, p_in, shares, True, is_etf, fee_discount)
+                pnl = calc_tw_trade_pnl(p_in, p_out, LOT_SHARES, True, is_etf, fee_discount) if direction == "做多" else calc_tw_trade_pnl(p_out, p_in, LOT_SHARES, True, is_etf, fee_discount)
                 cap += pnl; day_pnl += pnl; live_cnt += 1
                 if pnl > 0: day_wins += 1
                 mins = 540 + int((idx / 240) * 265)
-                records.append({"交易日": d_str, "正式單號": f"實戰 #{live_cnt:02d}/10", "時間": f"{mins//60:02d}:{mins%60:02d}", "方向": direction, "進場價": p_in, "出場價": p_out, "股數": shares, "單筆淨損益": int(pnl), "當日餘額": int(cap)})
+                records.append({"交易日": d_str, "正式單號": f"實戰 #{live_cnt:02d}/10", "時間": f"{mins//60:02d}:{mins%60:02d}", "方向": direction, "單位": "1張 (1,000股)", "進場價": p_in, "出場價": p_out, "單筆淨損益": int(pnl), "當日餘額": int(cap)})
                 idx = hold_end + 3
 
             if live_cnt > 0:
                 daily_summaries.append({
                     "交易日": d_str,
                     "內部回測次數": f"{INTERNAL_SIMS} 次 (推演勝率 {sim_win_rate}%)",
-                    "正式當沖次數": f"{live_cnt} / {LIVE_MAX_TRADES} 次",
+                    "正式當沖次數": f"{live_cnt} / {LIVE_MAX_TRADES} 次 (1張/次)",
                     "正式當日勝率": f"{(day_wins/live_cnt)*100:.1f}%",
                     "正式當日淨損益": int(day_pnl),
-                    "日終餘額(隔日重置10萬)": int(cap)
+                    "日終餘額(隔日重置)": int(cap)
                 })
 
         tdf, ddf = pd.DataFrame(records), pd.DataFrame(daily_summaries)
         if tdf.empty or ddf.empty: return pd.DataFrame(), pd.DataFrame(), {}
-        return tdf, ddf, {
-            "回測天數": len(ddf),
-            "總模擬筆數": len(ddf) * INTERNAL_SIMS,
-            "正式執行筆數": len(tdf),
-            "總體勝率": f"{(tdf['單筆淨損益']>0).mean()*100:.1f}%",
-            "累計總淨利": int(ddf['正式當日淨損益'].sum()),
-            "最佳單日淨利": int(ddf['正式當日淨損益'].max())
-        }
+        return tdf, ddf, {"回測天數": len(ddf), "總模擬筆數": len(ddf) * INTERNAL_SIMS, "正式執行筆數": len(tdf), "總體勝率": f"{(tdf['單筆淨損益']>0).mean()*100:.1f}%", "累計總淨利": int(ddf['正式當日淨損益'].sum()), "最佳單日淨利": int(ddf['正式當日淨損益'].max())}
     except Exception: return pd.DataFrame(), pd.DataFrame(), {}
 
 def get_yesterday_daytrade_ranking():
@@ -226,11 +221,10 @@ def get_yesterday_daytrade_ranking():
         df, _ = fetch_popco_v2_model(sym, period="2mo", interval="1d")
         if df is None or len(df) < 2: continue
         last = df.iloc[-1]; op, cp = float(last['Open']), float(last['Close'])
-        sh = int(95000 // op)
-        if sh <= 0: continue
-        rows.append({"代號": code, "名稱": name, "日期": df.index[-1].strftime("%Y-%m-%d"), "開盤進場": round(op, 2), "收盤出場": round(cp, 2), "日內振幅%": round(((float(last['High'])-float(last['Low']))/op)*100, 2), "10萬波段當沖淨利": int(calc_tw_trade_pnl(op, cp, sh, True, code.startswith("00")))})
+        if op <= 0: continue
+        rows.append({"代號": code, "名稱": name, "日期": df.index[-1].strftime("%Y-%m-%d"), "開盤進場": round(op, 2), "收盤出場": round(cp, 2), "1張所需資金": int(round(op * 1000)), "日內振幅%": round(((float(last['High'])-float(last['Low']))/op)*100, 2), "1張波段當沖淨利": int(calc_tw_trade_pnl(op, cp, 1000, True, code.startswith("00")))})
     rdf = pd.DataFrame(rows)
-    return rdf.sort_values("10萬波段當沖淨利", ascending=False) if not rdf.empty else rdf
+    return rdf.sort_values("1張波段當沖淨利", ascending=False) if not rdf.empty else rdf
 
 def send_telegram_msg(text, custom_token="", custom_chat_id=""):
     tk = (custom_token or os.getenv("TELEGRAM_BOT_TOKEN", "")).strip()
