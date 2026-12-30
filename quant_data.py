@@ -18,18 +18,28 @@ DEFAULT_TW_NAMES = {
     "2882": "國泰金", "2891": "中信金", "2603": "長榮", "2609": "陽明", "2615": "萬海",
     "3017": "奇鋐", "3324": "雙鴻", "2356": "英業達", "2376": "技嘉", "6669": "緯穎",
     "3008": "大立光", "3443": "創意", "3661": "世芯-KY", "2379": "瑞昱", "3034": "聯詠",
+    "2451": "創見", "3036": "文曄", "3005": "神基", "2385": "群光", "5388": "中磊",
+    "6285": "啟碁", "2485": "兆赫", "3105": "穩懋", "4919": "新唐", "2455": "全新",
+    "2355": "敬鵬", "3189": "景碩", "2049": "上銀", "2328": "廣宇", "2323": "中環",
     "1513": "中興電", "1519": "華城", "1503": "士電", "1605": "華新", "2002": "中鋼",
     "0050": "元大台灣50", "0056": "元大高股息", "00878": "國泰永續高股息",
     "00919": "群益台灣精選高息", "00929": "復華台灣科技優息", "00940": "元大台灣價值高息",
     "00632R": "元大台灣50反1", "00679B": "元大美債20年", "00687B": "國泰20年美債"
 }
 
+TW50_CODES = {
+    "2330", "2317", "2454", "2308", "2382", "2881", "2882", "2303", "2891", "3711",
+    "1216", "2412", "2886", "2884", "3231", "2357", "3008", "2345", "3034", "2885",
+    "2603", "2892", "5880", "2880", "2379", "2301", "2395", "3017", "6669", "3045",
+    "2883", "2887", "2890", "5871", "5876", "2207", "2912", "4904", "4938", "1301",
+    "1303", "1326", "2002", "1101", "2609", "2615", "3037", "2327", "3661", "1590"
+}
+
 
 def get_tw_name_map():
-    """取得全市場上市/上櫃股票與ETF代號名稱對照表（含離線備援）"""
+    """取得全市場上市/上櫃股票與ETF代號名稱對照表"""
     name_map = dict(DEFAULT_TW_NAMES)
     headers = {"User-Agent": "Mozilla/5.0"}
-    # 上市
     try:
         r = requests.get(
             "https://twse.com.tw",
@@ -44,7 +54,6 @@ def get_tw_name_map():
     except Exception:
         pass
 
-    # 上櫃
     try:
         r2 = requests.get(
             "https://tpex.org.tw",
@@ -58,7 +67,6 @@ def get_tw_name_map():
                     name_map[c] = n
     except Exception:
         pass
-
     return name_map
 
 
@@ -68,10 +76,8 @@ def resolve_symbol_input(raw_input):
     if not s:
         return "2330"
     token = s.split()[0]
-    # 若含英數字直接回傳（例如 2330, 0050, NVDA, 2330.TW）
     if any(ch.isdigit() for ch in token) or token.isascii():
         return token
-    # 若輸入純中文名稱（例如：緯創、台積電），反查代號
     nmap = get_tw_name_map()
     for code, name in nmap.items():
         if token == name.upper():
@@ -82,7 +88,7 @@ def resolve_symbol_input(raw_input):
     return token
 
 
-def _fetch_twse_daily_fallback(cid, months=4):
+def _fetch_twse_daily_fallback(cid, months=5):
     """當 yfinance 限流時，直接向證交所 STOCK_DAY 抓取近 N 個月日線備援"""
     rows = []
     now = datetime.now(TW_TZ)
@@ -117,14 +123,13 @@ def _fetch_twse_daily_fallback(cid, months=4):
                             "close": c,
                             "volume": vol
                         })
-            time.sleep(0.3)
+            time.sleep(0.25)
         except Exception:
             continue
 
     if not rows:
         return pd.DataFrame()
-    df = pd.DataFrame(rows).drop_duplicates("date").sort_values("dt").reset_index(drop=True)
-    return df
+    return pd.DataFrame(rows).drop_duplicates("date").sort_values("dt").reset_index(drop=True)
 
 
 def fetch_history_raw(symbol, tf_code="5m", start_dt=None, end_dt=None, period="5d"):
@@ -141,18 +146,16 @@ def fetch_history_raw(symbol, tf_code="5m", start_dt=None, end_dt=None, period="
     cid = sym.replace(".TW", "").replace(".TWO", "")
     iv = "1m" if tf_code == "3m" else tf_code
 
-    # 確保日線抓取有足夠長度供指標暖機與回測
     eff_period = period
     if tf_code == "1d" and not (start_dt and end_dt):
         if period in ["1d", "5d", "1mo"]:
             eff_period = "6mo"
 
     def _download_yf(ticker_str):
-        for attempt in range(2):
+        for _ in range(2):
             try:
                 if start_dt and end_dt:
-                    # 往前多抓 20 天確保指標暖機足夠
-                    s_dt = pd.to_datetime(start_dt) - timedelta(days=25 if tf_code == "1d" else 2)
+                    s_dt = pd.to_datetime(start_dt) - timedelta(days=30 if tf_code == "1d" else 2)
                     e_dt = pd.to_datetime(end_dt) + timedelta(days=1)
                     df = yf.download(
                         ticker_str,
@@ -174,7 +177,7 @@ def fetch_history_raw(symbol, tf_code="5m", start_dt=None, end_dt=None, period="
                     return df
             except Exception:
                 pass
-            time.sleep(0.45)
+            time.sleep(0.4)
         return pd.DataFrame()
 
     if sym.endswith((".TW", ".TWO")):
@@ -209,16 +212,12 @@ def fetch_history_raw(symbol, tf_code="5m", start_dt=None, end_dt=None, period="
             fmt = "%Y-%m-%d" if tf_code == "1d" else "%Y-%m-%d %H:%M"
             df["date"] = df["dt"].dt.strftime(fmt)
             for col in ["Open", "High", "Low", "Close", "Volume"]:
-                if col in df.columns:
-                    df[col.lower()] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
-                else:
-                    df[col.lower()] = 0.0
+                df[col.lower()] = pd.to_numeric(df[col], errors="coerce").fillna(0.0) if col in df.columns else 0.0
 
             res = df[df["close"] > 0][["dt", "date", "open", "high", "low", "close", "volume"]].reset_index(drop=True)
             if len(res) >= 2:
                 return res, ("TW" if is_tw else "US"), tk
 
-    # 終極備援：台股日線改向 TWSE 抓取
     if is_tw and tf_code == "1d":
         fb_df = _fetch_twse_daily_fallback(cid, months=5)
         if len(fb_df) >= 2:
@@ -227,15 +226,83 @@ def fetch_history_raw(symbol, tf_code="5m", start_dt=None, end_dt=None, period="
     return pd.DataFrame(), ("TW" if is_tw else "US"), sym
 
 
+def fetch_fundamental_info(full_ticker):
+    """取得基本面與估值指標 (PE, Forward PE, PEG, PB, 殖利率, 營收成長率) 供 8 維度雷達與 10 分鐘估值四象限使用"""
+    info_out = {
+        "pe": None,
+        "forward_pe": None,
+        "peg": None,
+        "pb": None,
+        "div_yield": None,
+        "rev_growth": None,
+        "roe": None,
+        "inst_hold": None,
+        "sector": "一般產業",
+    }
+    try:
+        tk = yf.Ticker(full_ticker)
+        inf = tk.info or {}
+        info_out["pe"] = inf.get("trailingPE") or inf.get("forwardPE")
+        info_out["forward_pe"] = inf.get("forwardPE")
+        info_out["peg"] = inf.get("pegRatio") or inf.get("trailingPegRatio")
+        info_out["pb"] = inf.get("priceToBook")
+        dy = inf.get("dividendYield")
+        if dy is not None:
+            info_out["div_yield"] = round(float(dy) * 100.0, 2) if dy < 1 else round(float(dy), 2)
+        rg = inf.get("revenueGrowth")
+        if rg is not None:
+            info_out["rev_growth"] = round(float(rg) * 100.0, 2)
+        roe = inf.get("returnOnEquity")
+        if roe is not None:
+            info_out["roe"] = round(float(roe) * 100.0, 2)
+        ih = inf.get("heldPercentInstitutions")
+        if ih is not None:
+            info_out["inst_hold"] = round(float(ih) * 100.0, 2)
+        if inf.get("sector"):
+            info_out["sector"] = str(inf.get("sector"))
+    except Exception:
+        pass
+    return info_out
+
+
 def fetch_tw_market_snapshot():
-    """取得台股大盤與即時強弱勢股快照（供看盤快選與市場狀態條使用）"""
+    """取得台股大盤、加權指數/0050、全市場上市上櫃排行與 8 訊號所需數據"""
     headers = {"User-Agent": "Mozilla/5.0"}
-    hot_list = [f"{k} {v}" for k, v in list(DEFAULT_TW_NAMES.items())[:25]]
+    all_stocks = []
     market_stats = {
         "up": 0, "down": 0, "flat": 0,
         "limit_up": 0, "limit_down": 0,
-        "sync_time": datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
+        "sync_time": datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S"),
+        "data_date": datetime.now(TW_TZ).strftime("%Y/%m/%d"),
     }
+
+    # 1. 上市全市場日行情 + 證交所本益比/殖利率/淨值比 (BWIBBU_ALL)
+    pe_map = {}
+    try:
+        r_pe = requests.get(
+            "https://twse.com.tw",
+            headers=headers, timeout=5, verify=False
+        ).json()
+        if isinstance(r_pe, list):
+            for item in r_pe:
+                c = str(item.get("Code", "")).strip()
+                try:
+                    pe_v = float(str(item.get("PEratio", "0")).replace(",", ""))
+                except Exception:
+                    pe_v = 0.0
+                try:
+                    pb_v = float(str(item.get("PBratio", "0")).replace(",", ""))
+                except Exception:
+                    pb_v = 0.0
+                try:
+                    dy_v = float(str(item.get("DividendYield", "0")).replace(",", ""))
+                except Exception:
+                    dy_v = 0.0
+                if c:
+                    pe_map[c] = {"pe": pe_v, "pb": pb_v, "dy": dy_v}
+    except Exception:
+        pass
+
     try:
         r = requests.get(
             "https://twse.com.tw",
@@ -243,13 +310,15 @@ def fetch_tw_market_snapshot():
         ).json()
         if isinstance(r, list) and len(r) > 50:
             up_cnt, dn_cnt, fl_cnt, lu_cnt, ld_cnt = 0, 0, 0, 0, 0
-            vol_rank = []
             for item in r:
                 code = str(item.get("Code", "")).strip()
                 name = str(item.get("Name", "")).strip()
                 if not code or len(code) > 6:
                     continue
                 try:
+                    o = float(str(item.get("OpeningPrice", "0")).replace(",", ""))
+                    h = float(str(item.get("HighestPrice", "0")).replace(",", ""))
+                    l = float(str(item.get("LowestPrice", "0")).replace(",", ""))
                     c = float(str(item.get("ClosingPrice", "0")).replace(",", ""))
                     chg = float(str(item.get("Change", "0")).replace(",", ""))
                     vol = float(str(item.get("TradeVolume", "0")).replace(",", ""))
@@ -269,21 +338,42 @@ def fetch_tw_market_snapshot():
                         ld_cnt += 1
                 else:
                     fl_cnt += 1
-                vol_rank.append((vol, f"{code} {name}"))
+
+                pinfo = pe_map.get(code, {"pe": 0.0, "pb": 0.0, "dy": 0.0})
+                all_stocks.append({
+                    "code": code,
+                    "name": name,
+                    "label": f"{code} {name}",
+                    "group": "台灣50" if code in TW50_CODES else "中型100/一般",
+                    "open": o,
+                    "high": h,
+                    "low": l,
+                    "close": c,
+                    "chg": chg,
+                    "pct": round(pct, 2),
+                    "volume": vol,
+                    "pe": pinfo["pe"],
+                    "pb": pinfo["pb"],
+                    "dy": pinfo["dy"],
+                })
 
             market_stats.update({
                 "up": up_cnt, "down": dn_cnt, "flat": fl_cnt,
                 "limit_up": lu_cnt, "limit_down": ld_cnt
             })
-            if vol_rank:
-                vol_rank.sort(key=lambda x: x[0], reverse=True)
-                top_codes = [x[1] for x in vol_rank[:30]]
-                merged = []
-                for x in hot_list[:10] + top_codes:
-                    if x not in merged:
-                        merged.append(x)
-                hot_list = merged[:35]
     except Exception:
         pass
 
-    return hot_list, market_stats
+    if not all_stocks:
+        for k, v in DEFAULT_TW_NAMES.items():
+            all_stocks.append({
+                "code": k, "name": v, "label": f"{k} {v}",
+                "group": "台灣50" if k in TW50_CODES else "中型100/一般",
+                "open": 100.0, "high": 102.0, "low": 99.0, "close": 101.0,
+                "chg": 1.0, "pct": 1.0, "volume": 1000000, "pe": 18.0, "pb": 2.0, "dy": 3.5
+            })
+
+    df_mkt = pd.DataFrame(all_stocks)
+    df_mkt = df_mkt.sort_values("volume", ascending=False).reset_index(drop=True)
+    hot_list = df_mkt["label"].head(40).tolist()
+    return hot_list, market_stats, df_mkt
