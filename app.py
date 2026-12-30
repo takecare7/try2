@@ -23,7 +23,18 @@ st.markdown("""
     .kpi-card { background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px; }
     .kpi-label { font-size: 0.75rem; color: #64748b; margin-bottom: 3px; font-weight: 600; }
     .kpi-val { font-size: 0.95rem; font-weight: 700; color: #0f172a; word-break: break-word; line-height: 1.3; }
-    .breadth-box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 14px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+    .unified-banner {
+        background: #f8fafc;
+        border: 1px solid #cbd5e1;
+        border-left: 5px solid #2563eb;
+        border-radius: 8px;
+        padding: 10px 14px;
+        margin-bottom: 10px;
+        font-size: 0.9rem;
+        line-height: 1.75;
+    }
+    .banner-row { padding: 2px 0; border-bottom: 1px dashed #e2e8f0; }
+    .banner-row:last-child { border-bottom: none; }
     @media (max-width: 768px) {
         .block-container { padding: 0.7rem 0.5rem 2rem 0.5rem !important; }
         h1 { font-size: 1.25rem !important; margin-bottom: 0.3rem !important; }
@@ -129,52 +140,9 @@ with st.sidebar:
         ok, msg = qe.job_1530(manual_token, manual_chat_id)
         st.success(msg) if ok else st.error(msg)
 
-col_b1, col_b2 = st.columns([1.2, 3.8])
-with col_b1:
-    sel_breadth_date = st.selectbox("📆 漲跌家數/產業日期", qd.get_recent_trade_dates(10), index=0)
-with col_b2:
-    try:
-        breadth = qd.fetch_market_breadth_and_sectors(sel_breadth_date)
-        st.markdown(f"""
-        <div class="breadth-box" style="margin-top: 22px;">
-            <div>
-                <span style="font-size:0.85rem; color:#475569; font-weight:700;">📊 上市櫃全市場（{breadth['data_date']}）：</span>
-                <span style="color:#dc2626; font-weight:800; font-size:1.05rem;">🔴 上漲 {breadth['up_cnt']} 家（漲停 {breadth['limit_up_cnt']} 家）</span>
-                <span style="margin: 0 8px; color:#94a3b8;">｜</span>
-                <span style="color:#16a34a; font-weight:800; font-size:1.05rem;">🟢 下跌 {breadth['dn_cnt']} 家（跌停 {breadth['limit_dn_cnt']} 家）</span>
-                <span style="margin: 0 8px; color:#94a3b8;">｜</span>
-                <span style="color:#64748b; font-size:0.88rem;">平盤 {breadth['flat_cnt']} 家</span>
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
-    except Exception as e:
-        breadth = {"data_date": sel_breadth_date, "up_sectors": pd.DataFrame(), "dn_sectors": pd.DataFrame()}
-        st.warning(f"全市場漲跌家數暫時無法連線：{e}")
-
-with st.expander(f"🏭 查看【{breadth.get('data_date', sel_breadth_date)} 上漲 / 下跌產業別】輪動排行", expanded=False):
-    cs1, cs2 = st.columns(2)
-    with cs1:
-        st.markdown("#### 🔴 上漲產業別")
-        if not breadth["up_sectors"].empty:
-            st.dataframe(breadth["up_sectors"], use_container_width=True, hide_index=True)
-        else:
-            st.info("無數據")
-    with cs2:
-        st.markdown("#### 🟢 下跌產業別")
-        if not breadth["dn_sectors"].empty:
-            st.dataframe(breadth["dn_sectors"], use_container_width=True, hide_index=True)
-        else:
-            st.info("無數據")
-
-try:
-    mkt_8 = qe.get_market_8_signals()
-    if mkt_8.get("signals"):
-        sig_html = " ｜ ".join([f"{'🔴' if ok else '⚪'} {name}" for name, ok in mkt_8["signals"]])
-        st.info(f"**大盤方向即時版**：加權 `{mkt_8['curr']}` ({mkt_8['chg_pct']:+.2f}%) ｜ 5分K KD: K{mkt_8['k']} D{mkt_8['d']} ({mkt_8['kd_status']}) ｜ 綜合判定：**{mkt_8['advice']} (分數 {mkt_8['score']:+d})**\n\n{sig_html}")
-except Exception:
-    pass
-
 display_label, yf_symbol = qd.resolve_free_query(st.session_state["active_query"])
+is_tw_market = str(yf_symbol).endswith((".TW", ".TWO")) or str(yf_symbol).isdigit()
+
 c_hdr, c_per, c_int = st.columns([2.4, 1, 1.1])
 with c_hdr:
     st.markdown(f"### 📌 目前檢視標的：`{display_label}` (`{yf_symbol}`)")
@@ -205,12 +173,58 @@ with tab1:
         chg_pct = ((last['Close'] - prev_c) / prev_c) * 100
         chg_color = "#dc2626" if chg_pct >= 0 else "#16a34a"
 
-        st.success(
-            f"⚡ 資料來源：{meta.get('sync_source', '官方同步')} ｜ "
-            f"最新行情：{meta.get('latest_date', '')} ｜ "
-            f"最新完整收盤日：{meta.get('last_complete_close_date', meta.get('latest_date', ''))} ｜ "
-            f"盤中狀態：{meta.get('intraday_date', '完整收盤')}"
+        # --- 整合版統一資訊看板（台股限定顯示上市櫃與大盤即時版） ---
+        banner_rows = []
+        if is_tw_market:
+            try:
+                mkt_8 = qe.get_market_8_signals()
+                if mkt_8.get("signals"):
+                    sig_html = " ".join([f"{'🔴' if ok else '⚪'}{name}" for name, ok in mkt_8["signals"]])
+                    banner_rows.append(
+                        f"<div class='banner-row'>🧭 <b>大盤方向即時版：</b>加權 <code>{mkt_8['curr']}</code> ({mkt_8['chg_pct']:+.2f}%) ｜ "
+                        f"5分K KD: K{mkt_8['k']} D{mkt_8['d']} ({mkt_8['kd_status']}) ｜ "
+                        f"判定：<b>{mkt_8['advice']} ({mkt_8['score']:+d})</b> ｜ <span style='font-size:0.82rem;'>{sig_html}</span></div>"
+                    )
+            except Exception:
+                pass
+
+            try:
+                breadth = qd.fetch_market_breadth_and_sectors("")
+                banner_rows.append(
+                    f"<div class='banner-row'>📊 <b>台股上市櫃全市場（{breadth['data_date']}）：</b>"
+                    f"<span style='color:#dc2626; font-weight:700;'>🔴 上漲 {breadth['up_cnt']} 家（漲停 {breadth['limit_up_cnt']} 家）</span> ｜ "
+                    f"<span style='color:#16a34a; font-weight:700;'>🟢 下跌 {breadth['dn_cnt']} 家（跌停 {breadth['limit_dn_cnt']} 家）</span> ｜ "
+                    f"<span style='color:#64748b;'>平盤 {breadth['flat_cnt']} 家</span></div>"
+                )
+            except Exception:
+                breadth = {"data_date": "", "up_sectors": pd.DataFrame(), "dn_sectors": pd.DataFrame()}
+        else:
+            breadth = None
+
+        banner_rows.append(
+            f"<div class='banner-row'>⚡ <b>資料來源：</b>{meta.get('sync_source', '官方同步')} ｜ "
+            f"<b>最新行情：</b>{meta.get('latest_date', '')} ｜ "
+            f"<b>最新完整收盤日：</b>{meta.get('last_complete_close_date', meta.get('latest_date', ''))} ｜ "
+            f"<b>盤中狀態：</b>{meta.get('intraday_date', '完整收盤')}</div>"
         )
+        st.markdown(f"<div class='unified-banner'>{''.join(banner_rows)}</div>", unsafe_allow_html=True)
+
+        if is_tw_market and breadth is not None:
+            with st.expander(f"🏭 查看台股【{breadth.get('data_date', '')} 上漲 / 下跌產業別】輪動排行", expanded=False):
+                cs1, cs2 = st.columns(2)
+                with cs1:
+                    st.markdown("#### 🔴 上漲產業別")
+                    if not breadth["up_sectors"].empty:
+                        st.dataframe(breadth["up_sectors"], use_container_width=True, hide_index=True)
+                    else:
+                        st.info("無數據")
+                with cs2:
+                    st.markdown("#### 🟢 下跌產業別")
+                    if not breadth["dn_sectors"].empty:
+                        st.dataframe(breadth["dn_sectors"], use_container_width=True, hide_index=True)
+                    else:
+                        st.info("無數據")
+
         for warn in meta.get("safety_warnings", []):
             st.warning(warn)
 
