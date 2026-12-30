@@ -79,20 +79,6 @@ def compute_luxalgo_smc_full(df):
                      "premium_bottom": top_p - (top_p - bot_p) * 0.25, "discount_top": bot_p + (top_p - bot_p) * 0.25}
     }
 
-def compute_indicators(df_raw, market="TW", interval="1d"):
-    df = df_raw.copy()
-    c, h, l = df["close"], df["high"], df["low"]
-    df["EMA20"] = c.ewm(span=20, adjust=False, min_periods=1).mean()
-    df["ATR14"] = (h - l).ewm(span=14, adjust=False, min_periods=1).mean()
-    df["K_SHORT"] = c.ewm(span=9, adjust=False, min_periods=1).mean()
-    df["K_LONG"] = c.ewm(span=21, adjust=False, min_periods=1).mean()
-    df["K_TREND_UP"] = df["K_SHORT"] >= df["K_LONG"]
-    df["ST_DIR"] = np.where(c >= df["EMA20"], 1, -1)
-    df["VWAP"] = ((h + l + c) / 3.0).rolling(10, min_periods=1).mean()
-    df["LONG_SCORE"] = np.where(c >= df["EMA20"], 65, 45)
-    df["SHORT_SCORE"] = np.where(c < df["EMA20"], 65, 45)
-    return df
-
 def _calc_daytrade_cost(buy_amt, sell_amt, mkt="TW", fee_discount=0.28, slippage_bps=3.0):
     slip = (buy_amt + sell_amt) * (slippage_bps / 10000.0)
     if mkt == "TW":
@@ -122,10 +108,7 @@ def run_daily_100_trades_backtest(yf_symbol, period="1mo", daily_capital=0, trad
             g = g.reset_index(drop=True)
             if len(g) < 6: continue
             ref_px = float(g["open"].iloc[0])
-            if daily_capital and daily_capital > 0:
-                lots = max(1, int(daily_capital // (ref_px * lot_size)))
-            else:
-                lots = (2 if ref_px < 150 else 1) if mkt == "TW" else max(10, int(15000 // max(ref_px, 1.0)))
+            lots = max(1, int(daily_capital // (ref_px * lot_size))) if (daily_capital and daily_capital > 0) else ((2 if ref_px < 150 else 1) if mkt == "TW" else max(10, int(15000 // max(ref_px, 1.0))))
             shares = lots * lot_size
             used_cap = round(ref_px * shares, 0)
 
@@ -221,116 +204,107 @@ def run_daily_100_trades_backtest(yf_symbol, period="1mo", daily_capital=0, trad
                 tp_px = round_to_tick(min(h_px, in_px + rng_px * tp_r * 0.45), mkt, "up")
                 sl_px = round_to_tick(max(l_px, in_px - rng_px * sl_r * 0.45), mkt, "down")
                 out_px, reason = (tp_px, "達標動態停利") if (h_px >= tp_px > in_px) else ((sl_px, "觸及風控停損") if (l_px <= sl_px < in_px) else (round_to_tick(c_px, mkt), "尾盤平倉"))
-            else:
-                tp_px = round_to_tick(max(l_px, in_px - rng_px * tp_r * 0.45), mkt, "down")
-                sl_px = round_to_tick(min(h_px, in_px + rng_px * sl_r * 0.45), mkt, "up")
-                out_px, reason = (tp_px, "達標動態停利") if (l_px <= tp_px < in_px) else ((sl_px, "觸及風控停損") if (h_px >= sl_px > in_px) else (round_to_tick(c_px, mkt), "尾盤平倉"))
+else:
+tp_px = round_to_tick(max(l_px, in_px - rng_px * tp_r * 0.45), mkt, "down")
+sl_px = round_to_tick(min(h_px, in_px + rng_px * sl_r * 0.45), mkt, "up")
+out_px, reason = (tp_px, "達標動態停利") if (l_px <= tp_px < in_px) else ((sl_px, "觸及風控停損") if (h_px >= sl_px > in_px) else (round_to_tick(c_px, mkt), "尾盤平倉"))
+    ba = (in_px if side == "做多" else out_px) * shares
+    sa = (out_px if side == "做多" else in_px) * shares
+    net = round((sa - ba) - _calc_daytrade_cost(ba, sa, mkt, fee_discount), 0)
+    day_pnl += net
+    if net > 0: day_wins += 1
+    trade_logs.append({
+        "交易日": d_str, "模擬序號": f"MC#{t_idx + 1}", "方向": side,
+        "單位": f"{lots}張({shares:,}股)" if mkt == "TW" else f"{shares}股",
+        "進場價": in_px, "出場價": out_px, "出場原因": reason, "淨損益": int(net)
+    })
 
-            ba = (in_px if side == "做多" else out_px) * shares
-            sa = (out_px if side == "做多" else in_px) * shares
-            net = round((sa - ba) - _calc_daytrade_cost(ba, sa, mkt, fee_discount), 0)
-            day_pnl += net
-            if net > 0: day_wins += 1
-            trade_logs.append({
-                "交易日": d_str, "模擬序號": f"MC#{t_idx + 1}", "方向": side,
-                "單位": f"{lots}張({shares:,}股)" if mkt == "TW" else f"{shares}股",
-                "進場價": in_px, "出場價": out_px, "出場原因": reason, "淨損益": int(net)
-            })
-
-        day_logs.append({
-            "交易日": d_str, "AI配置資金": int(used_cap), "模擬筆數": n_sim,
-            "勝率": f"{(day_wins / n_sim * 100):.1f}%",
-            "當日平均單筆損益": int(round(day_pnl / n_sim)),
-            "當日情境總損益": int(round(day_pnl)),
-        })
-
-    trades_df, day_df = pd.DataFrame(trade_logs), pd.DataFrame(day_logs)
-    tot_net = int(day_df["當日平均單筆損益"].sum()) if not day_df.empty else 0
-    best_day = int(day_df["當日平均單筆損益"].max()) if not day_df.empty else 0
-    win_rate = f"{((trades_df['淨損益'] > 0).mean() * 100):.1f}%" if not trades_df.empty else "0.0%"
-    return trades_df, day_df, {
-        "回測模式": "蒙地卡羅隨機情境壓力測試（日線級別）",
-        "回測天數": len(day_df), "總模擬筆數": len(trades_df), "總體勝率": win_rate,
-        "累計總淨利": tot_net, "最佳單日淨利": best_day,
-        "實際匹配本金": int(day_df["AI配置資金"].mean()) if not day_df.empty else 0, "自動調整資金": True
-    }
-
+day_logs.append({
+    "交易日": d_str, "AI配置資金": int(used_cap), "模擬筆數": n_sim,
+    "勝率": f"{(day_wins / n_sim * 100):.1f}%",
+    "當日平均單筆損益": int(round(day_pnl / n_sim)),
+    "當日情境總損益": int(round(day_pnl)),
+})
+trades_df, day_df = pd.DataFrame(trade_logs), pd.DataFrame(day_logs)
+tot_net = int(day_df["當日平均單筆損益"].sum()) if not day_df.empty else 0
+best_day = int(day_df["當日平均單筆損益"].max()) if not day_df.empty else 0
+win_rate = f"{((trades_df['淨損益'] > 0).mean() * 100):.1f}%" if not trades_df.empty else "0.0%"
+return trades_df, day_df, {
+"回測模式": "蒙地卡羅隨機情境壓力測試（日線級別）",
+"回測天數": len(day_df), "總模擬筆數": len(trades_df), "總體勝率": win_rate,
+"累計總淨利": tot_net, "最佳單日淨利": best_day,
+"實際匹配本金": int(day_df["AI配置資金"].mean()) if not day_df.empty else 0, "自動調整資金": True
+}
 @st.cache_data(ttl=600, show_spinner=False)
 def get_yesterday_daytrade_ranking():
-    syms = qd.fetch_twse_all_liquid(max_price=2500.0, top_n=25)
-    rows = []
-    for tk in syms[:15]:
-        raw, mkt, _ = qd.fetch_history_raw(tk, interval="1d", period="1mo")
-        if raw is None or len(raw) < 2: continue
-        last = raw.iloc[-1]
-        o_px, h_px, l_px, c_px = float(last["open"]), float(last["high"]), float(last["low"]), float(last["close"])
-        amp_pct = ((h_px - l_px) / max(o_px, 1.0)) * 100.0
-        est_pnl = int((h_px - l_px) * 1000 * 0.45 - _calc_daytrade_cost(o_px * 1000, c_px * 1000, "TW"))
-        rows.append({
-            "標的名稱": qd.format_sym_name(tk), "交易日期": str(last["date"])[:10],
-            "開盤價": o_px, "最高價": h_px, "最低價": l_px, "收盤價": c_px,
-            "當日振幅(%)": round(amp_pct, 2), "1張波段當沖預估淨利": est_pnl,
-        })
-    df = pd.DataFrame(rows)
-    return df.sort_values("1張波段當沖預估淨利", ascending=False).reset_index(drop=True) if not df.empty else df
-
+syms = qd.fetch_twse_all_liquid(max_price=2500.0, top_n=25)
+rows = []
+for tk in syms[:15]:
+raw, mkt, _ = qd.fetch_history_raw(tk, interval="1d", period="1mo")
+if raw is None or len(raw) < 2: continue
+last = raw.iloc[-1]
+o_px, h_px, l_px, c_px = float(last["open"]), float(last["high"]), float(last["low"]), float(last["close"])
+amp_pct = ((h_px - l_px) / max(o_px, 1.0)) * 100.0
+est_pnl = int((h_px - l_px) * 1000 * 0.45 - _calc_daytrade_cost(o_px * 1000, c_px * 1000, "TW"))
+rows.append({
+"標的名稱": qd.format_sym_name(tk), "交易日期": str(last["date"])[:10],
+"開盤價": o_px, "最高價": h_px, "最低價": l_px, "收盤價": c_px,
+"當日振幅(%)": round(amp_pct, 2), "1張波段當沖預估淨利": est_pnl,
+})
+df = pd.DataFrame(rows)
+return df.sort_values("1張波段當沖預估淨利", ascending=False).reset_index(drop=True) if not df.empty else df
 @st.cache_data(ttl=180, show_spinner=False)
 def get_market_8_signals():
-    try:
-        df_tx = yf.download("^TWII", period="5d", interval="5m", progress=False)
-        df_50 = yf.download("0050.TW", period="5d", interval="5m", progress=False)
-        if isinstance(df_tx.columns, pd.MultiIndex): df_tx.columns = df_tx.columns.get_level_values(0)
-        if isinstance(df_50.columns, pd.MultiIndex): df_50.columns = df_50.columns.get_level_values(0)
+try:
+df_tx = yf.download("^TWII", period="5d", interval="5m", progress=False)
+df_50 = yf.download("0050.TW", period="5d", interval="5m", progress=False)
+if isinstance(df_tx.columns, pd.MultiIndex): df_tx.columns = df_tx.columns.get_level_values(0)
+if isinstance(df_50.columns, pd.MultiIndex): df_50.columns = df_50.columns.get_level_values(0)
+curr, prev_c = round(float(df_tx["Close"].iloc[-1]), 2), round(float(df_tx["Close"].iloc[0]), 2)
+chg_pct = ((curr - prev_c) / max(prev_c, 1.0)) * 100.0
+low9, high9 = df_tx["Low"].rolling(9, min_periods=1).min(), df_tx["High"].rolling(9, min_periods=1).max()
+rsv = ((df_tx["Close"] - low9) / (high9 - low9).replace(0, np.nan) * 100.0).fillna(50.0)
+k_val = round(float(rsv.ewm(com=2, adjust=False).mean().iloc[-1]), 1)
+d_val = round(float(rsv.ewm(com=2, adjust=False).mean().ewm(com=2, adjust=False).mean().iloc[-1]), 1)
+kd_status = "金叉偏多" if k_val >= d_val else "死叉偏空"
 
-        curr, prev_c = round(float(df_tx["Close"].iloc[-1]), 2), round(float(df_tx["Close"].iloc[0]), 2)
-        chg_pct = ((curr - prev_c) / max(prev_c, 1.0)) * 100.0
-        low9, high9 = df_tx["Low"].rolling(9, min_periods=1).min(), df_tx["High"].rolling(9, min_periods=1).max()
-        rsv = ((df_tx["Close"] - low9) / (high9 - low9).replace(0, np.nan) * 100.0).fillna(50.0)
-        k_val = round(float(rsv.ewm(com=2, adjust=False).mean().iloc[-1]), 1)
-        d_val = round(float(rsv.ewm(com=2, adjust=False).mean().ewm(com=2, adjust=False).mean().iloc[-1]), 1)
-        kd_status = "金叉偏多" if k_val >= d_val else "死叉偏空"
+today_str = df_tx.index[-1].strftime("%Y-%m-%d")
+day_tx = df_tx[df_tx.index.strftime("%Y-%m-%d") == today_str]
+tx_open = float(day_tx["Open"].iloc[0]) if not day_tx.empty else prev_c
+tx_mid = (float(day_tx["High"].max()) + float(day_tx["Low"].min())) / 2.0 if not day_tx.empty else curr
 
-        today_str = df_tx.index[-1].strftime("%Y-%m-%d")
-        day_tx = df_tx[df_tx.index.strftime("%Y-%m-%d") == today_str]
-        tx_open = float(day_tx["Open"].iloc[0]) if not day_tx.empty else prev_c
-        tx_mid = (float(day_tx["High"].max()) + float(day_tx["Low"].min())) / 2.0 if not day_tx.empty else curr
+breadth = qd.fetch_market_breadth_and_sectors("")
+c50 = float(df_50["Close"].iloc[-1]) if not df_50.empty else 0.0
+vwap50 = float(((df_50["High"] + df_50["Low"] + df_50["Close"]) / 3.0).tail(20).mean()) if not df_50.empty else 0.0
+o50 = float(df_50["Open"].iloc[-10]) if len(df_50) >= 10 else c50
 
-        breadth = qd.fetch_market_breadth_and_sectors("")
-        c50 = float(df_50["Close"].iloc[-1]) if not df_50.empty else 0.0
-        vwap50 = float(((df_50["High"] + df_50["Low"] + df_50["Close"]) / 3.0).tail(20).mean()) if not df_50.empty else 0.0
-        o50 = float(df_50["Open"].iloc[-10]) if len(df_50) >= 10 else c50
-
-        signals = [
-            ("加權站上開盤", curr >= tx_open), ("0050 站上均價", c50 >= vwap50),
-            ("加權在區間上半部", curr >= tx_mid), ("漲家數 > 跌家數", breadth.get("up_cnt", 0) >= breadth.get("dn_cnt", 0)),
-            ("加權當日上漲", chg_pct >= 0), ("加權斜率向上", float(df_tx["Close"].iloc[-1]) >= float(df_tx["Close"].iloc[-min(5, len(df_tx))])),
-            ("5分K KD偏多", k_val >= d_val), ("0050 站上開盤", c50 >= o50),
-        ]
-        score = sum(1 if ok else -1 for _, ok in signals)
-        advice = "🔴 建議做多" if score >= 2 else ("🟢 建議做空" if score <= -2 else "⚪ 區間震盪觀望")
-        return {"curr": curr, "chg_pct": chg_pct, "k": k_val, "d": d_val, "kd_status": kd_status, "score": score, "advice": advice, "signals": signals}
-    except Exception:
-        return {}
-
+signals = [
+    ("加權站上開盤", curr >= tx_open), ("0050 站上均價", c50 >= vwap50),
+    ("加權在區間上半部", curr >= tx_mid), ("漲家數 > 跌家數", breadth.get("up_cnt", 0) >= breadth.get("dn_cnt", 0)),
+    ("加權當日上漲", chg_pct >= 0), ("加權斜率向上", float(df_tx["Close"].iloc[-1]) >= float(df_tx["Close"].iloc[-min(5, len(df_tx))])),
+    ("5分K KD偏多", k_val >= d_val), ("0050 站上開盤", c50 >= o50),
+]
+score = sum(1 if ok else -1 for _, ok in signals)
+advice = "🔴 建議做多" if score >= 2 else ("🟢 建議做空" if score <= -2 else "⚪ 區間震盪觀望")
+return {"curr": curr, "chg_pct": chg_pct, "k": k_val, "d": d_val, "kd_status": kd_status, "score": score, "advice": advice, "signals": signals}
+except Exception:
+return {}
 def _send_tg(token, chat_id, text):
-    tk = token or st.secrets.get("TELEGRAM_TOKEN", "")
-    cid = chat_id or st.secrets.get("TELEGRAM_CHAT_ID", "")
-    if not tk or not cid: return False, "請先填寫 Telegram Bot Token 與 Chat ID"
-    try:
-        r = requests.post(f"https://telegram.org{tk}/sendMessage", json={"chat_id": cid, "text": text}, timeout=8).json()
-        return (True, "✅ Telegram 推播發送成功！") if r.get("ok") else (False, f"發送失敗：{r.get('description', '未知錯誤')}")
-    except Exception as e:
-        return False, f"連線異常：{e}"
-
+tk = token or st.secrets.get("TELEGRAM_TOKEN", "")
+cid = chat_id or st.secrets.get("TELEGRAM_CHAT_ID", "")
+if not tk or not cid: return False, "請先填寫 Telegram Bot Token 與 Chat ID"
+try:
+r = requests.post(f"https://telegram.org{tk}/sendMessage", json={"chat_id": cid, "text": text}, timeout=8).json()
+return (True, "✅ Telegram 推播發送成功！") if r.get("ok") else (False, f"發送失敗：{r.get('description', '未知錯誤')}")
+except Exception as e:
+return False, f"連線異常：{e}"
 def job_0830(token="", chat_id=""):
-    m8 = get_market_8_signals()
-    return _send_tg(token, chat_id, f"🌅【08:30 POPCO V2 盤前早報】\n加權指數：{m8.get('curr', 'N/A')} ({m8.get('chg_pct', 0):+.2f}%)\n綜合建議：{m8.get('advice', '觀望')}")
-
+m8 = get_market_8_signals()
+return _send_tg(token, chat_id, f"🌅【08:30 POPCO V2 盤前早報】\n加權指數：{m8.get('curr', 'N/A')} ({m8.get('chg_pct', 0):+.2f}%)\n綜合建議：{m8.get('advice', '觀望')}")
 def job_0930(token="", chat_id=""):
-    m8 = get_market_8_signals()
-    return _send_tg(token, chat_id, f"⚡【09:30 POPCO V2 盤中動能】\n大盤分數：{m8.get('score', 0):+d}｜{m8.get('advice', '觀望')}\nKD狀態：{m8.get('kd_status', '')}")
-
+m8 = get_market_8_signals()
+return _send_tg(token, chat_id, f"⚡【09:30 POPCO V2 盤中動能】\n大盤分數：{m8.get('score', 0):+d}｜{m8.get('advice', '觀望')}\nKD狀態：{m8.get('kd_status', '')}")
 def job_1530(token="", chat_id=""):
-    inst = qd.fetch_institutional_data()
-    top_str = "\n".join([f"• {r['證券代號']} {r['證券名稱']}: {int(r['法人合計張數']):+,}張" for _, r in inst.sort_values("法人合計張數", ascending=False).head(3).iterrows()]) if not inst.empty else "暫無資料"
-    return _send_tg(token, chat_id, f"🏦【15:30 盤後三大法人】\n三大法人買超前三：\n{top_str}")
+inst = qd.fetch_institutional_data()
+top_str = "\n".join([f"• {r['證券代號']} {r['證券名稱']}: {int(r['法人合計張數']):+,}張" for _, r in inst.sort_values("法人合計張數", ascending=False).head(3).iterrows()]) if not inst.empty else "暫無資料"
+return _send_tg(token, chat_id, f"🏦【15:30 盤後三大法人】\n三大法人買超前三：\n{top_str}")
