@@ -22,7 +22,7 @@ from quant_engine import (
     job_1530
 )
 
-st.set_page_config(page_title="POPCO V2 × Muse AI 全球量化戰情室", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="POPCO V2 全球量化戰情室", layout="wide", initial_sidebar_state="collapsed")
 
 # --- 手機與電腦雙版自適應白色主題 CSS ---
 st.markdown("""
@@ -48,9 +48,9 @@ st.markdown("""
         line-height: 1.65;
     }
     .diamond-title {
-        font-size: 1.15rem;
+        font-size: 1.12rem;
         font-weight: 800;
-        letter-spacing: 0.4px;
+        letter-spacing: 0.3px;
     }
     .kpi-grid {
         display: grid;
@@ -82,25 +82,17 @@ st.markdown("""
         border: 1px solid #cbd5e1;
         border-radius: 8px;
         padding: 10px 14px;
-        margin-bottom: 10px;
+        margin-bottom: 8px;
         display: flex;
         justify-content: space-between;
         align-items: center;
         flex-wrap: wrap;
         gap: 10px;
     }
-    .muse-box {
-        background-color: #f8fafc;
-        border: 1px solid #cbd5e1;
-        border-radius: 10px;
-        padding: 14px 16px;
-        margin-bottom: 10px;
-        line-height: 1.75;
-    }
     @media (max-width: 768px) {
         .block-container { padding: 0.7rem 0.5rem 2rem 0.5rem !important; }
         h1 { font-size: 1.25rem !important; margin-bottom: 0.3rem !important; }
-        .diamond-title { font-size: 1.0rem !important; }
+        .diamond-title { font-size: 0.98rem !important; }
         .kpi-grid { grid-template-columns: repeat(2, 1fr); gap: 6px; }
         .kpi-val { font-size: 0.88rem !important; }
         .stTabs [data-baseweb="tab"] { padding: 6px 8px !important; font-size: 0.8rem !important; }
@@ -108,12 +100,12 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# --- 1. 優先渲染標題列，確保畫面 0.5 秒內立刻顯示不白屏 ---
+# --- 1. 標題列與即時刷新按鈕 ---
 col_t1, col_t2 = st.columns([4, 1])
 with col_t1:
-    st.title("🚀 POPCO V2 × Muse AI — 零延遲雙態量化戰情室")
+    st.title("🚀 POPCO V2 — 零延遲雙態量化戰情室")
 with col_t2:
-    if st.button("⚡ 0延遲即時刷新", use_container_width=True):
+    if st.button("⚡ 即時同步刷新", use_container_width=True):
         fetch_market_breadth_and_sectors.clear()
         st.rerun()
 
@@ -156,11 +148,11 @@ with c3:
     interval_label = st.selectbox("⏱️ 時間分段", list(interval_map.keys()), index=0)
     interval = interval_map[interval_label]
 
-# --- 4. 全市場漲跌停家數 & 產業別列表（支援回溯至少 1 週日期選單） ---
+# --- 4. 全市場漲跌停家數 & 產業別列表（支援回溯近 10 交易日） ---
 col_b1, col_b2 = st.columns([1.2, 3.8])
 with col_b1:
     trade_dates = get_recent_trade_dates(10)
-    sel_breadth_date = st.selectbox("📆 漲跌家數/產業回溯日期（近10交易日）", trade_dates, index=0)
+    sel_breadth_date = st.selectbox("📆 漲跌家數/產業日期（近10日）", trade_dates, index=0)
 
 with col_b2:
     try:
@@ -168,7 +160,7 @@ with col_b2:
         st.markdown(f"""
         <div class="breadth-box" style="margin-top: 22px;">
             <div>
-                <span style="font-size:0.85rem; color:#475569; font-weight:700;">📊 全市場漲跌家數（資料日：{breadth['data_date']}）：</span>
+                <span style="font-size:0.85rem; color:#475569; font-weight:700;">📊 全市場漲跌家數（{breadth['data_date']}）：</span>
                 <span style="color:#dc2626; font-weight:800; font-size:1.05rem;">🔴 上漲 {breadth['up_cnt']} 家（漲停 {breadth['limit_up_cnt']} 家）</span>
                 <span style="margin: 0 8px; color:#94a3b8;">｜</span>
                 <span style="color:#16a34a; font-weight:800; font-size:1.05rem;">🟢 下跌 {breadth['dn_cnt']} 家（跌停 {breadth['limit_dn_cnt']} 家）</span>
@@ -181,7 +173,7 @@ with col_b2:
         breadth = {"data_date": sel_breadth_date, "up_sectors": pd.DataFrame(), "dn_sectors": pd.DataFrame()}
         st.warning(f"全市場漲跌家數暫時無法連線：{e}")
 
-with st.expander(f"🏭 查看【{breadth.get('data_date', sel_breadth_date)} 上漲產業別 / 下跌產業別】即時輪動排行", expanded=False):
+with st.expander(f"🏭 查看【{breadth.get('data_date', sel_breadth_date)} 上漲產業別 / 下跌產業別】輪動排行", expanded=False):
     col_s1, col_s2 = st.columns(2)
     with col_s1:
         st.markdown("#### 🔴 上漲產業別（強勢資金流入）")
@@ -196,7 +188,7 @@ with st.expander(f"🏭 查看【{breadth.get('data_date', sel_breadth_date)} �
         else:
             st.info("該交易日無下跌產業數據")
 
-# --- 5. Muse AI 大盤方向即時 8 訊號燈號看板 ---
+# --- 5. 大盤方向即時 8 訊號燈號看板 ---
 try:
     mkt_8 = get_market_8_signals()
     if mkt_8.get("signals"):
@@ -243,15 +235,15 @@ with st.sidebar:
         st.success(msg) if ok else st.error(msg)
 
 tab1, tab2, tab3, tab4 = st.tabs([
-    "📊 POPCO V2 × Muse 戰情圖",
+    "📊 POPCO V2 綜合戰情室",
     "⚡ 每日10萬(百筆當沖回測)",
     "🔥 昨日當沖排行",
     "🏦 三大法人雷達"
 ])
 
-# === 分頁 1：POPCO V2 × Muse AI 全功能 K 線圖 ===
+# === 分頁 1：POPCO V2 統一整合戰情室 ===
 with tab1:
-    with st.spinner(f"正在載入 {display_label} ({yf_symbol}) 最新交易日行情與 POPCO V2 模型..."):
+    with st.spinner(f"正在載入 {display_label} ({yf_symbol}) 最新行情與 POPCO V2 模型..."):
         df, meta = fetch_popco_v2_model(yf_symbol, period=period, interval=interval)
 
     if df is not None and meta is not None:
@@ -264,21 +256,24 @@ with tab1:
         chg_color = "#dc2626" if chg_pct >= 0 else "#16a34a"
 
         if meta.get("is_realtime"):
-            st.success(f"⚡ 已同步證交所/櫃買官方最新數據（來源：{meta.get('sync_source', '官方同步')}｜最新K棒：{meta.get('latest_date', '')}）")
+            st.success(f"⚡ 已同步官方最新數據（來源：{meta.get('sync_source', '官方同步')}｜最新K棒：{meta.get('latest_date', '')}）")
 
         for warn in meta.get("safety_warnings", []):
             st.error(warn)
 
+        # 1. 唯一統一決策主卡片
         card_class = "diamond-bull" if p_info['side'] == "BULL" else "diamond-bear"
         st.markdown(f"""
         <div class="{card_class}">
-            <div class="diamond-title">{p_info['strength_title']} ｜ 轉折型態：<code>{meta.get('rev_tag', '無')}</code> ｜ SMC結構：<code>{smc_full['latest_tag']}</code></div>
+            <div class="diamond-title">{p_info['strength_title']}</div>
             🎯 <b>建議進場區間：</b><code>{p_info['entry']}</code> ｜
             ✅ <b>動態停利目標：</b><code>{p_info['tp']}</code> ｜
-            🛑 <b>ATR 移動停損：</b><code>{p_info['sl']}</code>
+            🛑 <b>ATR 移動停損：</b><code>{p_info['sl']}</code> ｜
+            💰 <b>基本估值：</b><code>{meta.get('pe_status', '')}</code>
         </div>
         """, unsafe_allow_html=True)
 
+        # 2. 五項關鍵指標卡片
         st.markdown(f"""
         <div class="kpi-grid">
             <div class="kpi-card">
@@ -294,7 +289,7 @@ with tab1:
                 <div class="kpi-val">{cards['kernel']}</div>
             </div>
             <div class="kpi-card">
-                <div class="kpi-label">破底翻 & 均量比</div>
+                <div class="kpi-label">轉折型態 & 均量比</div>
                 <div class="kpi-val">{meta.get('rev_tag', '無')} ({meta.get('vol_ratio', 1.0)}x)</div>
             </div>
             <div class="kpi-card">
@@ -304,46 +299,39 @@ with tab1:
         </div>
         """, unsafe_allow_html=True)
 
-        if "muse_7d" in meta:
-            m7 = meta["muse_7d"]
-            col_r1, col_r2 = st.columns([1.2, 1])
-            with col_r1:
-                cats = list(m7["scores"].keys())
-                vals = list(m7["scores"].values())
+        # 3. 統一整合區：左邊六角雷達圖 + 右邊六維度解析總表（結論 100% 一致、版面清爽）
+        col_u1, col_u2 = st.columns([1, 1.8])
+        with col_u1:
+            u_scores = meta.get("unified_scores", {})
+            if u_scores:
+                cats = list(u_scores.keys())
+                vals = list(u_scores.values())
+                line_c = '#e11d48' if p_info['side'] == "BULL" else '#16a34a'
+                fill_c = 'rgba(225, 29, 72, 0.20)' if p_info['side'] == "BULL" else 'rgba(22, 163, 74, 0.20)'
                 radar_fig = go.Figure(data=go.Scatterpolar(
                     r=vals + [vals[0]],
                     theta=cats + [cats[0]],
                     fill='toself',
-                    fillcolor='rgba(225, 29, 72, 0.22)',
-                    line=dict(color='#e11d48', width=2.2)
+                    fillcolor=fill_c,
+                    line=dict(color=line_c, width=2.2)
                 ))
                 radar_fig.update_layout(
                     polar=dict(radialaxis=dict(visible=True, range=[0, 100])),
                     showlegend=False,
-                    height=270,
+                    height=265,
                     margin=dict(l=35, r=35, t=35, b=20),
                     title=dict(
-                        text=f"🎯 Muse 七維度雷達：{m7['total_score']} 分 ({'✅ 達標 ≥65' if m7['passed'] else '⚠️ 未達標'})",
+                        text=f"POPCO V2 綜合評分：{meta.get('unified_total', 0)} 分",
                         font=dict(size=14)
                     )
                 )
                 st.plotly_chart(radar_fig, use_container_width=True, config={"displayModeBar": False})
 
-            with col_r2:
-                st.markdown(f"""
-                <div class="muse-box">
-                    <div style="font-weight:800; font-size:1.02rem; margin-bottom:6px; color:#0f172a;">🧾 Muse 10 分鐘估值與結構檢查清單</div>
-                    • <b>轉折型態偵測：</b><code>{meta.get('rev_tag', '無')}</code> ｜ <b>均量比：</b><code>{meta.get('vol_ratio', 1.0)}x</code><br>
-                    • <b>本益比 (P/E)：</b><code>{m7['pe']}</code> ｜ <b>PEG 指標：</b><code>{m7['peg']}</code><br>
-                    • <b>預估/動能成長率：</b><code>{m7['eg']}</code><br>
-                    • <b>估值象限判定：</b><b><code>{m7['pe_status']}</code></b><br>
-                    • <b>各維度明細：</b>趨勢 {m7['scores']['趨勢']} · 動能 {m7['scores']['動能']} · 籌碼 {m7['scores']['籌碼']} · 基本面 {m7['scores']['基本面']} · 估值 {m7['scores']['估值']} · 量能 {m7['scores']['量能']} · 穩定度 {m7['scores']['穩定度']}
-                </div>
-                """, unsafe_allow_html=True)
-
-        with st.expander("📋 查看【POPCO V2 全模型多維度解析清單】", expanded=True):
+        with col_u2:
+            st.markdown("#### 📋 POPCO V2 六維度統一解析總表")
             st.dataframe(pd.DataFrame(meta['model_list']), use_container_width=True, hide_index=True)
 
+        # 4. K線主圖與副圖
         x_axis = df['Bar_Label']
         fig = make_subplots(
             rows=3, cols=1, shared_xaxes=True,
