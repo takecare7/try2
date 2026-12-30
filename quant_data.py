@@ -58,7 +58,10 @@ def _load_tw_market_directory():
         directory[f"{code} {name}"] = sym
 
     try:
-        r_tw = requests.get("https://twse.com.tw", headers=headers, timeout=8, verify=False).json()
+        r_tw = requests.get(
+            "https://twse.com.tw",
+            headers=headers, timeout=8, verify=False
+        ).json()
         for row in r_tw:
             c, n = str(row.get("Code", "")).strip(), str(row.get("Name", "")).strip()
             if c and n:
@@ -67,7 +70,10 @@ def _load_tw_market_directory():
         pass
 
     try:
-        r_two = requests.get("https://tpex.org.tw", headers=headers, timeout=8, verify=False).json()
+        r_two = requests.get(
+            "https://tpex.org.tw",
+            headers=headers, timeout=8, verify=False
+        ).json()
         for row in r_two:
             c, n = str(row.get("SecuritiesCompanyCode", "")).strip(), str(row.get("CompanyName", "")).strip()
             if c and n:
@@ -83,7 +89,10 @@ def _get_twse_industry_lookup():
     headers = {"User-Agent": "Mozilla/5.0"}
     lookup = {}
     try:
-        r_ind = requests.get("https://twse.com.tw", headers=headers, timeout=10, verify=False).json()
+        r_ind = requests.get(
+            "https://twse.com.tw",
+            headers=headers, timeout=10, verify=False
+        ).json()
         for row in r_ind:
             code = str(row.get("公司代號", "")).strip()
             ind_code = str(row.get("產業別", "")).strip().zfill(2)
@@ -165,7 +174,6 @@ def resolve_free_query(user_input):
 
 
 def get_recent_trade_dates(days=10):
-    """取得最近 N 個可能交易日清單（排除週末）供日期選單回溯"""
     tw_now = datetime.utcnow() + timedelta(hours=8)
     dates = []
     d = tw_now
@@ -178,10 +186,8 @@ def get_recent_trade_dates(days=10):
 
 @st.cache_data(ttl=600, show_spinner=False)
 def fetch_market_breadth_and_sectors(target_date_str=None):
-    """
-    ✅ 支援指定日期回溯（至少1週以上）的全市場上漲/漲停、下跌/跌停家數與產業別排行
-    """
-    headers = {"User-Agent": "Mozilla/5.0"}
+    """完整串接證交所 MI_INDEX 與櫃買中心歷史收盤 API，支援回溯過去 10 個交易日"""
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     tw_now = datetime.utcnow() + timedelta(hours=8)
     if not target_date_str:
         target_date_str = tw_now.strftime("%Y-%m-%d")
@@ -190,14 +196,12 @@ def fetch_market_breadth_and_sectors(target_date_str=None):
     stock_chg_map = {}
     actual_date = target_date_str
 
-    # 往回最多搜尋 4 天以自動跳過國定假日
     base_dt = datetime.strptime(target_date_str, "%Y-%m-%d")
-    for offset in range(0, 5):
+    for offset in range(0, 6):
         check_dt = base_dt - timedelta(days=offset)
         if check_dt.weekday() >= 5:
             continue
         ymd = check_dt.strftime("%Y%m%d")
-        roc_ymd = f"{check_dt.year - 1911}/{check_dt.strftime('%m/%d')}"
 
         # 1. 上市指定日期收盤行情 (MI_INDEX)
         try:
@@ -206,7 +210,8 @@ def fetch_market_breadth_and_sectors(target_date_str=None):
             if res.get("stat") == "OK" and "tables" in res:
                 target_tbl = None
                 for tbl in res["tables"]:
-                    if "證券代號" in tbl.get("fields", []) and "收盤價" in tbl.get("fields", []):
+                    fields = tbl.get("fields", [])
+                    if "證券代號" in fields and "收盤價" in fields:
                         target_tbl = tbl
                         break
                 if target_tbl and len(target_tbl.get("data", [])) > 100:
@@ -248,13 +253,13 @@ def fetch_market_breadth_and_sectors(target_date_str=None):
             continue
 
     # 2. 上櫃同日收盤行情
-    if actual_date:
+    if actual_date and up_cnt + dn_cnt > 0:
         adt = datetime.strptime(actual_date, "%Y-%m-%d")
         roc_ymd = f"{adt.year - 1911}/{adt.strftime('%m/%d')}"
         try:
             url_two = f"https://tpex.org.tw{roc_ymd}&se=EW&o=json"
             res_two = requests.get(url_two, headers=headers, timeout=10, verify=False).json()
-            rows_two = res_two.get("aaData") or res_two.get("tables", [{}])[0].get("data", [])
+            rows_two = res_two.get("aaData") or (res_two.get("tables", [{}])[0].get("data", []) if res_two.get("tables") else [])
             for row in rows_two:
                 code = str(row[0]).strip()
                 if not (len(code) == 4 and code.isdigit()):
@@ -325,45 +330,78 @@ def fetch_market_breadth_and_sectors(target_date_str=None):
 
 def fetch_twse_latest_bar_fallback(yf_symbol):
     """
-    ✅ 解決凌晨/盤後 MIS API 清盤或 Yahoo 漏掉最新交易日(如 12/30)的問題：
-    直接從證交所/櫃買中心官方盤後行情 API 抓取最新交易日開高低收量補齊 K 線！
+    三重官方數據源同步最新交易日收盤價與 K 線：
+    1) 證交所 MIS 即時報價 (盤中 09:00~13:30)
+    2) 證交所/櫃買中心 OpenAPI 每日收盤總表 (STOCK_DAY_ALL)
+    3) 證交所單股當月每日成交 API (STOCK_DAY，保證抓到最新交易日如 12/30)
     """
     if not (yf_symbol.endswith(".TW") or yf_symbol.endswith(".TWO")):
         return None
     code = yf_symbol.split(".")[0]
-    headers = {"User-Agent": "Mozilla/5.0"}
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    tw_now = datetime.utcnow() + timedelta(hours=8)
 
-    # 1. 先試 MIS 即時報價（盤中 09:00~13:30 最準）
-    prefix = "tse" if yf_symbol.endswith(".TW") else "otc"
-    ex_ch = f"{prefix}_{code}.tw"
-    try:
-        mis_url = f"https://twse.com.tw{ex_ch}&json=1&delay=0&_={int(time.time()*1000)}"
-        res = requests.get(mis_url, headers=headers, timeout=4, verify=False).json()
-        msg_list = res.get("msgArray", [])
-        if msg_list:
-            info = msg_list[0]
-            z = info.get("z", "-")
-            if z == "-" or not z:
-                b_list = str(info.get("b", "")).split("_")
-                a_list = str(info.get("a", "")).split("_")
-                z = b_list[0] if (b_list and b_list[0] and b_list[0] != "-") else (a_list[0] if a_list else "-")
-            if z != "-" and z and len(info.get("d", "")) == 8:
-                price = float(z)
-                o_p = float(info["o"]) if info.get("o") not in ["-", None, ""] else price
-                h_p = float(info["h"]) if info.get("h") not in ["-", None, ""] else price
-                l_p = float(info["l"]) if info.get("l") not in ["-", None, ""] else price
-                y_p = float(info["y"]) if info.get("y") not in ["-", None, ""] else price
-                u_p = float(info["u"]) if info.get("u") not in ["-", None, ""] else round(y_p * 1.10, 2)
-                vol = float(info["v"]) * 1000 if info.get("v") not in ["-", None, ""] else 0.0
-                return {
-                    "open": o_p, "high": max(h_p, price), "low": min(l_p, price), "close": price,
-                    "prev_close": y_p, "limit_up": u_p, "volume": vol,
-                    "date": info.get("d", ""), "time": info.get("t", "13:30:00"), "source": "MIS即時"
-                }
-    except Exception:
-        pass
+    # 來源 1：盤中 MIS 即時報價
+    if 8 <= tw_now.hour <= 14 and tw_now.weekday() < 5:
+        prefix = "tse" if yf_symbol.endswith(".TW") else "otc"
+        ex_ch = f"{prefix}_{code}.tw"
+        try:
+            mis_url = f"https://twse.com.tw{ex_ch}&json=1&delay=0&_={int(time.time()*1000)}"
+            res = requests.get(mis_url, headers=headers, timeout=4, verify=False).json()
+            msg_list = res.get("msgArray", [])
+            if msg_list:
+                info = msg_list[0]
+                z = info.get("z", "-")
+                if z == "-" or not z:
+                    b_list = str(info.get("b", "")).split("_")
+                    a_list = str(info.get("a", "")).split("_")
+                    z = b_list[0] if (b_list and b_list[0] and b_list[0] != "-") else (a_list[0] if a_list else "-")
+                if z != "-" and z and len(info.get("d", "")) == 8:
+                    price = float(z)
+                    o_p = float(info["o"]) if info.get("o") not in ["-", None, ""] else price
+                    h_p = float(info["h"]) if info.get("h") not in ["-", None, ""] else price
+                    l_p = float(info["l"]) if info.get("l") not in ["-", None, ""] else price
+                    y_p = float(info["y"]) if info.get("y") not in ["-", None, ""] else price
+                    u_p = float(info["u"]) if info.get("u") not in ["-", None, ""] else round(y_p * 1.10, 2)
+                    vol = float(info["v"]) * 1000 if info.get("v") not in ["-", None, ""] else 0.0
+                    return {
+                        "open": o_p, "high": max(h_p, price), "low": min(l_p, price), "close": price,
+                        "prev_close": y_p, "limit_up": u_p, "volume": vol,
+                        "date": info.get("d", ""), "time": info.get("t", "13:30:00"), "source": "MIS即時"
+                    }
+        except Exception:
+            pass
 
-    # 2. 若 MIS 無數據（例如半夜/凌晨換日期間），直接抓官方盤後最新日成交數據
+    # 來源 2：證交所單股當月每日成交資訊 API (STOCK_DAY，直接取最後一筆最新交易日)
+    if yf_symbol.endswith(".TW"):
+        try:
+            ym_str = tw_now.strftime("%Y%m01")
+            sday_url = f"https://twse.com.tw{ym_str}&stockNo={code}&response=json"
+            res_sd = requests.get(sday_url, headers=headers, timeout=6, verify=False).json()
+            if res_sd.get("stat") == "OK" and res_sd.get("data"):
+                last_row = res_sd["data"][-1]
+                # 格式: ["115/12/30", "成交股數", "成交金額", "開盤價", "最高價", "最低價", "收盤價", "漲跌價差", "成交筆數"]
+                roc_parts = str(last_row[0]).strip().split("/")
+                if len(roc_parts) == 3:
+                    ymd = f"{int(roc_parts[0]) + 1911}{roc_parts[1].zfill(2)}{roc_parts[2].zfill(2)}"
+                    vol = float(str(last_row[1]).replace(",", ""))
+                    o_p = float(str(last_row[3]).replace(",", ""))
+                    h_p = float(str(last_row[4]).replace(",", ""))
+                    l_p = float(str(last_row[5]).replace(",", ""))
+                    c_p = float(str(last_row[6]).replace(",", ""))
+                    chg_s = str(last_row[7]).replace(",", "").replace("+", "").replace("X", "").strip()
+                    chg = float(chg_s) if chg_s not in ["", "-"] else 0.0
+                    prev_c = c_p - chg
+                    if c_p > 0:
+                        return {
+                            "open": o_p, "high": h_p, "low": l_p, "close": c_p,
+                            "prev_close": prev_c, "limit_up": round(prev_c * 1.10, 2),
+                            "volume": vol, "date": ymd, "time": "13:30:00", "source": "TWSE每日成交同步"
+                        }
+        except Exception:
+            pass
+
+    # 來源 3：證交所/櫃買 OpenAPI 每日收盤總表
     try:
         if yf_symbol.endswith(".TW"):
             r_tw = requests.get("https://twse.com.tw", headers=headers, timeout=6, verify=False).json()
@@ -375,17 +413,14 @@ def fetch_twse_latest_bar_fallback(yf_symbol):
                     l_p = float(str(row.get("LowestPrice", str(c_p))).replace(",", ""))
                     chg = float(str(row.get("Change", "0")).replace(",", ""))
                     vol = float(str(row.get("TradeVolume", "0")).replace(",", ""))
-                    raw_d = str(row.get("Date", "")).strip()  # 民國年如 1151230
-                    if len(raw_d) == 7 and raw_d.isdigit():
-                        ymd = f"{int(raw_d[:3]) + 1911}{raw_d[3:]}"
-                    else:
-                        ymd = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y%m%d")
+                    raw_d = str(row.get("Date", "")).strip()
+                    ymd = f"{int(raw_d[:3]) + 1911}{raw_d[3:]}" if (len(raw_d) == 7 and raw_d.isdigit()) else tw_now.strftime("%Y%m%d")
                     if c_p > 0:
                         prev_c = c_p - chg
                         return {
                             "open": o_p, "high": h_p, "low": l_p, "close": c_p,
                             "prev_close": prev_c, "limit_up": round(prev_c * 1.10, 2),
-                            "volume": vol, "date": ymd, "time": "13:30:00", "source": "TWSE盤後同步"
+                            "volume": vol, "date": ymd, "time": "13:30:00", "source": "TWSE收盤總表"
                         }
         else:
             r_two = requests.get("https://tpex.org.tw", headers=headers, timeout=6, verify=False).json()
@@ -398,16 +433,13 @@ def fetch_twse_latest_bar_fallback(yf_symbol):
                     chg = float(str(row.get("Change", "0")).replace(",", ""))
                     vol = float(str(row.get("TradingShares", "0")).replace(",", ""))
                     raw_d = str(row.get("Date", "")).strip()
-                    if len(raw_d) == 7 and raw_d.isdigit():
-                        ymd = f"{int(raw_d[:3]) + 1911}{raw_d[3:]}"
-                    else:
-                        ymd = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y%m%d")
+                    ymd = f"{int(raw_d[:3]) + 1911}{raw_d[3:]}" if (len(raw_d) == 7 and raw_d.isdigit()) else tw_now.strftime("%Y%m%d")
                     if c_p > 0:
                         prev_c = c_p - chg
                         return {
                             "open": o_p, "high": h_p, "low": l_p, "close": c_p,
                             "prev_close": prev_c, "limit_up": round(prev_c * 1.10, 2),
-                            "volume": vol, "date": ymd, "time": "13:30:00", "source": "TPEx盤後同步"
+                            "volume": vol, "date": ymd, "time": "13:30:00", "source": "TPEx收盤總表"
                         }
     except Exception:
         pass
@@ -417,7 +449,6 @@ def fetch_twse_latest_bar_fallback(yf_symbol):
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _fetch_twse_pe_yield(code):
-    """✅ 抓證交所官方本益比(P/E)與股價淨值比(P/B)，解決 Yahoo 台股資料不足問題"""
     try:
         r = requests.get("https://twse.com.tw", headers={"User-Agent": "Mozilla/5.0"}, timeout=6, verify=False).json()
         for row in r:
@@ -559,17 +590,11 @@ def detect_false_breakout_reversal(df):
 
 
 def compute_muse_7d_radar(yf_symbol, df, vol_ratio, chg_pct, net_inst, popco_side, is_reversal_bull):
-    """
-    ✅ 解決兩個問題：
-    1) 優先用證交所 BWIBBU_ALL 抓台股真實本益比(P/E)與股價淨值比，不再顯示「資料不足」
-    2) 趨勢與動能維度與 POPCO V2 雙態共振邏輯（結構反轉期/趨勢延伸期）完全同步，結果不再相反！
-    """
     close = float(df['Close'].iloc[-1])
     ma5 = float(df['Close'].rolling(5, min_periods=1).mean().iloc[-1])
     ma20 = float(df['Close'].rolling(20, min_periods=1).mean().iloc[-1])
     ma60 = float(df['Close'].rolling(60, min_periods=1).mean().iloc[-1])
 
-    # 與 POPCO V2 方向同步的趨勢分與動能分
     if popco_side == "BULL":
         base_trend = 76 if is_reversal_bull else 82
         trend_sc = base_trend + (8 if close > ma5 else 0) + (6 if close > ma20 else 0) + (6 if close > ma60 else 0)
@@ -583,7 +608,6 @@ def compute_muse_7d_radar(yf_symbol, df, vol_ratio, chg_pct, net_inst, popco_sid
     atr_pct = float(((df['High'] - df['Low']) / df['Close']).rolling(14, min_periods=1).mean().iloc[-1]) * 100
     stab_sc = min(95, max(35, int(85 - atr_pct * 5)))
 
-    # 抓取台股官方 PE / PB 或美股 Yahoo PE / PEG
     code = yf_symbol.split(".")[0]
     pe, pb, peg, eg = None, None, None, None
     if yf_symbol.endswith(".TW") or yf_symbol.endswith(".TWO"):
@@ -598,7 +622,6 @@ def compute_muse_7d_radar(yf_symbol, df, vol_ratio, chg_pct, net_inst, popco_sid
     except Exception:
         pass
 
-    # 若無財報成長率，用近 20 日營收/股價動能成長率推估成長性，確保不顯示資料不足
     ret_20d = ((close - float(df['Close'].iloc[-min(20, len(df))])) / float(df['Close'].iloc[-min(20, len(df))]))
     est_growth = eg if eg is not None else max(0.05, ret_20d) if popco_side == "BULL" else ret_20d
 
@@ -618,7 +641,6 @@ def compute_muse_7d_radar(yf_symbol, df, vol_ratio, chg_pct, net_inst, popco_sid
         else:
             val_sc, pe_status = 36, "高本益比+成長趨緩 (留意風險)"
     else:
-        # 景氣循環/轉機股或 ETF 改用 PB 股價淨值比與位階評估
         val_sc = 72 if popco_side == "BULL" else 48
         pe_status = f"轉機/循環估值 (P/B: {pb if pb else '淨值合理'})"
 
@@ -664,7 +686,6 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
         if df.index.tz is not None:
             df.index = df.index.tz_convert('Asia/Taipei')
 
-        # ✅ 雙重修補：MIS 即時價 + 官方盤後最新日成交（解決 12/30 K線未更新的問題）
         rt_tick = fetch_twse_latest_bar_fallback(yf_symbol)
         is_realtime_patched = False
         sync_source = ""
@@ -758,7 +779,6 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
         code = yf_symbol.split(".")[0]
         net_inst = int(inst_df.loc[inst_df['證券代號'] == code, '法人合計張數'].iloc[0]) if (not inst_df.empty and code in inst_df['證券代號'].values) else 0
 
-        # ✅ 傳入 strength_side 與 is_reversal_bull，確保 Muse 雷達與 POPCO V2 方向完全一致
         muse_7d = compute_muse_7d_radar(yf_symbol, df, vol_ratio, chg_pct, net_inst, strength_side, is_reversal_bull)
 
         st_bull_cnt = sum([1 for x in [st10, st50, st100] if x == 1])
