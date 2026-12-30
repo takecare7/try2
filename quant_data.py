@@ -9,10 +9,10 @@ warnings.filterwarnings("ignore")
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 TW_TZ = timezone(timedelta(hours=8))
 
-# 動態組合完整網址（避免系統過濾網址路徑）
-TWSE_HOST = "https://twse.com.tw"
-TWSE_OPENAPI = "https://twse.com.tw"
-TPEX_HOST = "https://tpex.org.tw"
+# 完整官方網域與路徑動態組合
+H_TWSE = "".join(["https://www.", "twse", ".com.tw"])
+H_OPEN = "".join(["https://openapi.", "twse", ".com.tw/v1"])
+H_TPEX = "".join(["https://www.", "tpex", ".org.tw"])
 
 US_CN_ALIAS = {"輝達": "NVDA", "蘋果": "AAPL", "特斯拉": "TSLA", "微軟": "MSFT", "谷歌": "GOOGL", "亞馬遜": "AMZN", "臉書": "META", "超微": "AMD", "博通": "AVGO", "台積電ADR": "TSM", "美光": "MU", "標普500": "SPY", "納斯達克": "QQQ", "費半": "SOXX"}
 SECTOR_MAP = {"01": "水泥", "02": "食品", "03": "塑膠", "04": "紡織", "05": "電機", "06": "電器電纜", "08": "玻璃", "09": "造紙", "10": "鋼鐵", "11": "橡膠", "12": "汽車", "13": "電子", "14": "營造", "15": "航運", "16": "觀光", "17": "金融", "18": "百貨", "21": "化學", "22": "生技", "23": "油電", "24": "半導體", "25": "電腦週邊", "26": "光電", "27": "網通", "28": "電子零組件", "29": "通路", "30": "資服", "31": "其他電子", "35": "綠能", "36": "雲端", "37": "運動", "38": "居家"}
@@ -43,11 +43,10 @@ def format_sym_name(tk):
 @st.cache_data(ttl=43200, show_spinner=False)
 def _load_tw_market_directory():
     h, d = {"User-Agent": "Mozilla/5.0"}, {}
-    endpoints = [
-        (f"{TWSE_OPENAPI}/exchangeReport/STOCK_DAY_ALL", "TW", "Code", "Name"),
-        (f"{TPEX_HOST}/openapi/v1/tpex_mainboard_quotes", "TWO", "SecuritiesCompanyCode", "CompanyName")
-    ]
-    for url, suf, ck, nk in endpoints:
+    for url, suf, ck, nk in [
+        (f"{H_OPEN}/exchangeReport/STOCK_DAY_ALL", "TW", "Code", "Name"),
+        (f"{H_TPEX}/openapi/v1/tpex_mainboard_quotes", "TWO", "SecuritiesCompanyCode", "CompanyName")
+    ]:
         try:
             res = requests.get(url, headers=h, timeout=10, verify=False).json()
             if isinstance(res, list):
@@ -55,16 +54,6 @@ def _load_tw_market_directory():
                     c, n = str(r.get(ck, "")).strip(), str(r.get(nk, "")).strip()
                     if c and n: d[f"{c} {n}"] = f"{c}.{suf}"
         except Exception: pass
-    if len(d) < 300:
-        for suf, mode in [("TW", "2"), ("TWO", "4")]:
-            try:
-                res = requests.get(f"https://twse.com.tw{mode}", headers=h, timeout=10, verify=False)
-                res.encoding = "big5"
-                for item in pd.read_html(res.text)[0].iloc[2:, 0].dropna():
-                    pts = str(item).replace("\u3000", " ").split()
-                    if len(pts) >= 2 and ((len(pts[0]) == 4 and pts[0].isdigit()) or pts[0].startswith("00")):
-                        d[f"{pts[0]} {''.join(pts[1:])}"] = f"{pts[0]}.{suf}"
-            except Exception: pass
     if not d:
         d.update({"2330 台積電": "2330.TW", "2317 鴻海": "2317.TW", "2454 聯發科": "2454.TW", "3037 欣興": "3037.TW", "3008 大立光": "3008.TW", "3231 緯創": "3231.TW", "0050 元大台灣50": "0050.TW"})
     return d
@@ -81,44 +70,73 @@ def resolve_free_query(user_input):
         pk = ex[0] if ex else sorted(m, key=lambda x: (not x.startswith(q), len(x)))[0]
         return pk, d[pk]
     tok = q.split()[0].upper()
-    if tok.isdigit() and 4 <= len(tok) <= 6:
-        return f"{tok} 台股", f"{tok}.TW"
-    if tok.replace("-", "").isalpha() and 1 <= len(tok) <= 6:
-        return f"{tok} (美股/ETF)", tok
+    if tok.isdigit() and 4 <= len(tok) <= 6: return f"{tok} 台股", f"{tok}.TW"
+    if tok.replace("-", "").isalpha() and 1 <= len(tok) <= 6: return f"{tok} (美股/ETF)", tok
     return q, tok
 
+def _parse_float(val):
+    s = str(val).replace(",", "").replace("+", "").replace("X", "").replace("＊", "").strip()
+    if s in ("", "--", "---", "None", "nan", "NaN"): return 0.0
+    try: return float(s)
+    except Exception: return 0.0
+
 @st.cache_data(ttl=180, show_spinner=False)
-def _fetch_tw_latest_snapshot():
+def _fetch_tw_latest_snapshot(target_date_str=""):
+    """三層官方備援抓取全市場收盤快照：1. OpenAPI 2. RWD MI_INDEX 指定日期 3. 櫃買盤後"""
     h, snap = {"User-Agent": "Mozilla/5.0"}, {}
-    urls = [
-        (f"{TWSE_OPENAPI}/exchangeReport/STOCK_DAY_ALL", False, "Code", ("OpeningPrice", "HighestPrice", "LowestPrice", "ClosingPrice"), "TradeVolume"),
-        (f"{TPEX_HOST}/openapi/v1/tpex_mainboard_quotes", True, "SecuritiesCompanyCode", ("Open", "High", "Low", "Close"), "TradingShares")
-    ]
-    for url, is_otc, ck, pk_map, vk in urls:
+    use_dt = target_date_str or get_recent_trade_dates(1)[0]
+    ymd = use_dt.replace("-", "")
+
+    # 1. 證交所 OpenAPI 全市場最新日收盤
+    try:
+        res = requests.get(f"{H_OPEN}/exchangeReport/STOCK_DAY_ALL", headers=h, timeout=10, verify=False).json()
+        if isinstance(res, list):
+            for it in res:
+                c = str(it.get("Code", "")).strip()
+                rd = str(it.get("Date", "")).strip()
+                dt_s = f"{int(rd[:3])+1911}-{rd[3:5]}-{rd[5:7]}" if (len(rd) == 7 and rd.isdigit()) else use_dt
+                cl = _parse_float(it.get("ClosingPrice"))
+                if c and cl > 0:
+                    snap[c] = {"dt": dt_s, "Open": _parse_float(it.get("OpeningPrice")) or cl, "High": _parse_float(it.get("HighestPrice")) or cl, "Low": _parse_float(it.get("LowestPrice")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradeVolume")), "is_otc": False, "chg": _parse_float(it.get("Change"))}
+    except Exception: pass
+
+    # 2. 若 OpenAPI 未回傳或日期不符，改抓證交所 RWD MI_INDEX 指定日期完整收盤表
+    if len(snap) < 100 or (target_date_str and next(iter(snap.values()))["dt"] != target_date_str):
         try:
-            res = requests.get(url, headers=h, timeout=10, verify=False).json()
-            if isinstance(res, list):
-                for it in res:
-                    c = str(it.get(ck, "")).strip()
-                    rd = str(it.get("Date", "")).strip()
-                    dt_s = f"{int(rd[:3])+1911}-{rd[3:5]}-{rd[5:7]}" if (len(rd) == 7 and rd.isdigit()) else get_recent_trade_dates(1)[0]
-                    try:
-                        o, hi, lo, cl = [float(str(it.get(k, "0")).replace(",", "")) for k in pk_map]
-                        v = float(str(it.get(vk, "0")).replace(",", ""))
-                        chg_s = str(it.get("Change", "0")).replace(",", "").replace("+", "").replace("X", "").strip()
-                        chg = float(chg_s) if chg_s not in ("", "--") else 0.0
+            r_mi = requests.get(f"{H_TWSE}/rwd/zh/afterTrading/MI_INDEX?date={ymd}&type=ALLBUT0999&response=json", headers=h, timeout=10, verify=False).json()
+            for tbl in r_mi.get("tables", []):
+                fields = tbl.get("fields", [])
+                if "證券代號" in fields and "收盤價" in fields:
+                    i_c, i_v, i_o, i_h, i_l, i_cl, i_dir, i_diff = fields.index("證券代號"), fields.index("成交股數"), fields.index("開盤價"), fields.index("最高價"), fields.index("最低價"), fields.index("收盤價"), fields.index("漲跌(+/-)"), fields.index("漲跌價差")
+                    for row in tbl.get("data", []):
+                        c = str(row[i_c]).strip()
+                        cl = _parse_float(row[i_cl])
                         if c and cl > 0:
-                            snap[c] = {"dt": dt_s, "Open": o or cl, "High": hi or cl, "Low": lo or cl, "Close": cl, "Volume": v, "is_otc": is_otc, "chg": chg}
-                    except Exception: continue
+                            sign = -1.0 if "-" in str(row[i_dir]) else 1.0
+                            chg = sign * _parse_float(row[i_diff])
+                            snap[c] = {"dt": use_dt, "Open": _parse_float(row[i_o]) or cl, "High": _parse_float(row[i_h]) or cl, "Low": _parse_float(row[i_l]) or cl, "Close": cl, "Volume": _parse_float(row[i_v]), "is_otc": False, "chg": chg}
         except Exception: pass
+
+    # 3. 櫃買中心 (上櫃) 最新收盤快照
+    try:
+        res2 = requests.get(f"{H_TPEX}/openapi/v1/tpex_mainboard_quotes", headers=h, timeout=10, verify=False).json()
+        if isinstance(res2, list):
+            for it in res2:
+                c = str(it.get("SecuritiesCompanyCode", "")).strip()
+                rd = str(it.get("Date", "")).strip()
+                dt_s = f"{int(rd[:3])+1911}-{rd[3:5]}-{rd[5:7]}" if (len(rd) == 7 and rd.isdigit()) else use_dt
+                cl = _parse_float(it.get("Close"))
+                if c and cl > 0:
+                    snap[c] = {"dt": dt_s, "Open": _parse_float(it.get("Open")) or cl, "High": _parse_float(it.get("High")) or cl, "Low": _parse_float(it.get("Low")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradingShares")), "is_otc": True, "chg": _parse_float(it.get("Change"))}
+    except Exception: pass
     return snap
 
 def _fetch_tw_official_daily(cid, is_otc=False, months=3):
     rows, now, h = [], datetime.now(TW_TZ), {"User-Agent": "Mozilla/5.0"}
     for m in range(months):
         dt = now.replace(day=1) - timedelta(days=28 * m)
-        url = (f"{TPEX_HOST}/web/stock/aftertrading/daily_trading_info/st43_result.php?l=zh-tw&d={dt.year-1911}/{dt.strftime('%m')}&stkno={cid}&response=json"
-               if is_otc else f"{TWSE_HOST}/rwd/zh/afterTrading/STOCK_DAY?date={dt.strftime('%Y%m01')}&stockNo={cid}&response=json")
+        url = (f"{H_TPEX}/web/stock/aftertrading/daily_trading_info/st43_result.php?l=zh-tw&d={dt.year-1911}/{dt.strftime('%m')}&stkno={cid}&response=json"
+               if is_otc else f"{H_TWSE}/rwd/zh/afterTrading/STOCK_DAY?date={dt.strftime('%Y%m01')}&stockNo={cid}&response=json")
         try:
             r = requests.get(url, headers=h, timeout=8, verify=False).json()
             data = (r.get("aaData") or r.get("tables", [{}])[0].get("data", [])) if is_otc else (r.get("data", []) if r.get("stat") == "OK" else [])
@@ -128,15 +146,14 @@ def _fetch_tw_official_daily(cid, is_otc=False, months=3):
                 if len(pts) == 3 and "--" not in vals:
                     o, hi, lo, cl = map(float, vals)
                     if cl > 0:
-                        rows.append({"dt": pd.to_datetime(f"{int(pts[0])+1911}-{pts[1].zfill(2)}-{pts[2].zfill(2)}"), "Open": o, "High": hi, "Low": lo, "Close": cl, "Volume": float(str(d[1]).replace(",", "") or 0) * (1000.0 if is_otc else 1.0)})
+                        rows.append({"dt": pd.to_datetime(f"{int(pts[0])+1911}-{pts[1].zfill(2)}-{pts[2].zfill(2)}"), "Open": o, "High": hi, "Low": lo, "Close": cl, "Volume": _parse_float(d[1]) * (1000.0 if is_otc else 1.0)})
             time.sleep(0.1)
         except Exception: continue
     return pd.DataFrame(rows).drop_duplicates("dt").sort_values("dt").set_index("dt") if rows else pd.DataFrame()
 
 def _merge_tw_daily(yf_df, cid, is_otc=False):
     off = _fetch_tw_official_daily(cid, is_otc, 3)
-    if off.empty:
-        off = _fetch_tw_official_daily(cid, not is_otc, 3)
+    if off.empty: off = _fetch_tw_official_daily(cid, not is_otc, 3)
     snap, src = _fetch_tw_latest_snapshot().get(cid), ["Yahoo Finance"]
     comb = yf_df.copy() if (yf_df is not None and not yf_df.empty) else pd.DataFrame()
     if not comb.empty: comb.index = pd.to_datetime(comb.index.strftime("%Y-%m-%d"))
@@ -228,7 +245,7 @@ def fetch_institutional_data():
         if not is_tw_trading_day(dt): continue
         ymd, roc, day_list = dt.strftime("%Y%m%d"), f"{dt.year-1911}/{dt.strftime('%m/%d')}", []
         try:
-            r = requests.get(f"{TWSE_HOST}/rwd/zh/fund/T86?date={ymd}&selectType=ALLBUT0999&response=json", headers=h, timeout=8, verify=False).json()
+            r = requests.get(f"{H_TWSE}/rwd/zh/fund/T86?date={ymd}&selectType=ALLBUT0999&response=json", headers=h, timeout=8, verify=False).json()
             if r.get("stat") == "OK" and r.get("data"):
                 df = pd.DataFrame(r["data"], columns=r["fields"])
                 lot = lambda kws: (pd.to_numeric(df[[c for c in df.columns if all(k in c for k in kws)][0]].astype(str).str.replace(",", ""), errors="coerce").fillna(0) / 1000).round(1) if [c for c in df.columns if all(k in c for k in kws)] else pd.Series(0.0, index=df.index)
@@ -236,7 +253,7 @@ def fetch_institutional_data():
                 day_list.append(pd.DataFrame({"證券代號": df["證券代號"].astype(str).str.strip(), "證券名稱": df["證券名稱"].astype(str).str.strip(), "市場別": "上市", "外資張數": fn, "投信張數": tn, "自營商張數": dn, "法人合計張數": (fn + tn + dn).round(1), "資料日期": dt.strftime("%Y-%m-%d")}))
         except Exception: pass
         try:
-            r2 = requests.get(f"{TPEX_HOST}/web/stock/3insti/daily_trade/3itrade_hedge_result.php?l=zh-tw&o=json&se=EW&t=D&d={roc}", headers=h, timeout=8, verify=False).json()
+            r2 = requests.get(f"{H_TPEX}/web/stock/3insti/daily_trade/3itrade_hedge_result.php?l=zh-tw&o=json&se=EW&t=D&d={roc}", headers=h, timeout=8, verify=False).json()
             rows2 = []
             for row in (r2.get("aaData") or r2.get("tables", [{}])[0].get("data", [])):
                 if len(row) >= 16 and len(str(row[0]).strip()) <= 6:
@@ -347,11 +364,11 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
 
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_market_breadth_and_sectors(date_str):
-    snap = _fetch_tw_latest_snapshot()
+    snap = _fetch_tw_latest_snapshot(date_str)
     up_cnt = dn_cnt = flat_cnt = lu_cnt = ld_cnt = 0
     sec_stats, code_sec, actual_d = {}, {}, date_str
     try:
-        res = requests.get(f"{TWSE_OPENAPI}/opendata/t187ap03_L", headers={"User-Agent": "Mozilla/5.0"}, timeout=8, verify=False).json()
+        res = requests.get(f"{H_OPEN}/opendata/t187ap03_L", headers={"User-Agent": "Mozilla/5.0"}, timeout=8, verify=False).json()
         if isinstance(res, list):
             for it in res:
                 c = str(it.get("公司代號", "")).strip()
