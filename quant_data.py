@@ -1,4 +1,4 @@
-import requests, urllib3, time, pandas as pd, numpy as np, yfinance as yf, streamlit as st
+import re, requests, urllib3, time, pandas as pd, numpy as np, yfinance as yf, streamlit as st
 from datetime import datetime, timedelta
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -59,11 +59,12 @@ def _load_tw_market_directory():
 @st.cache_data(ttl=43200, show_spinner=False)
 def _get_twse_industry_lookup():
     lookup = {}
-    try:
-        for row in requests.get(TWSE_OPEN + "/v1/opendata/t187ap03_L", headers={"User-Agent": "Mozilla/5.0"}, timeout=10, verify=False).json():
-            c, ic = str(row.get("公司代號", "")).strip(), str(row.get("產業別", "")).strip().zfill(2)
-            if c and ic in TWSE_INDUSTRY_MAP: lookup[c] = TWSE_INDUSTRY_MAP[ic]
-    except Exception: pass
+    for ep in ["/v1/opendata/t187ap03_L", "/v1/opendata/t187ap03_O"]:
+        try:
+            for row in requests.get(TWSE_OPEN + ep, headers={"User-Agent": "Mozilla/5.0"}, timeout=10, verify=False).json():
+                c, ic = str(row.get("公司代號", "")).strip(), str(row.get("產業別", "")).strip().zfill(2)
+                if c and ic in TWSE_INDUSTRY_MAP: lookup[c] = TWSE_INDUSTRY_MAP[ic]
+        except Exception: pass
     return lookup
 
 def resolve_free_query(user_input):
@@ -119,12 +120,13 @@ def fetch_market_breadth_and_sectors(target_date_str=None):
                     if not (len(code) == 4 and code.isdigit()): continue
                     try:
                         cp, dv = float(str(r[ip]).replace(",", "")), float(str(r[idf]).replace(",", ""))
-                        chg = -dv if "-" in str(r[idir]) else (dv if "+" in str(r[idir]) else 0.0)
+                        clean_dir = re.sub(r"<[^>]+>", "", str(r[idir])).strip()
+                        chg = -dv if "-" in clean_dir else (dv if "+" in clean_dir else 0.0)
                         if cp - chg <= 0 or cp <= 0: continue
                         pct = chg / (cp - chg) * 100.0
                         stock_chg_map[code] = pct
-                        if chg > 0: up_cnt += 1; limit_up_cnt += int(pct >= 9.5)
-                        elif chg < 0: dn_cnt += 1; limit_dn_cnt += int(pct <= -9.5)
+                        if chg > 0: up_cnt += 1; limit_up_cnt += int(pct >= 9.8)
+                        elif chg < 0: dn_cnt += 1; limit_dn_cnt += int(pct <= -9.8)
                         else: flat_cnt += 1
                     except Exception: continue
                 break
@@ -134,7 +136,8 @@ def fetch_market_breadth_and_sectors(target_date_str=None):
         roc = f"{adt.year - 1911}/{adt.strftime('%m/%d')}"
         try:
             res2 = requests.get(TPEX_HOST + "/web/stock/aftertrading/otc_quotes_no1430/stk_wn1430_result.php?l=zh-tw&d=" + roc + "&se=EW&o=json", headers={"User-Agent": "Mozilla/5.0"}, timeout=10, verify=False).json()
-            for r in (res2.get("aaData") or []):
+            otc_rows = res2.get("aaData") or (res2["tables"][0].get("data", []) if res2.get("tables") else [])
+            for r in otc_rows:
                 code = str(r[0]).strip()
                 if not (len(code) == 4 and code.isdigit()): continue
                 try:
@@ -143,8 +146,9 @@ def fetch_market_breadth_and_sectors(target_date_str=None):
                     chg = float(cs) if cs not in ["", "---", "除權", "除息", "除權息"] else 0.0
                     if cp - chg <= 0 or cp <= 0: continue
                     pct = chg / (cp - chg) * 100.0
-                    if chg > 0: up_cnt += 1; limit_up_cnt += int(pct >= 9.5)
-                    elif chg < 0: dn_cnt += 1; limit_dn_cnt += int(pct <= -9.5)
+                    stock_chg_map[code] = pct
+                    if chg > 0: up_cnt += 1; limit_up_cnt += int(pct >= 9.8)
+                    elif chg < 0: dn_cnt += 1; limit_dn_cnt += int(pct <= -9.8)
                     else: flat_cnt += 1
                 except Exception: continue
         except Exception: pass
@@ -201,7 +205,8 @@ def fetch_twse_latest_bar_fallback(yf_symbol):
                     for r in rows:
                         if str(r[ic]).strip() == code:
                             cp, dv = float(str(r[icl]).replace(",", "")), float(str(r[idf]).replace(",", ""))
-                            chg = -dv if "-" in str(r[idir]) else (dv if "+" in str(r[idir]) else 0.0)
+                            c_dir = re.sub(r"<[^>]+>", "", str(r[idir])).strip()
+                            chg = -dv if "-" in c_dir else (dv if "+" in c_dir else 0.0)
                             if cp > 0:
                                 return {"open": float(str(r[io]).replace(",", "")), "high": float(str(r[ih]).replace(",", "")), "low": float(str(r[il]).replace(",", "")), "close": cp, "prev_close": cp-chg, "limit_up": round((cp-chg)*1.1, 2), "volume": float(str(r[iv]).replace(",", "")), "date": chk.strftime("%Y%m%d"), "time": "13:30:00", "source": "TWSE官方收盤"}
             except Exception: continue
@@ -358,18 +363,10 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
         pe, pb = _fetch_twse_pe_yield(code) if (yf_symbol.endswith(".TW") or yf_symbol.endswith(".TWO")) else (None, None)
         pe_status = f"P/E {pe:.1f} ({'估值合理' if pe < 22 else '成長估值'})" if (pe and pe > 0) else f"轉機估值 (P/B {pb or '合理'})"
 
-        scores = {
-            "趨勢結構": int(np.clip(78+abs_lvl*4 if side=="BULL" else 42-abs_lvl*4, 15, 98)),
-            "短線動能": int(np.clip(70+chg_pct*3.5 if side=="BULL" else 45+chg_pct*3.5, 15, 98)),
-            "量能熱度": int(np.clip(55+vol_ratio*20, 25, 98)),
-            "法人籌碼": int(np.clip(62+(net_inst/800.0)*10, 25, 96)),
-            "基本估值": 78 if (pe and pe < 22) else (68 if side=="BULL" else 48),
-            "波動穩定": 75
-        }
+        scores = {"趨勢結構": int(np.clip(78+abs_lvl*4 if side=="BULL" else 42-abs_lvl*4, 15, 98)), "短線動能": int(np.clip(70+chg_pct*3.5 if side=="BULL" else 45+chg_pct*3.5, 15, 98)), "量能熱度": int(np.clip(55+vol_ratio*20, 25, 98)), "法人籌碼": int(np.clip(62+(net_inst/800.0)*10, 25, 96)), "基本估值": 78 if (pe and pe < 22) else (68 if side=="BULL" else 48), "波動穩定": 75}
         u_tot = round(sum(scores.values())/6.0, 1)
         st_cnt = sum(1 for x in [last['ST10_Trend'], last['ST50_Trend'], last['ST100_Trend']] if x == 1)
-        st_txt = f"{st_cnt}多{3-st_cnt}空"
-        kr_txt = f"{'向上' if last['Kernel_Bull'] else '向下'} ({last['Kernel_MA']:.2f})"
+        st_txt, kr_txt = f"{st_cnt}多{3-st_cnt}空", f"{'向上' if last['Kernel_Bull'] else '向下'} ({last['Kernel_MA']:.2f})"
         b_obs, s_obs = [o for o in obs if o['is_bull'] and not o['mit']], [o for o in obs if not o['is_bull'] and not o['mit']]
         ob_txt = f"支撐 {b_obs[-1]['bot']:.1f}~{b_obs[-1]['top']:.1f}" if b_obs else (f"壓力 {s_obs[-1]['bot']:.1f}~{s_obs[-1]['top']:.1f}" if s_obs else "無未回補OB")
         sqz_txt = f"{'擠壓⚫' if last['SQZ_On'] else '釋放⚪'} ({last['SQZ_Val']:+.2f})"
