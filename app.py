@@ -175,7 +175,6 @@ def _build_lightweight_charts(df, interval_str, smc_full, opts):
     is_intraday = interval_str not in ["1d", "1wk"]
 
     if is_intraday:
-        # 關鍵修復：直接以無時區當地時間計算 Unix Epoch 秒數，避免 pd.Timestamp.timestamp() 誤判時區造成 8 小時偏移
         epoch = pd.Timestamp("1970-01-01")
         times = [int((pd.Timestamp(t) - epoch) // pd.Timedelta("1s")) for t in df_c.index]
     else:
@@ -192,12 +191,10 @@ def _build_lightweight_charts(df, interval_str, smc_full, opts):
         o_v, h_v, l_v, c_v = float(df_c["Open"].iloc[i]), float(df_c["High"].iloc[i]), float(df_c["Low"].iloc[i]), float(df_c["Close"].iloc[i])
         v_v = float(df_c["Volume"].iloc[i])
         is_up = c_v >= o_v
-        c_col = BULL_C if is_up else BEAR_C
 
         candles.append({"time": t_val, "open": o_v, "high": h_v, "low": l_v, "close": c_v})
         volumes.append({"time": t_val, "value": v_v, "color": "rgba(239, 83, 80, 0.55)" if is_up else "rgba(38, 166, 154, 0.55)"})
 
-        # 確保 SQZ 副圖每根 K 棒都有對應時間點（即使為 NaN 也補 0），讓三層圖表 X 軸刻度 100% 垂直對齊
         sqz_v = float(df_c["SQZ_Val"].iloc[i]) if ("SQZ_Val" in df_c.columns and not pd.isna(df_c["SQZ_Val"].iloc[i])) else 0.0
         sqz_c = str(df_c["SQZ_Color"].iloc[i]) if ("SQZ_Color" in df_c.columns and not pd.isna(df_c["SQZ_Val"].iloc[i])) else "rgba(148, 163, 184, 0.2)"
         sqz_bars.append({"time": t_val, "value": sqz_v, "color": sqz_c})
@@ -323,7 +320,6 @@ with tab1:
             chg_pct = ((last['Close'] - prev_c) / prev_c) * 100
             chg_color = "#dc2626" if chg_pct >= 0 else "#16a34a"
 
-            # 1. 緊湊型頂部狀態條
             pills = [
                 f"<span class='strip-pill'>⚡ {meta.get('sync_source', '官方同步')} ({meta.get('latest_date', '')})</span>"
             ]
@@ -344,7 +340,6 @@ with tab1:
 
             st.markdown(f"<div class='compact-strip'>{''.join(pills)}</div>", unsafe_allow_html=True)
 
-            # 可展開的大盤細節與全產業輪動
             if is_tw_market and (mkt_8.get("signals") or breadth is not None):
                 total_sec_cnt = (len(breadth['up_sectors']) + len(breadth['dn_sectors'])) if breadth else 0
                 with st.expander(f"🏭 展開大盤 8 大燈號明細 & 台股全產業輪動排行（共 {total_sec_cnt} 個產業）", expanded=False):
@@ -365,7 +360,6 @@ with tab1:
             for warn in meta.get("safety_warnings", []):
                 st.warning(warn)
 
-            # 2. POPCO V2 核心多空與戴維斯雙擊結論卡
             card_class = "diamond-bull" if p_info['side'] == "BULL" else ("diamond-bear" if p_info['side'] == "BEAR" else "diamond-neutral")
             card_html = (
                 f"<div class='{card_class}'>"
@@ -378,7 +372,6 @@ with tab1:
             )
             st.markdown(card_html, unsafe_allow_html=True)
 
-            # 3. 五大核心指標快覽
             kpi_html = (
                 f"<div class='kpi-grid'>"
                 f"<div class='kpi-card'><div class='kpi-label'>最新報價 ({meta.get('latest_date', '')})</div><div class='kpi-val'>{last['Close']:.2f} <span style='color:{chg_color}; font-size:0.82rem;'>({chg_pct:+.2f}%)</span></div></div>"
@@ -390,7 +383,6 @@ with tab1:
             )
             st.markdown(kpi_html, unsafe_allow_html=True)
 
-            # 4. TradingView Lightweight Charts 專業看盤主圖（X軸時間與指標100%對齊）
             chart_opts = {
                 "diamonds": show_diamonds, "st10": show_st10, "st50": show_st50,
                 "st100": show_st100, "kr": show_kr, "smc": show_smc_struct
@@ -398,7 +390,7 @@ with tab1:
             lw_charts = _build_lightweight_charts(df, interval, smc_full, chart_opts)
             renderLightweightCharts(lw_charts, key=f"tv_chart_{yf_symbol}_{interval}_{period}")
 
-            # 5. 【依指示移至 K 線圖正下方】四大基本面量化分析模型（低 PE 重點版）
+            # --- K 線圖正下方：四大基本面量化分析模型（低 PE 重點版） ---
             pe_v = f_info.get("pe", 0.0)
             pe_str = f"PE {pe_v:.1f}x" if pe_v > 0 else "動態校準"
             pe_note = "✅ 符合低PE安全邊際 (≤15x)" if (0 < pe_v <= 15.0) else ("⚖️ 合理成長區間" if (15.0 < pe_v <= 25.0) else "⚠️ 留意高估值波動")
@@ -412,7 +404,6 @@ with tab1:
             )
             st.markdown(fund4_html, unsafe_allow_html=True)
 
-            # 6. 六維度雷達圖與模型解析總表
             col_u1, col_u2 = st.columns([1, 1.8])
             with col_u1:
                 u_scores = meta.get("unified_scores", {})
@@ -427,7 +418,7 @@ with tab1:
                 st.markdown("#### 📋 POPCO V2 六維度與戴維斯雙擊解析總表")
                 st.dataframe(pd.DataFrame(meta['model_list']), use_container_width=True, hide_index=True)
 
-            # 7. 雙模型（四大基本面低PE + POPCO V2動能）潛力上漲產業掃描
+            # --- 雙模型（四大基本面低PE + POPCO V2動能）潛力上漲產業掃描 ---
             st.markdown("#### 🚀 雙模型交叉篩選：潛力上漲產業別雷達（低PE安全邊際 × POPCO V2 動能轉強）")
             sector_radar_df = qd.get_dual_model_potential_sectors(breadth)
             st.dataframe(sector_radar_df, use_container_width=True, hide_index=True)
