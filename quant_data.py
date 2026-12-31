@@ -15,26 +15,9 @@ H_OPEN = "".join(["https://openapi.", "twse", ".com.tw/v1"])
 H_TPEX = "".join(["https://www.", "tpex", ".org.tw"])
 REQ_TIMEOUT = 5.0
 
-US_CN_ALIAS = {
-    "輝達": "NVDA", "蘋果": "AAPL", "特斯拉": "TSLA", "微軟": "MSFT", "谷歌": "GOOGL",
-    "亞馬遜": "AMZN", "臉書": "META", "超微": "AMD", "博通": "AVGO", "台積電ADR": "TSM",
-    "美光": "MU", "標普500": "SPY", "納斯達克": "QQQ", "費半": "SOXX", "禮來": "LLY"
-}
-SECTOR_MAP = {
-    "01": "水泥工業", "02": "食品工業", "03": "塑膠工業", "04": "紡織纖維", "05": "電機機械",
-    "06": "電器電纜", "08": "玻璃陶瓷", "09": "造紙工業", "10": "鋼鐵工業", "11": "橡膠工業",
-    "12": "汽車工業", "13": "電子工業", "14": "建材營造", "15": "航運業", "16": "觀光餐旅",
-    "17": "金融保險", "18": "貿易百貨", "20": "其他業", "21": "化學工業", "22": "生技醫療",
-    "23": "油電燃氣", "24": "半導體業", "25": "電腦及週邊", "26": "光電業", "27": "通信網路",
-    "28": "電子零組件", "29": "電子通路", "30": "資訊服務", "31": "其他電子", "32": "文化創意",
-    "33": "農業科技", "34": "電子商務", "35": "綠能環保", "36": "數位雲端", "37": "運動休閒",
-    "38": "居家生活"
-}
-TW_HOLIDAYS = {
-    "01-01", "02-28", "04-04", "04-05", "05-01", "10-10", "2026-02-12", "2026-02-13",
-    "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-04-03",
-    "2026-04-06", "2026-06-19", "2026-09-25", "2026-10-09", "2027-01-01"
-}
+US_CN_ALIAS = {"輝達": "NVDA", "蘋果": "AAPL", "特斯拉": "TSLA", "微軟": "MSFT", "谷歌": "GOOGL", "亞馬遜": "AMZN", "臉書": "META", "超微": "AMD", "博通": "AVGO", "台積電ADR": "TSM", "美光": "MU", "標普500": "SPY", "納斯達克": "QQQ", "費半": "SOXX", "禮來": "LLY"}
+SECTOR_MAP = {"01": "水泥工業", "02": "食品工業", "03": "塑膠工業", "04": "紡織纖維", "05": "電機機械", "06": "電器電纜", "08": "玻璃陶瓷", "09": "造紙工業", "10": "鋼鐵工業", "11": "橡膠工業", "12": "汽車工業", "13": "電子工業", "14": "建材營造", "15": "航運業", "16": "觀光餐旅", "17": "金融保險", "18": "貿易百貨", "20": "其他業", "21": "化學工業", "22": "生技醫療", "23": "油電燃氣", "24": "半導體業", "25": "電腦及週邊", "26": "光電業", "27": "通信網路", "28": "電子零組件", "29": "電子通路", "30": "資訊服務", "31": "其他電子", "32": "文化創意", "33": "農業科技", "34": "電子商務", "35": "綠能環保", "36": "數位雲端", "37": "運動休閒", "38": "居家生活"}
+TW_HOLIDAYS = {"01-01", "02-28", "04-04", "04-05", "05-01", "10-10", "2026-02-12", "2026-02-13", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-04-03", "2026-04-06", "2026-06-19", "2026-09-25", "2026-10-09", "2027-01-01"}
 
 def is_tw_trading_day(dt_obj):
     return dt_obj.weekday() < 5 and dt_obj.strftime("%m-%d") not in TW_HOLIDAYS and dt_obj.strftime("%Y-%m-%d") not in TW_HOLIDAYS
@@ -50,8 +33,7 @@ def get_recent_trade_dates(n=10):
 def clear_all_market_caches():
     try: st.cache_data.clear()
     except Exception: pass
-    for k in [k for k in st.session_state.keys() if k.startswith(("cache_df_", "cache_model_", "cache_inst_"))]:
-        del st.session_state[k]
+    for k in [k for k in st.session_state.keys() if k.startswith(("cache_df_", "cache_model_", "cache_inst_"))]: del st.session_state[k]
 
 def format_sym_name(tk):
     cid = str(tk).replace(".TW", "").replace(".TWO", "").strip()
@@ -62,45 +44,35 @@ def format_sym_name(tk):
 @st.cache_data(ttl=86400, show_spinner=False)
 def _load_tw_market_directory():
     h = {"User-Agent": "Mozilla/5.0"}
-    d = {
-        "2330 台積電": "2330.TW", "2317 鴻海": "2317.TW", "2454 聯發科": "2454.TW",
-        "3037 欣興": "3037.TW", "3008 大立光": "3008.TW", "3231 緯創": "3231.TW",
-        "2471 資通": "2471.TW", "6690 安碁資訊": "6690.TWO", "1795 美時": "1795.TW",
-        "6446 藥華藥": "6446.TW", "2308 台達電": "2308.TW", "2881 富邦金": "2881.TW",
-        "2603 長榮": "2603.TW", "0050 元大台灣50": "0050.TW"
-    }
-    def _fetch_dir(url, suf, ck, nk):
-        local_d = {}
+    d = {"2330 台積電": "2330.TW", "2317 鴻海": "2317.TW", "2454 聯發科": "2454.TW", "3037 欣興": "3037.TW", "3008 大立光": "3008.TW", "3231 緯創": "3231.TW", "2471 資通": "2471.TW", "6690 安碁資訊": "6690.TWO", "1795 美時": "1795.TW", "6446 藥華藥": "6446.TW", "2308 台達電": "2308.TW", "2881 富邦金": "2881.TW", "2603 長榮": "2603.TW", "0050 元大台灣50": "0050.TW"}
+    def _fetch(url, suf, ck, nk):
+        m = {}
         try:
-            res = requests.get(url, headers=h, timeout=REQ_TIMEOUT, verify=False).json()
-            if isinstance(res, list):
-                for r in res:
-                    c, n = str(r.get(ck, "")).strip(), str(r.get(nk, "")).strip()
-                    if c and n: local_d[f"{c} {n}"] = f"{c}.{suf}"
+            for r in requests.get(url, headers=h, timeout=REQ_TIMEOUT, verify=False).json():
+                c, n = str(r.get(ck, "")).strip(), str(r.get(nk, "")).strip()
+                if c and n: m[f"{c} {n}"] = f"{c}.{suf}"
         except Exception: pass
-        return local_d
+        return m
     with ThreadPoolExecutor(max_workers=2) as ex:
-        d.update(ex.submit(_fetch_dir, f"{H_OPEN}/exchangeReport/STOCK_DAY_ALL", "TW", "Code", "Name").result())
-        d.update(ex.submit(_fetch_dir, f"{H_TPEX}/openapi/v1/tpex_mainboard_quotes", "TWO", "SecuritiesCompanyCode", "CompanyName").result())
+        d.update(ex.submit(_fetch, f"{H_OPEN}/exchangeReport/STOCK_DAY_ALL", "TW", "Code", "Name").result())
+        d.update(ex.submit(_fetch, f"{H_TPEX}/openapi/v1/tpex_mainboard_quotes", "TWO", "SecuritiesCompanyCode", "CompanyName").result())
     return d
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def _fetch_tw_sector_map():
     code_sec, h = {}, {"User-Agent": "Mozilla/5.0"}
-    def _get_sec(url, ck, sk, dft):
+    def _get(url, ck, sk, dft):
         m = {}
         try:
-            res = requests.get(url, headers=h, timeout=REQ_TIMEOUT, verify=False).json()
-            if isinstance(res, list):
-                for it in res:
-                    c = str(it.get(ck) or it.get("公司代號", "")).strip()
-                    sc = str(it.get(sk) or it.get("產業別", "")).strip().zfill(2)
-                    if c: m[c] = SECTOR_MAP.get(sc, dft)
+            for it in requests.get(url, headers=h, timeout=REQ_TIMEOUT, verify=False).json():
+                c = str(it.get(ck) or it.get("公司代號", "")).strip()
+                sc = str(it.get(sk) or it.get("產業別", "")).strip().zfill(2)
+                if c: m[c] = SECTOR_MAP.get(sc, dft)
         except Exception: pass
         return m
     with ThreadPoolExecutor(max_workers=2) as ex:
-        code_sec.update(ex.submit(_get_sec, f"{H_OPEN}/opendata/t187ap03_L", "公司代號", "產業別", "其他電子/傳產").result())
-        code_sec.update(ex.submit(_get_sec, f"{H_TPEX}/openapi/v1/mopsfin_t187ap03_O", "SecuritiesCompanyCode", "SecuritiesIndustryCode", "上櫃電子/生技").result())
+        code_sec.update(ex.submit(_get, f"{H_OPEN}/opendata/t187ap03_L", "公司代號", "產業別", "其他電子/傳產").result())
+        code_sec.update(ex.submit(_get, f"{H_TPEX}/openapi/v1/mopsfin_t187ap03_O", "SecuritiesCompanyCode", "SecuritiesIndustryCode", "上櫃電子/生技").result())
     if code_sec: st.session_state["backup_sector_map"] = code_sec
     return code_sec or st.session_state.get("backup_sector_map", {})
 
@@ -160,7 +132,7 @@ def _patch_latest_day_from_intraday(daily_df, cand):
         patched = False
         for d_idx, row in agg.iterrows():
             if row["Close"] > 0 and (comb.empty or d_idx >= comb.index.max()):
-                comb.loc[d_idx, ["Open", "High", "Low", "Close", "Volume"]] = [float(row["Open"]), float(row["High"]), float(row["Low"]), float(row["Close"]), float(row["Volume"])]
+                comb.loc[d_idx, ["Open", "High", "Low", "Close", "Volume"]] = [float(row[k]) for k in ["Open", "High", "Low", "Close", "Volume"]]
                 patched = True
         return _sanitize_ohlcv_df(comb), patched
     except Exception: return daily_df, False
@@ -168,32 +140,26 @@ def _patch_latest_day_from_intraday(daily_df, cand):
 @st.cache_data(ttl=180, show_spinner=False)
 def _fetch_tw_latest_snapshot(target_date_str=""):
     h, snap, use_dt = {"User-Agent": "Mozilla/5.0"}, {}, (target_date_str or get_recent_trade_dates(1)[0])
-    def _get_twse_open():
+    def _get_twse():
         m = {}
         try:
-            res = requests.get(f"{H_OPEN}/exchangeReport/STOCK_DAY_ALL", headers=h, timeout=REQ_TIMEOUT, verify=False).json()
-            if isinstance(res, list):
-                for it in res:
-                    c, rd, cl = str(it.get("Code", "")).strip(), str(it.get("Date", "")).strip(), _parse_float(it.get("ClosingPrice"))
-                    dt_s = f"{int(rd[:3])+1911}-{rd[3:5]}-{rd[5:7]}" if (len(rd) == 7 and rd.isdigit()) else use_dt
-                    if c and cl > 0:
-                        m[c] = {"dt": dt_s, "Name": str(it.get("Name", "")).strip(), "Open": _parse_float(it.get("OpeningPrice")) or cl, "High": _parse_float(it.get("HighestPrice")) or cl, "Low": _parse_float(it.get("LowestPrice")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradeVolume")), "is_otc": False, "chg": _parse_float(it.get("Change"))}
+            for it in requests.get(f"{H_OPEN}/exchangeReport/STOCK_DAY_ALL", headers=h, timeout=REQ_TIMEOUT, verify=False).json():
+                c, rd, cl = str(it.get("Code", "")).strip(), str(it.get("Date", "")).strip(), _parse_float(it.get("ClosingPrice"))
+                dt_s = f"{int(rd[:3])+1911}-{rd[3:5]}-{rd[5:7]}" if (len(rd) == 7 and rd.isdigit()) else use_dt
+                if c and cl > 0: m[c] = {"dt": dt_s, "Name": str(it.get("Name", "")).strip(), "Open": _parse_float(it.get("OpeningPrice")) or cl, "High": _parse_float(it.get("HighestPrice")) or cl, "Low": _parse_float(it.get("LowestPrice")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradeVolume")), "is_otc": False, "chg": _parse_float(it.get("Change"))}
         except Exception: pass
         return m
-    def _get_tpex_open():
+    def _get_tpex():
         m = {}
         try:
-            res2 = requests.get(f"{H_TPEX}/openapi/v1/tpex_mainboard_quotes", headers=h, timeout=REQ_TIMEOUT, verify=False).json()
-            if isinstance(res2, list):
-                for it in res2:
-                    c, rd, cl = str(it.get("SecuritiesCompanyCode", "")).strip(), str(it.get("Date", "")).strip(), _parse_float(it.get("Close"))
-                    dt_s = f"{int(rd[:3])+1911}-{rd[3:5]}-{rd[5:7]}" if (len(rd) == 7 and rd.isdigit()) else use_dt
-                    if c and cl > 0:
-                        m[c] = {"dt": dt_s, "Name": str(it.get("CompanyName", "")).strip(), "Open": _parse_float(it.get("Open")) or cl, "High": _parse_float(it.get("High")) or cl, "Low": _parse_float(it.get("Low")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradingShares")), "is_otc": True, "chg": _parse_float(it.get("Change"))}
+            for it in requests.get(f"{H_TPEX}/openapi/v1/tpex_mainboard_quotes", headers=h, timeout=REQ_TIMEOUT, verify=False).json():
+                c, rd, cl = str(it.get("SecuritiesCompanyCode", "")).strip(), str(it.get("Date", "")).strip(), _parse_float(it.get("Close"))
+                dt_s = f"{int(rd[:3])+1911}-{rd[3:5]}-{rd[5:7]}" if (len(rd) == 7 and rd.isdigit()) else use_dt
+                if c and cl > 0: m[c] = {"dt": dt_s, "Name": str(it.get("CompanyName", "")).strip(), "Open": _parse_float(it.get("Open")) or cl, "High": _parse_float(it.get("High")) or cl, "Low": _parse_float(it.get("Low")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradingShares")), "is_otc": True, "chg": _parse_float(it.get("Change"))}
         except Exception: pass
         return m
     with ThreadPoolExecutor(max_workers=2) as ex:
-        snap.update(ex.submit(_get_twse_open).result()); snap.update(ex.submit(_get_tpex_open).result())
+        snap.update(ex.submit(_get_twse).result()); snap.update(ex.submit(_get_tpex).result())
     if snap: st.session_state["backup_tw_snap"] = snap
     return snap or st.session_state.get("backup_tw_snap", {})
 
@@ -205,7 +171,7 @@ def _merge_tw_daily(yf_df, cid, cand, is_otc=False):
     if snap and snap.get("Close", 0) > 0:
         sdt = pd.to_datetime(snap["dt"])
         if comb.empty or sdt >= comb.index.max():
-            comb.loc[sdt, ["Open", "High", "Low", "Close", "Volume"]] = [float(snap["Open"]), float(snap["High"]), float(snap["Low"]), float(snap["Close"]), float(snap["Volume"])]
+            comb.loc[sdt, ["Open", "High", "Low", "Close", "Volume"]] = [float(snap[k]) for k in ["Open", "High", "Low", "Close", "Volume"]]
             src.append("官方快照補齊")
     return _sanitize_ohlcv_df(comb), " + ".join(dict.fromkeys(src))
 
@@ -216,10 +182,9 @@ def fetch_history_raw(symbol, interval="1d", start_d=None, end_d=None, period="6
     for cand in ([tk] if (tk.endswith((".TW", ".TWO")) or not is_tw) else [f"{cid}.TW", f"{cid}.TWO"]):
         try:
             if interval == "1d":
-                p_use = "6mo" if period in ["5d", "1mo"] else period
                 s_use = (pd.to_datetime(start_d) - timedelta(days=30)).strftime("%Y-%m-%d") if start_d else None
                 e_use = (pd.to_datetime(end_d) + timedelta(days=1)).strftime("%Y-%m-%d") if end_d else None
-                df = _cached_download_history_daily(cand, p_use, s_use, e_use)
+                df = _cached_download_history_daily(cand, "6mo" if period in ["5d", "1mo"] else period, s_use, e_use)
                 df, _ = _merge_tw_daily(df, cid, cand, cand.endswith(".TWO")) if is_tw else _patch_latest_day_from_intraday(df, cand)
             else: df = _cached_download_intraday(cand, period, interval)
             if df is not None and len(df) >= 3:
@@ -240,19 +205,17 @@ def fetch_twse_all_liquid(max_price=9999.0, top_n=80):
 @st.cache_data(ttl=7200, show_spinner=False)
 def _fetch_tw_valuation_table():
     h, val_map = {"User-Agent": "Mozilla/5.0"}, {}
-    def _get_val(url, ck, pk, dk, pbk):
+    def _get(url, ck, pk, dk, pbk):
         m = {}
         try:
-            res = requests.get(url, headers=h, timeout=REQ_TIMEOUT, verify=False).json()
-            if isinstance(res, list):
-                for it in res:
-                    c = str(it.get(ck, "")).strip()
-                    if c: m[c] = {"pe": _parse_float(it.get(pk)), "dy": _parse_float(it.get(dk)), "pb": _parse_float(it.get(pbk))}
+            for it in requests.get(url, headers=h, timeout=REQ_TIMEOUT, verify=False).json():
+                c = str(it.get(ck, "")).strip()
+                if c: m[c] = {"pe": _parse_float(it.get(pk)), "dy": _parse_float(it.get(dk)), "pb": _parse_float(it.get(pbk))}
         except Exception: pass
         return m
     with ThreadPoolExecutor(max_workers=2) as ex:
-        val_map.update(ex.submit(_get_val, f"{H_OPEN}/exchangeReport/BWIBBU_ALL", "Code", "PEratio", "DividendYield", "PBratio").result())
-        val_map.update(ex.submit(_get_val, f"{H_TPEX}/openapi/v1/tpex_mainboard_peratio_analysis", "SecuritiesCompanyCode", "PriceEarningRatio", "YieldRatio", "PriceBookRatio").result())
+        val_map.update(ex.submit(_get, f"{H_OPEN}/exchangeReport/BWIBBU_ALL", "Code", "PEratio", "DividendYield", "PBratio").result())
+        val_map.update(ex.submit(_get, f"{H_TPEX}/openapi/v1/tpex_mainboard_peratio_analysis", "SecuritiesCompanyCode", "PriceEarningRatio", "YieldRatio", "PriceBookRatio").result())
     if val_map: st.session_state["backup_val_tbl"] = val_map
     return val_map or st.session_state.get("backup_val_tbl", {})
 
@@ -270,8 +233,7 @@ def fetch_fundamental_davis_metrics(cid, is_tw=True, close_price=0.0, yf_ticker=
         full_i = yf.Ticker(tk_q).info
         if (not full_i or not full_i.get("regularMarketPrice")) and is_tw and tk_q.endswith(".TW"): full_i = yf.Ticker(f"{cid}.TWO").info
         if full_i:
-            fin_cur = str(full_i.get("financialCurrency") or full_i.get("currency") or ("TWD" if is_tw else "USD")).upper()
-            cur_ok = (not is_tw) or (fin_cur == "TWD")
+            cur_ok = (not is_tw) or (str(full_i.get("financialCurrency") or full_i.get("currency") or "TWD").upper() == "TWD")
             if info["pe"] <= 0: info["pe"] = float(full_i.get("trailingPE") or full_i.get("forwardPE") or 0.0)
             if info["eps_ttm"] <= 0 and cur_ok:
                 raw_eps = float(full_i.get("trailingEps") or 0.0)
@@ -412,7 +374,7 @@ def fetch_institutional_data():
         dt = tw_now - timedelta(days=d_back); d_back += 1
         if not is_tw_trading_day(dt): continue
         ymd, roc, day_list = dt.strftime("%Y%m%d"), f"{dt.year-1911}/{dt.strftime('%m/%d')}", []
-        def _get_twse_t86():
+        def _get_twse():
             try:
                 r = requests.get(f"{H_TWSE}/rwd/zh/fund/T86?date={ymd}&selectType=ALLBUT0999&response=json", headers=h, timeout=REQ_TIMEOUT, verify=False).json()
                 if r.get("stat") == "OK" and r.get("data"):
@@ -422,7 +384,7 @@ def fetch_institutional_data():
                     return pd.DataFrame({"證券代號": df["證券代號"].astype(str).str.strip(), "證券名稱": df["證券名稱"].astype(str).str.strip(), "市場別": "上市", "外資張數": fn, "投信張數": tn, "自營商張數": dn, "法人合計張數": (fn + tn + dn).round(1), "資料日期": dt.strftime("%Y-%m-%d")})
             except Exception: pass
             return pd.DataFrame()
-        def _get_tpex_3insti():
+        def _get_tpex():
             try:
                 r2 = requests.get(f"{H_TPEX}/web/stock/3insti/daily_trade/3itrade_hedge_result.php?l=zh-tw&o=json&se=EW&t=D&d={roc}", headers=h, timeout=REQ_TIMEOUT, verify=False).json()
                 rows2 = []
@@ -435,7 +397,7 @@ def fetch_institutional_data():
             except Exception: pass
             return pd.DataFrame()
         with ThreadPoolExecutor(max_workers=2) as ex:
-            df1, df2 = ex.submit(_get_twse_t86).result(), ex.submit(_get_tpex_3insti).result()
+            df1, df2 = ex.submit(_get_twse).result(), ex.submit(_get_tpex).result()
             if not df1.empty: day_list.append(df1)
             if not df2.empty: day_list.append(df2)
         if day_list: frames.append(pd.concat(day_list, ignore_index=True))
@@ -540,20 +502,11 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
         t_chip = "法人買超集中，有利續航" if (inst_info and inst_info["法人合計張數"] > 0) else ("法人調節，留意解套賣壓" if (inst_info and inst_info["法人合計張數"] < 0) else "內資量價主導，籌碼中性")
         t_rev = "起漲/突破確立，具攻擊動能" if (is_lu or is_rel_strong or rocket_sig[-1] == 1) else ("轉弱警示，防範跌破支撐" if (is_ld or rocket_sig[-1] == -1) else "區間震盪，等待帶量表態")
         t_fund = f"合理價 {fund_info['fair_price']:.1f}，具基本面護體" if (fund_info["fair_price"] > 0 and fund_info["davis_score"] >= 70) else "估值中性，依技術籌碼操作"
-        scores = {
-            "趨勢共振": int(np.clip(35 + st_bc * 18 + (18 if is_lu else 0) + (10 if is_rel_strong else 0), 15, 98)),
-            "擠壓動能": int(np.clip(55 + (15 if sqz_val > 0 else -12) + (18 if is_lu else 0), 15, 98)),
-            "法人籌碼": s_chip, "基本成長": fund_info["davis_score"],
-            "估值安全": int(np.clip(85 - max(0, fund_info["pe"] - 15) * 1.2, 30, 95)) if fund_info["pe"] > 0 else 65,
-            "量能熱度": int(np.clip(45 + vol_ratio * 22 + (15 if is_lu else 0), 20, 98))
-        }
+        scores = {"趨勢共振": int(np.clip(35 + st_bc * 18 + (18 if is_lu else 0) + (10 if is_rel_strong else 0), 15, 98)), "擠壓動能": int(np.clip(55 + (15 if sqz_val > 0 else -12) + (18 if is_lu else 0), 15, 98)), "法人籌碼": s_chip, "基本成長": fund_info["davis_score"], "估值安全": int(np.clip(85 - max(0, fund_info["pe"] - 15) * 1.2, 30, 95)) if fund_info["pe"] > 0 else 65, "量能熱度": int(np.clip(45 + vol_ratio * 22 + (15 if is_lu else 0), 20, 98))}
         atr = float((df['High'] - df['Low']).rolling(14, min_periods=1).mean().iloc[-1])
         entry_z, tp_p, sl_p = (f"{round(close - 0.3 * atr, 2)} ~ {round(close, 2)}", round(close + 2.2 * atr, 2), round(close - 1.2 * atr, 2)) if side != "BEAR" else (f"{round(close, 2)} ~ {round(close + 0.3 * atr, 2)}", round(close - 2.2 * atr, 2), round(close + 1.2 * atr, 2))
-        vr_str = f"量比 {vol_ratio:.2f}x"
-        fp_str = f"合理價 {fund_info['fair_price']:.1f}｜息{fund_info['dy']:.1f}%"
         return df, {
-            "is_realtime": True, "sync_source": sync_src, "latest_date": last_d,
-            "last_complete_close_date": last_d, "intraday_date": "完整收盤",
+            "is_realtime": True, "sync_source": sync_src, "latest_date": last_d, "last_complete_close_date": last_d, "intraday_date": "完整收盤",
             "safety_warnings": ["🔥 漲停強勢警示：隔日留意開盤震盪，勿盲目追高。"] if is_lu else [],
             "pe_status": f"{pe_disp}｜{fund_info['davis_tag']}", "rev_tag": rev_tag, "vol_ratio": vol_ratio,
             "fundamental_info": fund_info, "unified_scores": scores, "unified_total": round(sum(scores.values()) / 6, 1),
@@ -562,8 +515,8 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
                 {"評估維度": "2. 核回歸線", "燈號判定": "🔴 核線向上" if kr_bull else "🟢 核線向下", "核心數據": f"核均 {kr_val:.2f}", "白話趨勢確立": t_kr},
                 {"評估維度": "3. 擠壓動能", "燈號判定": "🔴 動能偏多" if sqz_val > 0 else "🟢 動能偏空", "核心數據": f"SQZ {sqz_val:+.2f}", "白話趨勢確立": t_sqz},
                 {"評估維度": "4. 法人籌碼", "燈號判定": "🔴 法人買超" if (inst_info and inst_info["法人合計張數"] > 0) else "🟡 籌碼中性", "核心數據": chip_txt, "白話趨勢確立": t_chip},
-                {"評估維度": "5. 起漲/轉弱", "燈號判定": f"🏷️ {rev_tag}", "核心數據": vr_str, "白話趨勢確立": t_rev},
-                {"評估維度": "6. 估值合理價", "燈號判定": f"💎 {fund_info['davis_tag']}", "核心數據": fp_str, "白話趨勢確立": t_fund},
+                {"評估維度": "5. 起漲/轉弱", "燈號判定": f"🏷️ {rev_tag}", "核心數據": f"量比 {vol_ratio:.2f}x", "白話趨勢確立": t_rev},
+                {"評估維度": "6. 估值合理價", "燈號判定": f"💎 {fund_info['davis_tag']}", "核心數據": f"合理價 {fund_info['fair_price']:.1f}｜息{fund_info['dy']:.1f}%", "白話趨勢確立": t_fund},
             ],
             "summary_cards": {"st": st_txt, "kernel": f"{'多頭' if kr_bull else '空頭'} ({kr_val:.2f})", "ob": chip_txt, "sqz": f"{'擠壓⚫' if sqz_on else '釋放⚪'} ({sqz_val:+.2f})"},
             "popco": {"level": abs_lvl, "raw_lvl": cur_dlvl, "side": side, "strength_title": title, "entry": entry_z, "tp": tp_p, "sl": sl_p}
@@ -579,37 +532,29 @@ def fetch_market_breadth_and_sectors(date_str):
         if len(c) != 4 or not c.isdigit() or c.startswith("00"): continue
         actual_d, cl, chg = v.get("dt", actual_d), v["Close"], v.get("chg", 0.0)
         prev = cl - chg
-        pct = (chg / prev * 100.0) if prev > 0
-else 0.0
-sec = code_sec.get(c, "上櫃其他" if v.get("is_otc") else "上市其他")
-item = sec_stats.setdefault(sec, {"up": 0, "dn": 0, "flat": 0, "pcts": []})
-item["pcts"].append(pct)
-if chg > 0:
-up_cnt += 1; item["up"] += 1
-if pct >= 8.95: lu_cnt += 1
-elif chg < 0:
-dn_cnt += 1; item["dn"] += 1
-if pct <= -8.95: ld_cnt += 1
-else: flat_cnt += 1; item["flat"] += 1
-up_r, dn_r = [], []
-for k, v in sec_stats.items():
-if len(v["pcts"]) >= 1:
-ap = round(float(np.mean(v["pcts"])), 2)
-row = {"產業別": k, "家數": len(v["pcts"]), "平均漲跌(%)": ap, "上漲家數": v["up"], "下跌家數": v["dn"], "平盤": v["flat"]}
+        pct = (chg / prev * 100.0) if prev > 0 else 0.0
+        sec = code_sec.get(c, "上櫃其他" if v.get("is_otc") else "上市其他")
+        item = sec_stats.setdefault(sec, {"up": 0, "dn": 0, "flat": 0, "pcts": []})
+        item["pcts"].append(pct)
+        if chg > 0:
+            up_cnt += 1; item["up"] += 1
+            if pct >= 8.95: lu_cnt += 1
+        elif chg < 0:
+            dn_cnt += 1; item["dn"] += 1
+            if pct <= -8.95: ld_cnt += 1
+        else: flat_cnt += 1; item["flat"] += 1
+    up_r, dn_r = [], []
+    for k, v in sec_stats.items():
+        if len(v["pcts"]) >= 1:
+            ap = round(float(np.mean(v["pcts"])), 2)
+            row = {"產業別": k, "家數": len(v["pcts"]), "平均漲跌(%)": ap, "上漲家數": v["up"], "下跌家數":
+v["dn"], "平盤": v["flat"]}
 (up_r if ap >= 0 else dn_r).append(row)
 up_df = pd.DataFrame(up_r).sort_values("平均漲跌(%)", ascending=False).reset_index(drop=True) if up_r else pd.DataFrame()
 dn_df = pd.DataFrame(dn_r).sort_values("平均漲跌(%)", ascending=True).reset_index(drop=True) if dn_r else pd.DataFrame()
-return {
-"data_date": actual_d, "total_cnt": up_cnt + dn_cnt + flat_cnt,
-"up_cnt": up_cnt, "dn_cnt": dn_cnt, "flat_cnt": flat_cnt,
-"limit_up_cnt": lu_cnt, "limit_dn_cnt": ld_cnt,
-"up_sectors": up_df, "dn_sectors": dn_df
-}
+return {"data_date": actual_d, "total_cnt": up_cnt + dn_cnt + flat_cnt, "up_cnt": up_cnt, "dn_cnt": dn_cnt, "flat_cnt": flat_cnt, "limit_up_cnt": lu_cnt, "limit_dn_cnt": ld_cnt, "up_sectors": up_df, "dn_sectors": dn_df}
 def get_dual_model_potential_sectors(breadth=None):
-up_map = {}
-if breadth and isinstance(breadth.get("up_sectors"), pd.DataFrame) and not breadth["up_sectors"].empty:
-for _, r in breadth["up_sectors"].iterrows():
-up_map[str(r["產業別"])] = f"今日均漲 {r['平均漲跌(%)']:+.2f}%（{r['上漲家數']}家上漲）"
+up_map = {str(r["產業別"]): f"今日均漲 {r['平均漲跌(%)']:+.2f}%（{r['上漲家數']}家上漲）" for _, r in breadth["up_sectors"].iterrows()} if (breadth and isinstance(breadth.get("up_sectors"), pd.DataFrame) and not breadth["up_sectors"].empty) else {}
 return pd.DataFrame([
 {"潛力產業": "🧬 生技醫療 / CDMO", "即時盤面與趨勢狀態": up_map.get("生技醫療", "🛡️ 資金避風港｜底部出量站上核回歸線"), "核心選股白話重點": "低基期且不受關稅干擾，剛性需求帶動補漲。", "代表追蹤標的": "美時(1795)、藥華藥(6446)、保瑞(6472)、LLY"},
 {"潛力產業": "⚡ AI 電源與重電零組件", "即時盤面與趨勢狀態": up_map.get("電子零組件", "🔥 動能轉強｜ST短中線翻多＋SQZ紅柱放大"), "核心選股白話重點": "AI電力架構升級，修正後PE回落至10x~14x安全區。", "代表追蹤標的": "台達電(2308)、欣興(3037)、華城(1519)、ETN"},
