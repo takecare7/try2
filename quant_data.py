@@ -124,7 +124,6 @@ def _parse_float(val):
         return 0.0
 
 def _sanitize_ohlcv_df(df):
-    """強制清理空值、統一無時區時間索引並確保欄位型態為 float，防止 Lightweight Charts 空白"""
     if df is None or df.empty:
         return pd.DataFrame()
     if isinstance(df.columns, pd.MultiIndex):
@@ -143,13 +142,11 @@ def _sanitize_ohlcv_df(df):
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def _cached_download_history_daily(cand, period="6mo", start_d=None, end_d=None):
-    """歷史日線長快取 (30分鐘)，避免每次畫面刷新都重抓數個月歷史K棒"""
     df = yf.download(cand, start=start_d, end=end_d, interval="1d", progress=False) if (start_d and end_d) else yf.download(cand, period=period, interval="1d", progress=False)
     return _sanitize_ohlcv_df(df)
 
 @st.cache_data(ttl=15, show_spinner=False)
 def _cached_download_intraday(cand, period="5d", interval="15m"):
-    """盤中即時分K短快取 (15秒)，提供動態跳動更新"""
     df = yf.download(cand, period=period, interval=interval, progress=False)
     return _sanitize_ohlcv_df(df)
 
@@ -181,7 +178,6 @@ def _patch_latest_day_from_intraday(daily_df, cand):
 
 @st.cache_data(ttl=30, show_spinner=False)
 def _fetch_tw_latest_snapshot(target_date_str=""):
-    """多執行緒並行抓取上市 + 上櫃全市場最新快照（TTL 30秒）"""
     h, snap = {"User-Agent": "Mozilla/5.0"}, {}
     use_dt = target_date_str or get_recent_trade_dates(1)[0]
     ymd = use_dt.replace("-", "")
@@ -311,7 +307,6 @@ def _merge_tw_daily(yf_df, cid, cand, is_otc=False):
     if patched:
         src.append("盤中即時聚合")
 
-    # 僅在資料缺漏超過 1 天時才補抓官方月表，加快載入速度
     need_off = comb.empty or (datetime.now(TW_TZ).date() - comb.index.max().date()).days >= 2
     if need_off:
         off = _fetch_tw_official_daily(cid, is_otc, 2)
@@ -374,7 +369,6 @@ def fetch_twse_all_liquid(max_price=9999.0, top_n=80):
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _fetch_tw_valuation_table():
-    """抓取上市+上櫃本益比、殖利率與淨值比（供基本面濾網與戴維斯雙擊評估）"""
     h, val_map = {"User-Agent": "Mozilla/5.0"}, {}
 
     def _get_twse_bwibbu():
@@ -419,66 +413,130 @@ def _fetch_tw_valuation_table():
     return val_map
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_fundamental_davis_metrics(cid, is_tw=True, close_price=0.0):
-    """計算基本面四維度與戴維斯雙擊（Davis Double Play）指標"""
-    info = {"pe": 0.0, "dy": 0.0, "pb": 0.0, "eps_ttm": 0.0, "rev_yoy": 0.0, "earn_growth": 0.0, "davis_score": 60, "davis_tag": "估值中性"}
+def fetch_fundamental_quant_models(cid, is_tw=True, close_price=0.0):
+    """
+    四大基本面量化模型（含標的適用性自動防呆）：
+    1. 本益比河流位階模型 (10x / 15x / 20x / 25x / 30x)
+    2. 戴維斯雙擊 (Davis Double Play) 評分卡
+    3. PEG 本益成長比模型
+    4. 高殖利率下檔鐵底測算 (5% / 6% 殖利率價格)
+    """
+    is_etf = (is_tw and cid.startswith("00")) or (not is_tw and cid.upper() in ["SPY", "QQQ", "SOXX", "CIBR", "BUG", "HACK", "ARKK"])
+    res = {
+        "applicable": not is_etf,
+        "pe": 0.0, "dy": 0.0, "pb": 0.0, "eps_ttm": 0.0,
+        "rev_yoy": 0.0, "earn_growth": 0.0, "gross_margin": 0.0,
+        "peg": 0.0, "div_cash": 0.0,
+        "river_zone": "無適用估值", "river_bands": {},
+        "floor_5pct": 0.0, "floor_6pct": 0.0,
+        "davis_score": 60, "davis_tag": "ETF/指數純技術模式" if is_etf else "估值中性",
+        "is_low_pe_river": False,
+        "is_high_pe_warning": False,
+        "high_pe_reason": ""
+    }
+    if is_etf:
+        return res
+
     if is_tw:
         v = _fetch_tw_valuation_table().get(cid)
         if v:
-            info["pe"] = v["pe"]
-            info["dy"] = v["dy"]
-            info["pb"] = v["pb"]
+            res["pe"] = v["pe"]
+            res["dy"] = v["dy"]
+            res["pb"] = v["pb"]
             if v["pe"] > 0 and close_price > 0:
-                info["eps_ttm"] = round(close_price / v["pe"], 2)
+                res["eps_ttm"] = round(close_price / v["pe"], 2)
+            if v["dy"] > 0 and close_price > 0:
+                res["div_cash"] = round(close_price * (v["dy"] / 100.0), 2)
+
     try:
         tk_str = f"{cid}.TW" if is_tw else cid
         y_info = yf.Ticker(tk_str).info
         if y_info:
-            if info["pe"] <= 0:
-                info["pe"] = float(y_info.get("trailingPE") or y_info.get("forwardPE") or 0.0)
-            if info["eps_ttm"] <= 0:
-                info["eps_ttm"] = float(y_info.get("trailingEps") or 0.0)
-            if info["dy"] <= 0 and y_info.get("dividendYield"):
-                info["dy"] = round(float(y_info["dividendYield"]) * 100.0, 2)
-            info["rev_yoy"] = round(float(y_info.get("revenueGrowth") or 0.0) * 100.0, 1)
-            info["earn_growth"] = round(float(y_info.get("earningsGrowth") or 0.0) * 100.0, 1)
+            if res["pe"] <= 0:
+                res["pe"] = float(y_info.get("trailingPE") or y_info.get("forwardPE") or 0.0)
+            if res["eps_ttm"] <= 0:
+                res["eps_ttm"] = float(y_info.get("trailingEps") or 0.0)
+            if res["dy"] <= 0 and y_info.get("dividendYield"):
+                res["dy"] = round(float(y_info["dividendYield"]) * 100.0, 2)
+            if res["div_cash"] <= 0 and y_info.get("dividendRate"):
+                res["div_cash"] = float(y_info["dividendRate"])
+            res["rev_yoy"] = round(float(y_info.get("revenueGrowth") or 0.0) * 100.0, 1)
+            res["earn_growth"] = round(float(y_info.get("earningsGrowth") or 0.0) * 100.0, 1)
+            res["gross_margin"] = round(float(y_info.get("grossMargins") or 0.0) * 100.0, 1)
     except Exception:
         pass
 
-    # 戴維斯雙擊評分：低本益比 (8~22倍) + 營收/獲利正成長 + 高殖利率保護
+    pe, eps = res["pe"], res["eps_ttm"]
+    # 1. 本益比河流位階 (僅在 EPS > 0 獲利公司適用)
+    if eps > 0:
+        res["river_bands"] = {
+            "10x(低估底)": round(eps * 10, 1),
+            "15x(偏低合理)": round(eps * 15, 1),
+            "20x(中軸合理)": round(eps * 20, 1),
+            "25x(偏高上緣)": round(eps * 25, 1),
+            "32x(同業警戒)": round(eps * 32, 1),
+        }
+        if pe > 0:
+            if pe <= 15.0:
+                res["river_zone"] = "🟢 河流低檔區 (≤15x 低估)"
+                res["is_low_pe_river"] = True
+            elif pe <= 22.0:
+                res["river_zone"] = "🔵 河流中下緣 (15~22x 合理)"
+                if pe <= 18.0:
+                    res["is_low_pe_river"] = True
+            elif pe <= 32.0:
+                res["river_zone"] = "🟠 河流偏高區 (22~32x)"
+            else:
+                res["river_zone"] = "🔴 突破河流上緣 (>32x 過熱)"
+                res["is_high_pe_warning"] = True
+                res["high_pe_reason"] = f"目前 PE {pe:.1f}x 已超過同業平均/河流上緣(32x)"
+    elif pe <= 0:
+        res["river_zone"] = "⚪ 虧損轉機股 (改看營收與籌碼)"
+
+    # 3. PEG 本益成長比
+    g_rate = max(res["earn_growth"], res["rev_yoy"])
+    if pe > 0 and g_rate > 5.0:
+        res["peg"] = round(pe / g_rate, 2)
+
+    # 4. 高殖利率下檔鐵底測算
+    if res["div_cash"] > 0:
+        res["floor_5pct"] = round(res["div_cash"] / 0.05, 1)
+        res["floor_6pct"] = round(res["div_cash"] / 0.06, 1)
+
+    # 2. 戴維斯雙擊 (Davis Double Play) 評分
     score = 55
     tags = []
-    pe = info["pe"]
     if 6.0 <= pe <= 18.0:
-        score += 18
+        score += 20
         tags.append(f"低PE({pe:.1f}x)")
-    elif 18.0 < pe <= 28.0:
+    elif 18.0 < pe <= 26.0:
         score += 10
         tags.append(f"合理PE({pe:.1f}x)")
-    elif pe > 45.0:
-        score -= 10
+    elif pe > 32.0:
+        score -= 12
         tags.append(f"高估值({pe:.1f}x)")
 
-    if info["rev_yoy"] > 10.0 or info["earn_growth"] > 15.0:
-        score += 15
-        tags.append("獲利成長")
-    elif info["rev_yoy"] > 0:
-        score += 7
-
-    if info["dy"] >= 4.0:
+    if res["earn_growth"] >= 20.0 or res["rev_yoy"] >= 15.0:
+        score += 18
+        tags.append("獲利高成長")
+    elif res["rev_yoy"] > 0 or res["earn_growth"] > 0:
         score += 8
-        tags.append(f"高殖息({info['dy']:.1f}%)")
+        tags.append("營收正成長")
 
-    info["davis_score"] = int(np.clip(score, 25, 98))
-    if score >= 80:
-        info["davis_tag"] = "🔥 戴維斯雙擊潛力 (" + "/".join(tags[:2]) + ")"
+    if res["dy"] >= 4.5:
+        score += 8
+        tags.append(f"高殖息({res['dy']:.1f}%)")
+
+    res["davis_score"] = int(np.clip(score, 25, 98))
+    if res["davis_score"] >= 80:
+        res["davis_tag"] = "🔥 戴維斯雙擊共振 (" + "/".join(tags[:2]) + ")"
     elif tags:
-        info["davis_tag"] = "｜".join(tags[:2])
-    return info
+        res["davis_tag"] = "｜".join(tags[:2])
+
+    return res
 
 @st.cache_data(ttl=120, show_spinner=False)
 def _get_twii_daily_pct():
-    """取得加權指數當日漲跌幅，用於判斷個股逆勢相對強度（抓起漲點）"""
     try:
         idx_df = _cached_download_intraday("^TWII", "5d", "1d")
         if idx_df is not None and len(idx_df) >= 2:
@@ -509,6 +567,7 @@ def calc_supertrend_multi(df, periods=10, multiplier=3.0):
     return np.where(trend == 1, up, np.nan), np.where(trend == -1, dn, np.nan), trend
 
 def calc_sqzmom_lb(df, length=20, lengthKC=20, multKC=1.5):
+    """已修正為台股『紅漲綠跌』四階動能配色：亮紅強攻、暗紅趨緩、亮綠弱殺、暗綠止跌"""
     src, ma = df['Close'], df['Close'].rolling(lengthKC, min_periods=5).mean()
     basis, dev = src.rolling(length, min_periods=5).mean(), multKC * src.rolling(length, min_periods=5).std(ddof=0)
     tr = pd.concat([df['High'] - df['Low'], (df['High'] - df['Close'].shift(1)).abs(), (df['Low'] - df['Close'].shift(1)).abs()], axis=1).max(axis=1)
@@ -524,12 +583,16 @@ def calc_sqzmom_lb(df, length=20, lengthKC=20, multKC=1.5):
             val[i] = m * (lengthKC - 1) + b
     vs = pd.Series(val, index=df.index)
     pvs = vs.shift(1).fillna(0)
-    return (
-        vs,
-        ['#22c55e' if (v > 0 and v > pv) else ('#15803d' if v > 0 else ('#ef4444' if v < pv else '#991b1b')) for v, pv in zip(vs, pvs)],
-        ['#0f172a' if on else ('#94a3b8' if off else '#3b82f6') for on, off in zip(sqzOn, sqzOff)],
-        sqzOn
-    )
+    sqz_colors = [
+        '#ef4444' if (v > 0 and v >= pv) else (
+            '#991b1b' if v > 0 else (
+                '#22c55e' if v <= pv else '#15803d'
+            )
+        )
+        for v, pv in zip(vs, pvs)
+    ]
+    dot_colors = ['#0f172a' if on else ('#94a3b8' if off else '#3b82f6') for on, off in zip(sqzOn, sqzOff)]
+    return vs, sqz_colors, dot_colors, sqzOn
 
 @st.cache_data(ttl=900, show_spinner=False)
 def fetch_institutional_data():
@@ -628,10 +691,9 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
 
         close_now = float(df['Close'].iloc[-1])
 
-        # 多執行緒同時取得法人籌碼、基本面戴維斯雙擊數據、大盤相對強度
         with ThreadPoolExecutor(max_workers=3) as ex:
             f_inst = ex.submit(fetch_institutional_data) if is_tw else None
-            f_fund = ex.submit(fetch_fundamental_davis_metrics, cid, is_tw, close_now)
+            f_fund = ex.submit(fetch_fundamental_quant_models, cid, is_tw, close_now)
             f_twii = ex.submit(_get_twii_daily_pct) if is_tw else None
             inst_df = f_inst.result() if f_inst else pd.DataFrame()
             fund_info = f_fund.result()
@@ -643,6 +705,7 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
         n, vol_ma5 = len(df), df['Volume'].rolling(5, min_periods=1).mean().bfill()
         pct_s = ((df['Close'] - df['Close'].shift(1).bfill()) / df['Close'].shift(1).bfill().replace(0, np.nan) * 100.0).fillna(0.0)
         dlvl = np.zeros(n, dtype=int)
+        breakout_flags = np.zeros(n, dtype=bool)
 
         for i in range(n):
             c_i, o_i, h_i, l_i, pct_i = float(df['Close'].iloc[i]), float(df['Open'].iloc[i]), float(df['High'].iloc[i]), float(df['Low'].iloc[i]), float(pct_s.iloc[i])
@@ -654,16 +717,31 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
             m4 = 0.8 if (sqz_n > 0 and sqz_n >= sqz_p) else (-0.8 if (sqz_n < 0 and sqz_n <= sqz_p) else 0.0)
             m5 = (1.0 if inst_info["法人合計張數"] > 0 else -1.0) if (i == n - 1 and inst_info) else 0.0
 
-            # 捕捉起漲點優化：1) 跳空/無量鎖漲停豁免量能限制 2) 逆勢相對強度加分
+            # 歷史與即時「🚀起漲第一根突破」偵測（如資通 2471 11月底起漲點）
+            is_breakout_1st = False
+            if i >= 10:
+                prev_10_hi = float(df['High'].iloc[i - 10 : i].max())
+                prev_10_lo = float(df['Low'].iloc[i - 10 : i].min())
+                base_amp = (prev_10_hi - prev_10_lo) / max(prev_10_lo, 1.0)
+                # 條件：前10日橫盤整理(振幅<22%) + 當日帶量(>=1.5x均量)或跳空鎖單長紅(>=3.5%) + 站上10日高點與核回歸線
+                if base_amp <= 0.22 and c_i >= prev_10_hi * 0.995 and c_i >= df['Kernel_MA'].iloc[i]:
+                    if (pct_i >= 3.5 and vr_i >= 1.5) or (pct_i >= 6.5 and c_i >= h_i * 0.985):
+                        # 避免連續兩天重複標記起漲
+                        if not breakout_flags[max(0, i - 5) : i].any():
+                            is_breakout_1st = True
+                            breakout_flags[i] = True
+
             lu_i = is_tw and pct_i >= 8.95 and c_i >= h_i * 0.996
             ld_i = is_tw and pct_i <= -8.95 and c_i <= l_i * 1.004
-            strong_break = (pct_i >= 6.5 and c_i > o_i and c_i >= h_i * 0.985)  # 實體長紅鎖單豁免均量倍數
+            strong_break = (pct_i >= 6.5 and c_i > o_i and c_i >= h_i * 0.985)
             rel_alpha = 1.2 if (i == n - 1 and is_tw and twii_pct <= -1.0 and pct_i >= 2.0) else 0.0
 
             if lu_i:
                 m6 = 4.4
             elif ld_i:
                 m6 = -4.4
+            elif is_breakout_1st:
+                m6 = 3.2 + rel_alpha
             elif strong_break or (pct_i >= 4.5 and vr_i >= 1.2):
                 m6 = 2.2 + rel_alpha
             elif pct_i <= -4.5 and vr_i >= 1.2:
@@ -671,19 +749,26 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
             else:
                 m6 = rel_alpha
 
-            # 戴維斯雙擊基本面微幅加持（僅在最新一日多空臨界點協助確認）
-            m7 = 0.45 if (i == n - 1 and fund_info["davis_score"] >= 80) else 0.0
+            # 若起漲訊號出現，且處於「PE 河流低檔」或「戴維斯雙擊 >= 80 分」，調高多頭信心等級
+            m7 = 0.0
+            if (is_breakout_1st or i == n - 1) and fund_info["applicable"]:
+                if fund_info["is_low_pe_river"] or fund_info["davis_score"] >= 80:
+                    m7 = 1.25  # 相當於直接拉升信心等級 +1 級
 
             net = m1 + m2 + m3 + m4 + m5 + m6 + m7
             lvl = 0 if abs(net) < 0.45 else (int(np.clip(round(net / 1.25), 1, 5)) if net > 0 else -int(np.clip(round(abs(net) / 1.25), 1, 5)))
-            if (lu_i or strong_break) and lvl < 4:
-                lvl = 4 if lu_i else max(lvl, 3)
+            if (lu_i or is_breakout_1st) and lvl < 3:
+                lvl = 4 if lu_i else 3
             elif ld_i and lvl > -4:
                 lvl = -4
             dlvl[i] = lvl
 
         df['Diamond_Lvl'] = dlvl
-        df['Plot_Diamond'] = [dlvl[i] if (i == n - 1 or (i > 0 and dlvl[i] != 0 and ((dlvl[i] > 0) != (dlvl[i - 1] > 0) or abs(dlvl[i]) == 5))) else 0 for i in range(n)]
+        df['Breakout_1st'] = breakout_flags
+        df['Plot_Diamond'] = [
+            dlvl[i] if (breakout_flags[i] or i == n - 1 or (i > 0 and dlvl[i] != 0 and ((dlvl[i] > 0) != (dlvl[i - 1] > 0) or abs(dlvl[i]) == 5))) else 0
+            for i in range(n)
+        ]
 
         last, prev_c = df.iloc[-1], float(df['Close'].iloc[-2])
         close, last_pct = float(last['Close']), ((float(last['Close']) - prev_c) / prev_c * 100.0) if prev_c > 0 else 0.0
@@ -694,34 +779,50 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
         is_lu = is_tw and last_pct >= 8.95 and close >= float(last['High']) * 0.996
         is_ld = is_tw and last_pct <= -8.95 and close <= float(last['Low']) * 1.004
         is_rel_strong = is_tw and twii_pct <= -1.0 and last_pct >= 2.0
+        is_today_breakout = bool(breakout_flags[-1])
 
         rev_tag = (
-            f"🔥 強勢漲停 ({last_pct:+.2f}%)" if is_lu
-            else (f"❄️ 弱勢跌停 ({last_pct:+.2f}%)" if is_ld
-                  else (f"🚀 逆勢突圍 (大盤{twii_pct:+.1f}%/個股{last_pct:+.1f}%)" if is_rel_strong
-                        else ("突破高點" if close > float(df['High'].tail(15).iloc[:-1].max()) else "區間整理")))
+            f"🚀 第一根起漲突破 ({last_pct:+.2f}%)" if is_today_breakout
+            else (f"🔥 強勢漲停 ({last_pct:+.2f}%)" if is_lu
+                  else (f"❄️ 弱勢跌停 ({last_pct:+.2f}%)" if is_ld
+                        else (f"🚀 逆勢突圍 (大盤{twii_pct:+.1f}%/個股{last_pct:+.1f}%)" if is_rel_strong
+                              else ("突破高點" if close > float(df['High'].tail(15).iloc[:-1].max()) else "區間整理"))))
         )
         s_chip = int(np.clip(55 + np.tanh(float(inst_info["法人合計張數"]) / 1500.0) * 35, 18, 98)) if inst_info else 60
         chip_txt = f"[{inst_info['市場別']} {inst_info['資料日期']}] 外資 {inst_info['外資張數']:+.0f} / 投信 {inst_info['投信張數']:+.0f} / 自營 {inst_info['自營商張數']:+.0f}張" if inst_info else "採量價結構籌碼評估"
 
         st_bc = sum(1 for x in [st10, st50, st100] if x == 1)
         st_txt = f"{st_bc}多{3-st_bc}空 ({'多' if st10==1 else '空'}/{'多' if st50==1 else '空'}/{'多' if st100==1 else '空'})"
-        conflict = "｜⚡ 短線強勢漲停反攻，中長線均線修復中" if (is_lu and (st50 == -1 or st100 == -1)) else ""
+
+        # 戴維斯雙擊/低 PE 調升信心等級提示
+        boost_note = ""
+        if cur_dlvl > 0 and fund_info["applicable"] and (fund_info["is_low_pe_river"] or fund_info["davis_score"] >= 80):
+            boost_note = "｜🔥 戴維斯雙擊/低PE河流共振(信心調升)"
+
+        conflict = "｜⚡ 短線強勢反攻，中長線均線修復中" if ((is_lu or is_today_breakout) and (st50 == -1 or st100 == -1)) else ""
         abs_lvl = abs(cur_dlvl)
         side = "BULL" if cur_dlvl > 0 else ("BEAR" if cur_dlvl < 0 else "NEUTRAL")
         title = (
-            f"POPCO V2 ｜ {'♦️'*abs_lvl + '▫️'*(5-abs_lvl)} 偏多強勢 Lv.{abs_lvl}{conflict}" if side == "BULL"
+            f"POPCO V2 ｜ {'♦️'*abs_lvl + '▫️'*(5-abs_lvl)} 偏多強勢 Lv.{abs_lvl}{boost_note}{conflict}" if side == "BULL"
             else (f"POPCO V2 ｜ {'❇️'*abs_lvl + '▫️'*(5-abs_lvl)} 偏空弱勢 Lv.{abs_lvl}" if side == "BEAR"
                   else "POPCO V2 ｜ ▫️▫️▫️▫️▫️ 中性觀望 Lv.0")
         )
 
-        pe_disp = f"PE {fund_info['pe']:.1f}x / EPS {fund_info['eps_ttm']:.2f}元" if fund_info["pe"] > 0 else "動態估值校準"
+        # 收集警示訊息（包含高 PE / 河流上緣的紅色警告）
+        safety_warnings = []
+        red_alerts = []
+        if is_lu:
+            safety_warnings.append("🔥 漲停強勢警示：隔日留意開盤震盪，勿盲目追高。")
+        if fund_info["applicable"] and fund_info["is_high_pe_warning"]:
+            red_alerts.append(f"🚨 高估值追高風控警示（{fund_info['high_pe_reason']}）：僅宜短線順勢操作、嚴守移動停利！")
+
+        pe_disp = f"PE {fund_info['pe']:.1f}x / EPS {fund_info['eps_ttm']:.2f}元" if fund_info["pe"] > 0 else fund_info["river_zone"]
         scores = {
-            "趨勢共振": int(np.clip(35 + st_bc * 18 + (18 if is_lu else 0) + (10 if is_rel_strong else 0), 15, 98)),
+            "趨勢共振": int(np.clip(35 + st_bc * 18 + (18 if is_lu else 0) + (12 if is_today_breakout else 0), 15, 98)),
             "擠壓動能": int(np.clip(55 + (15 if sqz_val > 0 else -12) + (18 if is_lu else 0), 15, 98)),
             "法人籌碼": s_chip,
             "基本成長": fund_info["davis_score"],
-            "估值安全": int(np.clip(85 - max(0, fund_info["pe"] - 15) * 1.2, 30, 95)) if fund_info["pe"] > 0 else 65,
+            "估值安全": int(np.clip(88 - max(0, fund_info["pe"] - 15) * 1.3, 25, 95)) if fund_info["pe"] > 0 else 65,
             "量能熱度": int(np.clip(45 + vol_ratio * 22 + (15 if is_lu else 0), 20, 98))
         }
         atr = float((df['High'] - df['Low']).rolling(14, min_periods=1).mean().iloc[-1])
@@ -730,103 +831,100 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
             if side != "BEAR" else (f"{round(close, 2)} ~ {round(close + 0.3 * atr, 2)}", round(close - 2.2 * atr, 2), round(close + 1.2 * atr, 2))
         )
 
+        # 找出近 60 日所有偵測到的起漲點日期供參考
+        bo_dates = df.loc[df['Breakout_1st'], 'Bar_Label'].tail(3).tolist()
+        bo_hist_str = f"近波段起漲標記：{', '.join(bo_dates)}" if bo_dates else "近波段無橫盤突破起漲點"
+
         return df, {
             "is_realtime": True, "sync_source": sync_src, "latest_date": last_d, "last_complete_close_date": last_d, "intraday_date": "完整收盤",
-            "safety_warnings": ["🔥 漲停強勢警示：隔日留意開盤震盪，勿盲目追高。"] if is_lu else [],
-            "pe_status": f"{pe_disp}｜{fund_info['davis_tag']}", "rev_tag": rev_tag, "vol_ratio": vol_ratio,
+            "safety_warnings": safety_warnings,
+            "red_alerts": red_alerts,
+            "pe_status": f"{pe_disp}｜{fund_info['river_zone']}", "rev_tag": rev_tag, "vol_ratio": vol_ratio,
             "fundamental_info": fund_info,
             "unified_scores": scores, "unified_total": round(sum(scores.values()) / 6, 1),
             "model_list": [
                 {"分析模型": "1. Supertrend 共振 (10/50/100)", "多空判定": st_txt, "關鍵數據與解讀": f"收盤價：{close:.2f}"},
-                {"分析模型": "2. Epanechnikov 核回歸", "多空判定": "🔴 核線向上" if kr_bull else "🟢 核線向下", "關鍵數據與解讀": f"核均價：{kr_val:.2f}"},
-                {"分析模型": "3. LazyBear 擠壓動能", "多空判定": "🔴 動能偏多" if sqz_val > 0 else "🟢 動能偏空", "關鍵數據與解讀": f"SQZ：{sqz_val:+.2f}"},
-                {"分析模型": "4. 真實三大法人籌碼", "多空判定": "🔴 法人買超" if (inst_info and inst_info["法人合計張數"] > 0) else "🟡 籌碼中性", "關鍵數據與解讀": chip_txt},
-                {"分析模型": "5. 漲跌停與逆勢突破", "多空判定": f"🏷️ {rev_tag}", "關鍵數據與解讀": f"量比：{vol_ratio:.2f}x"},
-                {"分析模型": "6. 基本面與戴維斯雙擊", "多空判定": f"💎 {fund_info['davis_tag']}", "關鍵數據與解讀": f"{pe_disp}｜殖利率 {fund_info['dy']:.1f}%"},
-            ],
-            "summary_cards": {"st": st_txt, "kernel": f"{'多頭' if kr_bull else '空頭'} ({kr_val:.2f})", "ob": chip_txt, "sqz": f"{'擠壓⚫' if sqz_on else '釋放⚪'} ({sqz_val:+.2f})"},
-            "popco": {"level": abs_lvl, "raw_lvl": cur_dlvl, "side": side, "strength_title": title, "entry": entry_z, "tp": tp_p, "sl": sl_p}
-        }
-    except Exception as e:
-        return None, {"error": str(e)}
-
+                {"分析模型": "2. Epanechnikov 核回歸", "多空判定": "🔴 核線向上" if kr_bull else "🟢 核線向下", "關鍵數據與解讀": f"核均價
+：{kr_val:.2f}"},
+{"分析模型": "3. LazyBear 擠壓動能 (紅漲綠跌)", "多空判定": "🔴 多頭動能" if sqz_val > 0 else "🟢 空頭動能", "關鍵數據與解讀": f"SQZ：{sqz_val:+.2f}"},
+{"分析模型": "4. 真實三大法人籌碼", "多空判定": "🔴 法人買超" if (inst_info and inst_info["法人合計張數"] > 0) else "🟡 籌碼中性", "關鍵數據與解讀": chip_txt},
+{"分析模型": "5. 起漲點偵測與量能突破", "多空判定": f"🏷️ {rev_tag}", "關鍵數據與解讀": f"量比：{vol_ratio:.2f}x｜{bo_hist_str}"},
+{"分析模型": "6. 戴維斯雙擊與PE河流模型", "多空判定": f"💎 {fund_info['davis_tag']}", "關鍵數據與解讀": f"{pe_disp}｜殖息 {fund_info['dy']:.1f}%"},
+],
+"summary_cards": {"st": st_txt, "kernel": f"{'多頭' if kr_bull else '空頭'} ({kr_val:.2f})", "ob": chip_txt, "sqz": f"{'擠壓⚫' if sqz_on else '釋放⚪'} ({sqz_val:+.2f})"},
+"popco": {"level": abs_lvl, "raw_lvl": cur_dlvl, "side": side, "strength_title": title, "entry": entry_z, "tp": tp_p, "sl": sl_p}
+}
+except Exception as e:
+return None, {"error": str(e)}
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_market_breadth_and_sectors(date_str):
-    """並行抓取上市 + 上櫃全市場個股家數與全產業完整輪動排行"""
-    snap = _fetch_tw_latest_snapshot(date_str)
-    up_cnt = dn_cnt = flat_cnt = lu_cnt = ld_cnt = 0
-    sec_stats, code_sec, actual_d = {}, {}, date_str
-    h = {"User-Agent": "Mozilla/5.0"}
-
-    def _get_twse_sec():
-        m = {}
-        try:
-            res = requests.get(f"{H_OPEN}/opendata/t187ap03_L", headers=h, timeout=8, verify=False).json()
-            if isinstance(res, list):
-                for it in res:
-                    c = str(it.get("公司代號", "")).strip()
-                    if c:
-                        m[c] = SECTOR_MAP.get(str(it.get("產業別", "")).strip().zfill(2), "其他電子/傳產")
-        except Exception:
-            pass
-        return m
-
-    def _get_tpex_sec():
-        m = {}
-        try:
-            res_otc = requests.get(f"{H_TPEX}/openapi/v1/mopsfin_t187ap03_O", headers=h, timeout=8, verify=False).json()
-            if isinstance(res_otc, list):
-                for it in res_otc:
-                    c = str(it.get("SecuritiesCompanyCode") or it.get("公司代號", "")).strip()
-                    sc = str(it.get("SecuritiesIndustryCode") or it.get("產業別", "")).strip().zfill(2)
-                    if c:
-                        m[c] = SECTOR_MAP.get(sc, "上櫃電子/生技")
-        except Exception:
-            pass
-        return m
-
-    with ThreadPoolExecutor(max_workers=2) as ex:
-        f1 = ex.submit(_get_twse_sec)
-        f2 = ex.submit(_get_tpex_sec)
-        code_sec.update(f1.result())
-        code_sec.update(f2.result())
-
-    for c, v in snap.items():
-        if len(c) != 4 or not c.isdigit() or c.startswith("00"):
-            continue
-        actual_d = v.get("dt", actual_d)
-        cl, chg = v["Close"], v.get("chg", 0.0)
-        prev = cl - chg
-        pct = (chg / prev * 100.0) if prev > 0 else 0.0
-        sec = code_sec.get(c, "上櫃其他" if v.get("is_otc") else "上市其他")
-        sec_stats.setdefault(sec, {"up": 0, "dn": 0, "flat": 0, "pcts": []})["pcts"].append(pct)
-        if chg > 0:
-            up_cnt += 1
-            sec_stats[sec]["up"] += 1
-            if pct >= 8.95:
-                lu_cnt += 1
-        elif chg < 0:
-            dn_cnt += 1
-            sec_stats[sec]["dn"] += 1
-            if pct <= -8.95:
-                ld_cnt += 1
-        else:
-            flat_cnt += 1
-            sec_stats[sec]["flat"] += 1
-
-    up_r, dn_r = [], []
-    for k, v in sec_stats.items():
-        if len(v["pcts"]) >= 1:
-            ap = round(float(np.mean(v["pcts"])), 2)
-            row = {"產業別": k, "家數": len(v["pcts"]), "平均漲跌(%)": ap, "上漲家數": v["up"], "下跌家數": v["dn"], "平盤": v["flat"]}
-            (up_r if ap >= 0 else dn_r).append(row)
-
-    up_df = pd.DataFrame(up_r).sort_values("平均漲跌(%)", ascending=False).reset_index(drop=True) if up_r else pd.DataFrame()
-    dn_df = pd.DataFrame(dn_r).sort_values("平均漲跌(%)", ascending=True).reset_index(drop=True) if dn_r else pd.DataFrame()
-    return {
-        "data_date": actual_d, "total_cnt": up_cnt + dn_cnt + flat_cnt,
-        "up_cnt": up_cnt, "dn_cnt": dn_cnt, "flat_cnt": flat_cnt,
-        "limit_up_cnt": lu_cnt, "limit_dn_cnt": ld_cnt,
-        "up_sectors": up_df
-, "dn_sectors": dn_df
+snap = _fetch_tw_latest_snapshot(date_str)
+up_cnt = dn_cnt = flat_cnt = lu_cnt = ld_cnt = 0
+sec_stats, code_sec, actual_d = {}, {}, date_str
+h = {"User-Agent": "Mozilla/5.0"}
+def _get_twse_sec():
+m = {}
+try:
+res = requests.get(f"{H_OPEN}/opendata/t187ap03_L", headers=h, timeout=8, verify=False).json()
+if isinstance(res, list):
+for it in res:
+c = str(it.get("公司代號", "")).strip()
+if c:
+m[c] = SECTOR_MAP.get(str(it.get("產業別", "")).strip().zfill(2), "其他電子/傳產")
+except Exception:
+pass
+return m
+def _get_tpex_sec():
+m = {}
+try:
+res_otc = requests.get(f"{H_TPEX}/openapi/v1/mopsfin_t187ap03_O", headers=h, timeout=8, verify=False).json()
+if isinstance(res_otc, list):
+for it in res_otc:
+c = str(it.get("SecuritiesCompanyCode") or it.get("公司代號", "")).strip()
+sc = str(it.get("SecuritiesIndustryCode") or it.get("產業別", "")).strip().zfill(2)
+if c:
+m[c] = SECTOR_MAP.get(sc, "上櫃電子/生技")
+except Exception:
+pass
+return m
+with ThreadPoolExecutor(max_workers=2) as ex:
+f1 = ex.submit(_get_twse_sec)
+f2 = ex.submit(_get_tpex_sec)
+code_sec.update(f1.result())
+code_sec.update(f2.result())
+for c, v in snap.items():
+if len(c) != 4 or not c.isdigit() or c.startswith("00"):
+continue
+actual_d = v.get("dt", actual_d)
+cl, chg = v["Close"], v.get("chg", 0.0)
+prev = cl - chg
+pct = (chg / prev * 100.0) if prev > 0 else 0.0
+sec = code_sec.get(c, "上櫃其他" if v.get("is_otc") else "上市其他")
+sec_stats.setdefault(sec, {"up": 0, "dn": 0, "flat": 0, "pcts": []})["pcts"].append(pct)
+if chg > 0:
+up_cnt += 1
+sec_stats[sec]["up"] += 1
+if pct >= 8.95:
+lu_cnt += 1
+elif chg < 0:
+dn_cnt += 1
+sec_stats[sec]["dn"] += 1
+if pct <= -8.95:
+ld_cnt += 1
+else:
+flat_cnt += 1
+sec_stats[sec]["flat"] += 1
+up_r, dn_r = [], []
+for k, v in sec_stats.items():
+if len(v["pcts"]) >= 1:
+ap = round(float(np.mean(v["pcts"])), 2)
+row = {"產業別": k, "家數": len(v["pcts"]), "平均漲跌(%)": ap, "上漲家數": v["up"], "下跌家數": v["dn"], "平盤": v["flat"]}
+(up_r if ap >= 0 else dn_r).append(row)
+up_df = pd.DataFrame(up_r).sort_values("平均漲跌(%)", ascending=False).reset_index(drop=True) if up_r else pd.DataFrame()
+dn_df = pd.DataFrame(dn_r).sort_values("平均漲跌(%)", ascending=True).reset_index(drop=True) if dn_r else pd.DataFrame()
+return {
+"data_date": actual_d, "total_cnt": up_cnt + dn_cnt + flat_cnt,
+"up_cnt": up_cnt, "dn_cnt": dn_cnt, "flat_cnt": flat_cnt,
+"limit_up_cnt": lu_cnt, "limit_dn_cnt": ld_cnt,
+"up_sectors": up_df, "dn_sectors": dn_df
 }
