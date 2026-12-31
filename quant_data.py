@@ -15,25 +15,9 @@ H_OPEN = "".join(["https://openapi.", "twse", ".com.tw/v1"])
 H_TPEX = "".join(["https://www.", "tpex", ".org.tw"])
 REQ_TIMEOUT = 3.5
 
-US_CN_ALIAS = {
-    "輝達": "NVDA", "蘋果": "AAPL", "特斯拉": "TSLA", "微軟": "MSFT", "谷歌": "GOOGL",
-    "亞馬遜": "AMZN", "臉書": "META", "超微": "AMD", "博通": "AVGO", "台積電ADR": "TSM",
-    "美光": "MU", "標普500": "SPY", "納斯達克": "QQQ", "費半": "SOXX", "禮來": "LLY"
-}
-SECTOR_MAP = {
-    "01": "水泥工業", "02": "食品工業", "03": "塑膠工業", "04": "紡織纖維", "05": "電機機械", "06": "電器電纜",
-    "08": "玻璃陶瓷", "09": "造紙工業", "10": "鋼鐵工業", "11": "橡膠工業", "12": "汽車工業", "13": "電子工業",
-    "14": "建材營造", "15": "航運業", "16": "觀光餐旅", "17": "金融保險", "18": "貿易百貨", "20": "其他業",
-    "21": "化學工業", "22": "生技醫療", "23": "油電燃氣", "24": "半導體業", "25": "電腦及週邊", "26": "光電業",
-    "27": "通信網路", "28": "電子零組件", "29": "電子通路", "30": "資訊服務", "31": "其他電子", "32": "文化創意",
-    "33": "農業科技", "34": "電子商務", "35": "綠能環保", "36": "數位雲端", "37": "運動休閒", "38": "居家生活"
-}
-TW_HOLIDAYS = {
-    "01-01", "02-28", "04-04", "04-05", "05-01", "10-10",
-    "2026-02-12", "2026-02-13", "2026-02-16", "2026-02-17", "2026-02-18",
-    "2026-02-19", "2026-02-20", "2026-04-03", "2026-04-06", "2026-06-19",
-    "2026-09-25", "2026-10-09", "2027-01-01"
-}
+US_CN_ALIAS = {"輝達": "NVDA", "蘋果": "AAPL", "特斯拉": "TSLA", "微軟": "MSFT", "谷歌": "GOOGL", "亞馬遜": "AMZN", "臉書": "META", "超微": "AMD", "博通": "AVGO", "台積電ADR": "TSM", "美光": "MU", "標普500": "SPY", "納斯達克": "QQQ", "費半": "SOXX", "禮來": "LLY"}
+SECTOR_MAP = {"01": "水泥工業", "02": "食品工業", "03": "塑膠工業", "04": "紡織纖維", "05": "電機機械", "06": "電器電纜", "08": "玻璃陶瓷", "09": "造紙工業", "10": "鋼鐵工業", "11": "橡膠工業", "12": "汽車工業", "13": "電子工業", "14": "建材營造", "15": "航運業", "16": "觀光餐旅", "17": "金融保險", "18": "貿易百貨", "20": "其他業", "21": "化學工業", "22": "生技醫療", "23": "油電燃氣", "24": "半導體業", "25": "電腦及週邊", "26": "光電業", "27": "通信網路", "28": "電子零組件", "29": "電子通路", "30": "資訊服務", "31": "其他電子", "32": "文化創意", "33": "農業科技", "34": "電子商務", "35": "綠能環保", "36": "數位雲端", "37": "運動休閒", "38": "居家生活"}
+TW_HOLIDAYS = {"01-01", "02-28", "04-04", "04-05", "05-01", "10-10", "2026-02-12", "2026-02-13", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-04-03", "2026-04-06", "2026-06-19", "2026-09-25", "2026-10-09", "2027-01-01"}
 
 def is_tw_trading_day(dt_obj):
     return dt_obj.weekday() < 5 and dt_obj.strftime("%m-%d") not in TW_HOLIDAYS and dt_obj.strftime("%Y-%m-%d") not in TW_HOLIDAYS
@@ -49,8 +33,7 @@ def get_recent_trade_dates(n=10):
 def clear_all_market_caches():
     try: st.cache_data.clear()
     except Exception: pass
-    for k in [k for k in st.session_state.keys() if k.startswith(("cache_df_", "cache_model_", "cache_inst_"))]:
-        del st.session_state[k]
+    for k in [k for k in st.session_state.keys() if k.startswith(("cache_df_", "cache_model_", "cache_inst_"))]: del st.session_state[k]
 
 def format_sym_name(tk):
     cid = str(tk).replace(".TW", "").replace(".TWO", "").strip()
@@ -61,13 +44,7 @@ def format_sym_name(tk):
 @st.cache_data(ttl=86400, show_spinner=False)
 def _load_tw_market_directory():
     h = {"User-Agent": "Mozilla/5.0"}
-    d = {
-        "2330 台積電": "2330.TW", "2317 鴻海": "2317.TW", "2454 聯發科": "2454.TW",
-        "3037 欣興": "3037.TW", "3008 大立光": "3008.TW", "3231 緯創": "3231.TW",
-        "2471 資通": "2471.TW", "6690 安碁資訊": "6690.TWO", "1795 美時": "1795.TW",
-        "6446 藥華藥": "6446.TW", "2308 台達電": "2308.TW", "2881 富邦金": "2881.TW",
-        "2603 長榮": "2603.TW", "0050 元大台灣50": "0050.TW"
-    }
+    d = {"2330 台積電": "2330.TW", "2317 鴻海": "2317.TW", "2454 聯發科": "2454.TW", "3037 欣興": "3037.TW", "3008 大立光": "3008.TW", "3231 緯創": "3231.TW", "2471 資通": "2471.TW", "6690 安碁資訊": "6690.TWO", "1795 美時": "1795.TW", "6446 藥華藥": "6446.TW", "2308 台達電": "2308.TW", "2881 富邦金": "2881.TW", "2603 長榮": "2603.TW", "0050 元大台灣50": "0050.TW"}
     def _fetch_dir(url, suf, ck, nk):
         local_d = {}
         try:
@@ -119,8 +96,7 @@ def _sanitize_ohlcv_df(df):
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def _cached_download_history_daily(cand, period="6mo", start_d=None, end_d=None):
-    df = yf.download(cand, start=start_d, end=end_d, interval="1d", progress=False) if (start_d and end_d) else yf.download(cand, period=period, interval="1d", progress=False)
-    return _sanitize_ohlcv_df(df)
+    return _sanitize_ohlcv_df(yf.download(cand, start=start_d, end=end_d, interval="1d", progress=False) if (start_d and end_d) else yf.download(cand, period=period, interval="1d", progress=False))
 
 @st.cache_data(ttl=30, show_spinner=False)
 def _cached_download_intraday(cand, period="5d", interval="15m"):
@@ -146,8 +122,7 @@ def _patch_latest_day_from_intraday(daily_df, cand):
 
 @st.cache_data(ttl=180, show_spinner=False)
 def _fetch_tw_latest_snapshot(target_date_str=""):
-    h, snap = {"User-Agent": "Mozilla/5.0"}, {}
-    use_dt = target_date_str or get_recent_trade_dates(1)[0]
+    h, snap, use_dt = {"User-Agent": "Mozilla/5.0"}, {}, (target_date_str or get_recent_trade_dates(1)[0])
     def _get_twse_open():
         m = {}
         try:
@@ -156,7 +131,7 @@ def _fetch_tw_latest_snapshot(target_date_str=""):
                 for it in res:
                     c, rd, cl = str(it.get("Code", "")).strip(), str(it.get("Date", "")).strip(), _parse_float(it.get("ClosingPrice"))
                     dt_s = f"{int(rd[:3])+1911}-{rd[3:5]}-{rd[5:7]}" if (len(rd) == 7 and rd.isdigit()) else use_dt
-                    if c and cl > 0: m[c] = {"dt": dt_s, "Open": _parse_float(it.get("OpeningPrice")) or cl, "High": _parse_float(it.get("HighestPrice")) or cl, "Low": _parse_float(it.get("LowestPrice")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradeVolume")), "is_otc": False, "chg": _parse_float(it.get("Change"))}
+                    if c and cl > 0: m[c] = {"dt": dt_s, "Name": str(it.get("Name", "")).strip(), "Open": _parse_float(it.get("OpeningPrice")) or cl, "High": _parse_float(it.get("HighestPrice")) or cl, "Low": _parse_float(it.get("LowestPrice")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradeVolume")), "is_otc": False, "chg": _parse_float(it.get("Change"))}
         except Exception: pass
         return m
     def _get_tpex_open():
@@ -167,12 +142,11 @@ def _fetch_tw_latest_snapshot(target_date_str=""):
                 for it in res2:
                     c, rd, cl = str(it.get("SecuritiesCompanyCode", "")).strip(), str(it.get("Date", "")).strip(), _parse_float(it.get("Close"))
                     dt_s = f"{int(rd[:3])+1911}-{rd[3:5]}-{rd[5:7]}" if (len(rd) == 7 and rd.isdigit()) else use_dt
-                    if c and cl > 0: m[c] = {"dt": dt_s, "Open": _parse_float(it.get("Open")) or cl, "High": _parse_float(it.get("High")) or cl, "Low": _parse_float(it.get("Low")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradingShares")), "is_otc": True, "chg": _parse_float(it.get("Change"))}
+                    if c and cl > 0: m[c] = {"dt": dt_s, "Name": str(it.get("CompanyName", "")).strip(), "Open": _parse_float(it.get("Open")) or cl, "High": _parse_float(it.get("High")) or cl, "Low": _parse_float(it.get("Low")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradingShares")), "is_otc": True, "chg": _parse_float(it.get("Change"))}
         except Exception: pass
         return m
     with ThreadPoolExecutor(max_workers=2) as ex:
-        snap.update(ex.submit(_get_twse_open).result())
-        snap.update(ex.submit(_get_tpex_open).result())
+        snap.update(ex.submit(_get_twse_open).result()); snap.update(ex.submit(_get_tpex_open).result())
     return snap
 
 def _merge_tw_daily(yf_df, cid, cand, is_otc=False):
@@ -196,8 +170,7 @@ def fetch_history_raw(symbol, interval="1d", start_d=None, end_d=None, period="6
             if interval == "1d":
                 df = _cached_download_history_daily(cand, "6mo" if period in ["5d", "1mo"] else period, (pd.to_datetime(start_d) - timedelta(days=30)).strftime("%Y-%m-%d") if start_d else None, (pd.to_datetime(end_d) + timedelta(days=1)).strftime("%Y-%m-%d") if end_d else None)
                 df, _ = _merge_tw_daily(df, cid, cand, cand.endswith(".TWO")) if is_tw else _patch_latest_day_from_intraday(df, cand)
-            else:
-                df = _cached_download_intraday(cand, period, interval)
+            else: df = _cached_download_intraday(cand, period, interval)
             if df is not None and len(df) >= 3:
                 df = df.reset_index()
                 df["dt"] = pd.to_datetime(df[df.columns[0]])
@@ -216,34 +189,24 @@ def fetch_twse_all_liquid(max_price=9999.0, top_n=80):
 @st.cache_data(ttl=7200, show_spinner=False)
 def _fetch_tw_valuation_table():
     h, val_map = {"User-Agent": "Mozilla/5.0"}, {}
-    def _get_twse_bwibbu():
+    def _get_val(url, ck, pk, dk, pbk):
         m = {}
         try:
-            res = requests.get(f"{H_OPEN}/exchangeReport/BWIBBU_ALL", headers=h, timeout=REQ_TIMEOUT, verify=False).json()
+            res = requests.get(url, headers=h, timeout=REQ_TIMEOUT, verify=False).json()
             if isinstance(res, list):
                 for it in res:
-                    c = str(it.get("Code", "")).strip()
-                    if c: m[c] = {"pe": _parse_float(it.get("PEratio")), "dy": _parse_float(it.get("DividendYield")), "pb": _parse_float(it.get("PBratio"))}
-        except Exception: pass
-        return m
-    def _get_tpex_per():
-        m = {}
-        try:
-            res = requests.get(f"{H_TPEX}/openapi/v1/tpex_mainboard_peratio_analysis", headers=h, timeout=REQ_TIMEOUT, verify=False).json()
-            if isinstance(res, list):
-                for it in res:
-                    c = str(it.get("SecuritiesCompanyCode", "")).strip()
-                    if c: m[c] = {"pe": _parse_float(it.get("PriceEarningRatio")), "dy": _parse_float(it.get("YieldRatio")), "pb": _parse_float(it.get("PriceBookRatio"))}
+                    c = str(it.get(ck, "")).strip()
+                    if c: m[c] = {"pe": _parse_float(it.get(pk)), "dy": _parse_float(it.get(dk)), "pb": _parse_float(it.get(pbk))}
         except Exception: pass
         return m
     with ThreadPoolExecutor(max_workers=2) as ex:
-        val_map.update(ex.submit(_get_twse_bwibbu).result())
-        val_map.update(ex.submit(_get_tpex_per).result())
+        val_map.update(ex.submit(_get_val, f"{H_OPEN}/exchangeReport/BWIBBU_ALL", "Code", "PEratio", "DividendYield", "PBratio").result())
+        val_map.update(ex.submit(_get_val, f"{H_TPEX}/openapi/v1/tpex_mainboard_peratio_analysis", "SecuritiesCompanyCode", "PriceEarningRatio", "YieldRatio", "PriceBookRatio").result())
     return val_map
 
 @st.cache_data(ttl=7200, show_spinner=False)
 def fetch_fundamental_davis_metrics(cid, is_tw=True, close_price=0.0):
-    info = {"pe": 0.0, "dy": 0.0, "pb": 0.0, "eps_ttm": 0.0, "rev_yoy": 0.0, "earn_growth": 0.0, "davis_score": 60, "davis_tag": "估值中性"}
+    info = {"pe": 0.0, "dy": 0.0, "pb": 0.0, "eps_ttm": 0.0, "rev_yoy": 0.0, "earn_growth": 0.0, "fair_price": 0.0, "fair_gap_pct": 0.0, "fair_tag": "估值校準中", "davis_score": 60, "davis_tag": "估值中性"}
     if is_tw:
         v = _fetch_tw_valuation_table().get(cid)
         if v:
@@ -254,12 +217,21 @@ def fetch_fundamental_davis_metrics(cid, is_tw=True, close_price=0.0):
         if full_i:
             if info["pe"] <= 0: info["pe"] = float(full_i.get("trailingPE") or full_i.get("forwardPE") or 0.0)
             if info["eps_ttm"] <= 0: info["eps_ttm"] = float(full_i.get("trailingEps") or 0.0)
+            if info["pb"] <= 0: info["pb"] = float(full_i.get("priceToBook") or 0.0)
             if info["dy"] <= 0 and full_i.get("dividendYield"):
                 raw_dy = float(full_i["dividendYield"])
                 info["dy"] = round(raw_dy * 100.0 if raw_dy < 1 else raw_dy, 2)
             info["rev_yoy"] = round(float(full_i.get("revenueGrowth") or 0.0) * 100.0, 1)
             info["earn_growth"] = round(float(full_i.get("earningsGrowth") or 0.0) * 100.0, 1)
     except Exception: pass
+    eps = info["eps_ttm"]
+    target_pe = 18.0 if (info["rev_yoy"] > 12.0 or info["earn_growth"] > 15.0) else (15.0 if is_tw else 20.0)
+    fair_p = (eps * target_pe) if eps > 0 else ((close_price / info["pb"] * 1.5) if (info["pb"] > 0 and close_price > 0) else 0.0)
+    if fair_p > 0 and close_price > 0:
+        info["fair_price"] = round(fair_p, 2)
+        gap = round((fair_p - close_price) / close_price * 100.0, 1)
+        info["fair_gap_pct"] = gap
+        info["fair_tag"] = f"低估 +{gap:.1f}%" if gap >= 8.0 else (f"合理 ({gap:+.1f}%)" if gap >= -10.0 else f"溢價 {abs(gap):.1f}%")
     score, tags, pe = 55, [], info["pe"]
     if 6.0 <= pe <= 18.0: score += 18; tags.append(f"低PE({pe:.1f}x)")
     elif 18.0 < pe <= 28.0: score += 10; tags.append(f"合理PE({pe:.1f}x)")
@@ -268,8 +240,33 @@ def fetch_fundamental_davis_metrics(cid, is_tw=True, close_price=0.0):
     elif info["rev_yoy"] > 0: score += 7
     if info["dy"] >= 4.0: score += 8; tags.append(f"高殖息({info['dy']:.1f}%)")
     info["davis_score"] = int(np.clip(score, 25, 98))
-    info["davis_tag"] = ("🔥 戴維斯雙擊潛力 (" + "/".join(tags[:2]) + ")") if score >= 80 else ("｜".join(tags[:2]) if tags else "估值中性")
+    info["davis_tag"] = ("🔥 戴維斯雙擊 (" + "/".join(tags[:2]) + ")") if score >= 80 else ("｜".join(tags[:2]) if tags else "估值中性")
     return info
+
+@st.cache_data(ttl=900, show_spinner=False)
+def get_daily_high_prob_picks(is_tw=True, top_n=5):
+    if not is_tw:
+        return [{"code": "NVDA", "name": "輝達", "query": "NVDA 輝達", "reason": "AI算力領頭羊｜動能強勢"}, {"code": "AVGO", "name": "博通", "query": "AVGO 博通", "reason": "客製化AI晶片｜均線多頭"}, {"code": "LLY", "name": "禮來", "query": "LLY 禮來", "reason": "生技防禦成長｜低波動走升"}, {"code": "TSM", "name": "台積電ADR", "query": "TSM 台積電ADR", "reason": "先進製程護城河｜基本面強"}, {"code": "MSFT", "name": "微軟", "query": "MSFT 微軟", "reason": "雲端AI剛性需求｜機構長抱"}][:top_n]
+    snap, val_tbl, inst_df = _fetch_tw_latest_snapshot(), _fetch_tw_valuation_table(), fetch_institutional_data()
+    inst_map = {str(r["證券代號"]).strip(): float(r.get("法人合計張數", 0.0)) for _, r in inst_df.iterrows()} if (inst_df is not None and not inst_df.empty) else {}
+    cands = []
+    for c, v in snap.items():
+        if len(c) != 4 or not c.isdigit() or c.startswith("00"): continue
+        cl, chg, vol = v["Close"], v.get("chg", 0.0), v.get("Volume", 0.0)
+        if cl < 12.0 or vol < 1500000: continue
+        prev = cl - chg
+        pct = (chg / prev * 100.0) if prev > 0 else 0.0
+        if not (1.5 <= pct <= 9.8): continue
+        pe, dy, inst_net = val_tbl.get(c, {}).get("pe", 0.0), val_tbl.get(c, {}).get("dy", 0.0), inst_map.get(c, 0.0)
+        sc = pct * 4.5 + min(vol / 1000000.0, 15.0)
+        reasons = [f"漲{pct:+.1f}%"]
+        if inst_net > 300: sc += min(inst_net / 200.0, 20.0); reasons.append(f"法人+{int(inst_net)}張")
+        if 6.0 <= pe <= 18.0: sc += 12.0; reasons.append(f"低PE {pe:.1f}x")
+        elif dy >= 4.0: sc += 8.0; reasons.append(f"高息{dy:.1f}%")
+        nm = v.get("Name") or c
+        cands.append((sc, {"code": c, "name": nm, "query": f"{c} {nm}", "reason": "｜".join(reasons[:2])}))
+    cands.sort(key=lambda x: x[0], reverse=True)
+    return [x[1] for x in cands[:top_n]] if cands else [{"code": "2330", "name": "台積電", "query": "2330 台積電", "reason": "權值核心｜多頭趨勢"}, {"code": "2308", "name": "台達電", "query": "2308 台達電", "reason": "AI電源｜低PE成長"}, {"code": "1795", "name": "美時", "query": "1795 美時", "reason": "生技防禦｜低PE護體"}, {"code": "2881", "name": "富邦金", "query": "2881 富邦金", "reason": "金融龍頭｜PE約10.1x"}, {"code": "3037", "name": "欣興", "query": "3037 欣興", "reason": "載板轉強｜動能翻多"}][:top_n]
 
 @st.cache_data(ttl=300, show_spinner=False)
 def _get_twii_daily_pct():
@@ -389,9 +386,7 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
             f_inst = ex.submit(fetch_institutional_data) if is_tw else None
             f_fund = ex.submit(fetch_fundamental_davis_metrics, cid, is_tw, close_now)
             f_twii = ex.submit(_get_twii_daily_pct) if is_tw else None
-            inst_df = f_inst.result() if f_inst else pd.DataFrame()
-            fund_info = f_fund.result()
-            twii_pct = f_twii.result() if f_twii else 0.0
+            inst_df, fund_info, twii_pct = (f_inst.result() if f_inst else pd.DataFrame()), f_fund.result(), (f_twii.result() if f_twii else 0.0)
         sub_inst = inst_df[inst_df["證券代號"] == cid] if not inst_df.empty else pd.DataFrame()
         inst_info = sub_inst.iloc[0].to_dict() if not sub_inst.empty else None
         n, vol_ma5 = len(df), df['Volume'].rolling(5, min_periods=1).mean().bfill()
@@ -437,29 +432,21 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
         is_rel_strong = is_tw and twii_pct <= -1.0 and last_pct >= 2.0
         rev_tag = f"🔥 強勢漲停 ({last_pct:+.2f}%)" if is_lu else (f"❄️ 弱勢跌停 ({last_pct:+.2f}%)" if is_ld else (f"🚀 逆勢突圍 (大盤{twii_pct:+.1f}%/個股{last_pct:+.1f}%)" if is_rel_strong else ("🚀 火箭起漲觸發" if rocket_sig[-1] == 1 else ("🔻 轉弱警示觸發" if rocket_sig[-1] == -1 else ("突破高點" if close > float(df['High'].tail(15).iloc[:-1].max()) else "區間整理")))))
         s_chip = int(np.clip(55 + np.tanh(float(inst_info["法人合計張數"]) / 1500.0) * 35, 18, 98)) if inst_info else 60
-        chip_txt = f"[{inst_info['市場別']} {inst_info['資料日期']}] 外資 {inst_info['外資張數']:+.0f} / 投信 {inst_info['投信張數']:+.0f} / 自營 {inst_info['自營商張數']:+.0f}張" if inst_info else "採量價結構籌碼評估"
+        chip_txt = f"外資 {inst_info['外資張數']:+.0f} / 投信 {inst_info['投信張數']:+.0f} / 自營 {inst_info['自營商張數']:+.0f}張" if inst_info else "採量價結構籌碼評估"
         st_bc = sum(1 for x in [st10, st50, st100] if x == 1)
         st_txt = f"{st_bc}多{3-st_bc}空 ({'多' if st10==1 else '空'}/{'多' if st50==1 else '空'}/{'多' if st100==1 else '空'})"
         conflict = "｜⚡ 短線強勢漲停反攻，中長線均線修復中" if (is_lu and (st50 == -1 or st100 == -1)) else ""
         abs_lvl, side = abs(cur_dlvl), ("BULL" if cur_dlvl > 0 else ("BEAR" if cur_dlvl < 0 else "NEUTRAL"))
         title = f"POPCO V2 ｜ {'♦️'*abs_lvl + '▫️'*(5-abs_lvl)} 偏多強勢 Lv.{abs_lvl}{conflict}" if side == "BULL" else (f"POPCO V2 ｜ {'❇️'*abs_lvl + '▫️'*(5-abs_lvl)} 偏空弱勢 Lv.{abs_lvl}" if side == "BEAR" else "POPCO V2 ｜ ▫️▫️▫️▫️▫️ 中性觀望 Lv.0")
-        pe_disp = f"PE {fund_info['pe']:.1f}x / EPS {fund_info['eps_ttm']:.2f}元" if fund_info["pe"] > 0 else "動態估值校準"
-
-        # 綜合分析確立個股趨勢白話解讀
-        t_st = "短中長多頭排列確立，趨勢沿均線推升" if st_bc == 3 else ("短線翻多但中長線仍在修復，屬反彈波段" if st_bc >= 1 else "短中長全數偏空，趨勢向下宜保守避險")
-        t_kr = "股價站穩核回歸線上且斜率向上，多頭慣性不變" if (kr_bull and close >= kr_val) else "股價受制核回歸線壓力，盤整或偏弱整理"
-        t_sqz = "多方動能柱放大，突破力道延續" if sqz_val > 0 else "動能處於釋放/修正階段，靜待紅柱重新放大"
-        t_chip = ("法人同步買超籌碼集中，有利波段續航" if (inst_info and inst_info["法人合計張數"] > 0) else ("法人調節賣超，短線留意上方解套賣壓" if (inst_info and inst_info["法人合計張數"] < 0) else "無法人大幅進出，由內資與量價主導"))
-        t_rev = "強勢起漲/突破訊號確立，短線具攻擊動能" if (is_lu or is_rel_strong or rocket_sig[-1] == 1) else ("轉弱警示浮現，留意跌破支撐風險" if (is_ld or rocket_sig[-1] == -1) else "量價維持區間震盪，等待帶量表態")
-        t_fund = "具備低PE安全邊際與獲利成長，中長線趨勢有基本面護體" if fund_info["davis_score"] >= 75 else "估值中性，操作以技術面與籌碼節奏為主"
-
-        scores = {
-            "趨勢共振": int(np.clip(35 + st_bc * 18 + (18 if is_lu else 0) + (10 if is_rel_strong else 0), 15, 98)),
-            "擠壓動能": int(np.clip(55 + (15 if sqz_val > 0 else -12) + (18 if is_lu else 0), 15, 98)),
-            "法人籌碼": s_chip, "基本成長": fund_info["davis_score"],
-            "估值安全": int(np.clip(85 - max(0, fund_info["pe"] - 15) * 1.2, 30, 95)) if fund_info["pe"] > 0 else 65,
-            "量能熱度": int(np.clip(45 + vol_ratio * 22 + (15 if is_lu else 0), 20, 98))
-        }
+        fair_str = f"合理股價 {fund_info['fair_price']:.2f} ({fund_info['fair_tag']})" if fund_info["fair_price"] > 0 else "合理股價動態校準"
+        pe_disp = f"PE {fund_info['pe']:.1f}x / {fair_str}" if fund_info["pe"] > 0 else fair_str
+        t_st = "多頭排列確立，沿均線推升" if st_bc == 3 else ("短線翻多，屬反彈修復波" if st_bc >= 1 else "全數偏空，趨勢向下避險")
+        t_kr = "站穩核均線，多頭慣性不變" if (kr_bull and close >= kr_val) else "受制核均線，偏弱整理"
+        t_sqz = "紅柱放大，多方攻擊延續" if sqz_val > 0 else "綠柱修正，靜待動能翻紅"
+        t_chip = "法人買超集中，有利續航" if (inst_info and inst_info["法人合計張數"] > 0) else ("法人調節，留意解套賣壓" if (inst_info and inst_info["法人合計張數"] < 0) else "內資量價主導，籌碼中性")
+        t_rev = "起漲/突破確立，具攻擊動能" if (is_lu or is_rel_strong or rocket_sig[-1] == 1) else ("轉弱警示，防範跌破支撐" if (is_ld or rocket_sig[-1] == -1) else "區間震盪，等待帶量表態")
+        t_fund = f"合理價 {fund_info['fair_price']:.1f}，具基本面護體" if (fund_info["fair_price"] > 0 and fund_info["davis_score"] >= 70) else "估值中性，依技術籌碼操作"
+        scores = {"趨勢共振": int(np.clip(35 + st_bc * 18 + (18 if is_lu else 0) + (10 if is_rel_strong else 0), 15, 98)), "擠壓動能": int(np.clip(55 + (15 if sqz_val > 0 else -12) + (18 if is_lu else 0), 15, 98)), "法人籌碼": s_chip, "基本成長": fund_info["davis_score"], "估值安全": int(np.clip(85 - max(0, fund_info["pe"] - 15) * 1.2, 30, 95)) if fund_info["pe"] > 0 else 65, "量能熱度": int(np.clip(45 + vol_ratio * 22 + (15 if is_lu else 0), 20, 98))}
         atr = float((df['High'] - df['Low']).rolling(14, min_periods=1).mean().iloc[-1])
         entry_z, tp_p, sl_p = (f"{round(close - 0.3 * atr, 2)} ~ {round(close, 2)}", round(close + 2.2 * atr, 2), round(close - 1.2 * atr, 2)) if side != "BEAR" else (f"{round(close, 2)} ~ {round(close + 0.3 * atr, 2)}", round(close - 2.2 * atr, 2), round(close + 1.2 * atr, 2))
         return df, {
@@ -468,52 +455,40 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
             "pe_status": f"{pe_disp}｜{fund_info['davis_tag']}", "rev_tag": rev_tag, "vol_ratio": vol_ratio,
             "fundamental_info": fund_info, "unified_scores": scores, "unified_total": round(sum(scores.values()) / 6, 1),
             "model_list": [
-                {"分析模型": "1. Supertrend 共振 (10/50/100)", "多空判定": st_txt, "關鍵數據與解讀": f"收盤價：{close:.2f}", "綜合分析與個股趨勢確立": t_st},
-                {"分析模型": "2. Epanechnikov 核回歸", "多空判定": "🔴 核線向上" if kr_bull else "🟢 核線向下", "關鍵數據與解讀": f"核均價：{kr_val:.2f}", "綜合分析與個股趨勢確立": t_kr},
-                {"分析模型": "3. LazyBear 擠壓動能", "多空判定": "🔴 動能偏多" if sqz_val > 0 else "🟢 動能偏空", "關鍵數據與解讀": f"SQZ：{sqz_val:+.2f}", "綜合分析與個股趨勢確立": t_sqz},
-                {"分析模型": "4. 真實三大法人籌碼", "多空判定": "🔴 法人買超" if (inst_info and inst_info["法人合計張數"] > 0) else "🟡 籌碼中性", "關鍵數據與解讀": chip_txt, "綜合分析與個股趨勢確立": t_chip},
-                {"分析模型": "5. 漲跌停與起漲/轉弱雷達", "多空判定": f"🏷️ {rev_tag}", "關鍵數據與解讀": f"量比：{vol_ratio:.2f}x", "綜合分析與個股趨勢確立": t_rev},
-                {"分析模型": "6. 基本面與戴維斯雙擊", "多空判定": f"💎 {fund_info['davis_tag']}", "關鍵數據與解讀": f"{pe_disp}｜殖利率 {fund_info['dy']:.1f}%", "綜合分析與個股趨勢確立": t_fund},
+                {"評估維度": "1. 趨勢共振", "燈號判定": f"🔴 {st_txt}" if st_bc >= 2 else f"🟢 {st_txt}", "核心數據": f"收盤 {close:.2f}", "白話趨勢確立": t_st},
+                {"評估維度": "2. 核回歸線", "燈號判定": "🔴 核線向上" if kr_bull else "🟢 核線向下", "核心數據": f"核均 {kr_val:.2f}", "白話趨勢確立": t_kr},
+                {"評估維度": "3. 擠壓動能", "燈號判定": "🔴 動能偏多" if sqz_val > 0 else "🟢 動能偏空", "核心數據": f"SQZ {sqz_val:+.2f}", "白話趨勢確立": t_sqz},
+                {"評估維度": "4. 法人籌碼", "燈號判定": "🔴 法人買超" if (inst_info and inst_info["法人合計張數"] > 0) else "🟡 籌碼中性", "核心數據": chip_txt, "白話趨勢確立": t_chip},
+                {"評估維度": "5. 起漲/轉弱", "燈號判定": f"🏷️ {rev_tag}", "核心數據": f"量比 {vol_ratio:.2f}x", "白話趨勢確立": t_rev},
+                {"評估維度": "6. 估值合理價", "燈號判定": f"💎 {fund_info['davis_tag']}", "核心數據": f"合理價 {fund_info['fair_price']:.1f}｜息{fund_info['dy']:.1f}%", "白話趨勢確立": t_fund},
             ],
             "summary_cards": {"st": st_txt, "kernel": f"{'多頭' if kr_bull else '空頭'} ({kr_val:.2f})", "ob": chip_txt, "sqz": f"{'擠壓⚫' if sqz_on else '釋放⚪'} ({sqz_val:+.2f})"},
             "popco": {"level": abs_lvl, "raw_lvl": cur_dlvl, "side": side, "strength_title": title, "entry": entry_z, "tp": tp_p, "sl": sl_p}
         }
-    except Exception as e:
-        return None, {"error": str(e)}
+    except Exception as e: return None, {"error": str(e)}
 
 @st.cache_data(ttl=600, show_spinner=False)
 def fetch_market_breadth_and_sectors(date_str):
     snap = _fetch_tw_latest_snapshot(date_str)
     up_cnt = dn_cnt = flat_cnt = lu_cnt = ld_cnt = 0
     sec_stats, code_sec, actual_d, h = {}, {}, date_str, {"User-Agent": "Mozilla/5.0"}
-    def _get_twse_sec():
+    def _get_sec(url, ck, sk, dft):
         m = {}
         try:
-            res = requests.get(f"{H_OPEN}/opendata/t187ap03_L", headers=h, timeout=REQ_TIMEOUT, verify=False).json()
+            res = requests.get(url, headers=h, timeout=REQ_TIMEOUT, verify=False).json()
             if isinstance(res, list):
                 for it in res:
-                    c = str(it.get("公司代號", "")).strip()
-                    if c: m[c] = SECTOR_MAP.get(str(it.get("產業別", "")).strip().zfill(2), "其他電子/傳產")
-        except Exception: pass
-        return m
-    def _get_tpex_sec():
-        m = {}
-        try:
-            res_otc = requests.get(f"{H_TPEX}/openapi/v1/mopsfin_t187ap03_O", headers=h, timeout=REQ_TIMEOUT, verify=False).json()
-            if isinstance(res_otc, list):
-                for it in res_otc:
-                    c = str(it.get("SecuritiesCompanyCode") or it.get("公司代號", "")).strip()
-                    sc = str(it.get("SecuritiesIndustryCode") or it.get("產業別", "")).strip().zfill(2)
-                    if c: m[c] = SECTOR_MAP.get(sc, "上櫃電子/生技")
+                    c = str(it.get(ck) or it.get("公司代號", "")).strip()
+                    sc = str(it.get(sk) or it.get("產業別", "")).strip().zfill(2)
+                    if c: m[c] = SECTOR_MAP.get(sc, dft)
         except Exception: pass
         return m
     with ThreadPoolExecutor(max_workers=2) as ex:
-        code_sec.update(ex.submit(_get_twse_sec).result())
-        code_sec.update(ex.submit(_get_tpex_sec).result())
+        code_sec.update(ex.submit(_get_sec, f"{H_OPEN}/opendata/t187ap03_L", "公司代號", "產業別", "其他電子/傳產").result())
+        code_sec.update(ex.submit(_get_sec, f"{H_TPEX}/openapi/v1/mopsfin_t187ap03_O", "SecuritiesCompanyCode", "SecuritiesIndustryCode", "上櫃電子/生技").result())
     for c, v in snap.items():
         if len(c) != 4 or not c.isdigit() or c.startswith("00"): continue
-        actual_d = v.get("dt", actual_d)
-        cl, chg = v["Close"], v.get("chg", 0.0)
+        actual_d, cl, chg = v.get("dt", actual_d), v["Close"], v.get("chg", 0.0)
         prev = cl - chg
         pct = (chg / prev * 100.0) if prev > 0 else 0.0
         sec = code_sec.get(c, "上櫃其他" if v.get("is_otc") else "上市其他")
@@ -524,8 +499,7 @@ def fetch_market_breadth_and_sectors(date_str):
         elif chg < 0:
             dn_cnt += 1; sec_stats[sec]["dn"] += 1
             if pct <= -8.95: ld_cnt += 1
-        else:
-            flat_cnt += 1; sec_stats[sec]["flat"] += 1
+        else: flat_cnt += 1; sec_stats[sec]["flat"] += 1
     up_r, dn_r = [], []
     for k, v in sec_stats.items():
         if len(v["pcts"]) >= 1:
@@ -537,10 +511,7 @@ def fetch_market_breadth_and_sectors(date_str):
     return {"data_date": actual_d, "total_cnt": up_cnt + dn_cnt + flat_cnt, "up_cnt": up_cnt, "dn_cnt": dn_cnt, "flat_cnt": flat_cnt, "limit_up_cnt": lu_cnt, "limit_dn_cnt": ld_cnt, "up_sectors": up_df, "dn_sectors": dn_df}
 
 def get_dual_model_potential_sectors(breadth=None):
-    up_map = {}
-    if breadth and isinstance(breadth.get("up_sectors"), pd.DataFrame) and not breadth["up_sectors"].empty:
-        for _, r in breadth["up_sectors"].iterrows():
-            up_map[str(r["產業別"])] = f"今日均漲 {r['平均漲跌(%)']:+.2f}%（{r['上漲家數']}家上漲）"
+    up_map = {str(r["產業別"]): f"今日均漲 {r['平均漲跌(%)']:+.2f}%（{r['上漲家數']}家上漲）" for _, r in breadth["up_sectors"].iterrows()} if (breadth and isinstance(breadth.get("up_sectors"), pd.DataFrame) and not breadth["up_sectors"].empty) else {}
     return pd.DataFrame([
         {"潛力產業": "🧬 生技醫療 / CDMO", "即時盤面與趨勢狀態": up_map.get("生技醫療", "🛡️ 資金避風港｜底部出量站上核回歸線"), "核心選股白話重點": "低基期且不受關稅干擾，剛性需求帶動補漲。", "代表追蹤標的": "美時(1795)、藥華藥(6446)、保瑞(6472)、LLY"},
         {"潛力產業": "⚡ AI 電源與重電零組件", "即時盤面與趨勢狀態": up_map.get("電子零組件", "🔥 動能轉強｜ST短中線翻多＋SQZ紅柱放大"), "核心選股白話重點": "AI電力架構升級，修正後PE回落至10x~14x安全區。", "代表追蹤標的": "台達電(2308)、欣興(3037)、華城(1519)、ETN"},
