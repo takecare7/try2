@@ -10,9 +10,9 @@ warnings.filterwarnings("ignore")
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 TW_TZ = timezone(timedelta(hours=8))
 
-H_TWSE = "".join(["https://www.", "twse", ".com.tw"])
-H_OPEN = "".join(["https://openapi.", "twse", ".com.tw/v1"])
-H_TPEX = "".join(["https://www.", "tpex", ".org.tw"])
+H_TWSE = "https://twse.com.tw"
+H_OPEN = "https://twse.com.tw"
+H_TPEX = "https://tpex.org.tw"
 
 US_CN_ALIAS = {
     "輝達": "NVDA", "蘋果": "AAPL", "特斯拉": "TSLA", "微軟": "MSFT", "谷歌": "GOOGL",
@@ -658,7 +658,4 @@ def get_dual_model_potential_sectors(breadth=None):
         {"潛力產業別": "🧬 生技醫療與新藥 / CDMO", "即時盤面與 POPCO V2 訊號": up_map.get("生技醫療", "資金避風港特徵明顯，底部出量站上核回歸線"), "四大基本面量化評析 (低PE/防禦)": "評價處於歷史低檔，不受關稅與晶片管制衝擊，具備剛性需求與低基期補漲空間。", "代表追蹤標的": "美時 (1795)、藥華藥 (6446)、保瑞 (6472)、美股 LLY"},
         {"潛力產業別": "⚡ 電子零組件 / AI 電源與重電", "即時盤面與 POPCO V2 訊號": up_map.get("電子零組件", "Supertrend 短中線翻多，SQZ 擠壓動能由負轉正"), "四大基本面量化評析 (低PE/成長)": "資料中心電力架構升級，部分個股修正後 PE 回落至 10x~14x 合理安全區，獲利能見度高。", "代表追蹤標的": "台達電 (2308)、欣興 (3037)、華城 (1519)、美股 ETN"},
         {"潛力產業別": "🤖 電機機械 / 機器人與邊緣 AI", "即時盤面與 POPCO V2 訊號": up_map.get("電機機械", "突破短線整理區間，均量比放大，菱形多頭訊號湧現"), "四大基本面量化評析 (訂單能見度)": "迎來機器人商業化放量與轉單效應，在手訂單明確、毛利率具三率三升潛力。", "代表追蹤標的": "上銀 (2049)、所羅門 (2359)、研華 (2395)、美股 ISRG"},
-        {"潛力產業別": "🏦 金融保險與高殖利率傳產", "即時盤面與 POPCO V2 訊號": up_map.get("金融保險", "投信與防禦資金穩健進駐，沿核回歸線緩步墊高"), "四大基本面量化評析 (低PE ~10.1x)": "本益比普遍落在 9.5x~11.5x 低估值區間，具備高現金殖利率與下檔防禦護城河。", "代表追蹤標的": "富邦金 (2881)、國泰金 (2882)、長榮 (2603
-)"}
-]
-return pd.DataFrame(rows)
+        {"潛力產業別": "🏦 金融保險與高殖利率傳產", "即時盤面與 POPCO V2 訊號": up_map.get("金融保險", "投信與防禦資金穩健進駐，沿核回歸線緩步墊高"), "四大基本面量化評析 (低PE ~10.1x)": "本益比普遍落在 9.5x~11.5x 低估值區間，具備高現金殖
