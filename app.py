@@ -4,7 +4,7 @@ import streamlit as st
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
+from streamlit_lightweight_charts import renderLightweightCharts
 import pytz
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -18,27 +18,26 @@ st.set_page_config(page_title="POPCO V2 全球量化戰情室", layout="wide", i
 st.markdown("""<style>
 .stApp { background-color: #ffffff; color: #0f172a; }
 [data-testid="stSidebar"] { background-color: #f8fafc; border-right: 1px solid #e2e8f0; }
-.diamond-bull { background: linear-gradient(135deg, #fff1f2 0%, #ffe4e6 100%); border-left: 6px solid #e11d48; border: 1px solid #fecdd3; border-radius: 10px; padding: 12px 16px; margin-bottom: 10px; line-height: 1.65; }
-.diamond-bear { background: linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%); border-left: 6px solid #16a34a; border: 1px solid #bbf7d0; border-radius: 10px; padding: 12px 16px; margin-bottom: 10px; line-height: 1.65; }
-.diamond-neutral { background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%); border-left: 6px solid #64748b; border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px 16px; margin-bottom: 10px; line-height: 1.65; }
-.diamond-title { font-size: 1.12rem; font-weight: 800; letter-spacing: 0.3px; }
-.kpi-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 12px; }
+.compact-strip { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid #2563eb; border-radius: 8px; padding: 7px 12px; margin-bottom: 8px; font-size: 0.84rem; line-height: 1.6; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.strip-pill { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 2px 8px; font-weight: 600; color: #1e293b; }
+.diamond-bull { background: linear-gradient(135deg, #fff1f2 0%, #ffe4e6 100%); border-left: 6px solid #e11d48; border: 1px solid #fecdd3; border-radius: 10px; padding: 11px 15px; margin-bottom: 10px; line-height: 1.65; }
+.diamond-bear { background: linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%); border-left: 6px solid #16a34a; border: 1px solid #bbf7d0; border-radius: 10px; padding: 11px 15px; margin-bottom: 10px; line-height: 1.65; }
+.diamond-neutral { background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%); border-left: 6px solid #64748b; border: 1px solid #cbd5e1; border-radius: 10px; padding: 11px 15px; margin-bottom: 10px; line-height: 1.65; }
+.diamond-title { font-size: 1.1rem; font-weight: 800; letter-spacing: 0.3px; margin-bottom: 3px; }
+.kpi-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 10px; }
 .kpi-card { background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px; }
-.kpi-label { font-size: 0.75rem; color: #64748b; margin-bottom: 3px; font-weight: 600; }
-.kpi-val { font-size: 0.95rem; font-weight: 700; color: #0f172a; word-break: break-word; line-height: 1.3; }
-.unified-banner { background: #f8fafc; border: 1px solid #cbd5e1; border-left: 5px solid #2563eb; border-radius: 8px; padding: 10px 14px; margin-bottom: 10px; font-size: 0.9rem; line-height: 1.8; }
-.banner-row { padding: 3px 0; border-bottom: 1px dashed #e2e8f0; }
-.banner-row:last-child { border-bottom: none; }
-@media (max-width: 768px) { .block-container { padding: 0.7rem 0.5rem 2rem 0.5rem !important; } h1 { font-size: 1.25rem !important; } .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+.kpi-label { font-size: 0.74rem; color: #64748b; margin-bottom: 2px; font-weight: 600; }
+.kpi-val { font-size: 0.93rem; font-weight: 700; color: #0f172a; word-break: break-word; line-height: 1.3; }
+@media (max-width: 768px) { .block-container { padding: 0.6rem 0.45rem 1.8rem 0.45rem !important; } h1 { font-size: 1.22rem !important; } .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
 </style>""", unsafe_allow_html=True)
 
 DEFAULT_WATCHLIST = [
     {"name": "台積電", "code": "2330", "query": "2330 台積電"},
     {"name": "欣興", "code": "3037", "query": "3037 欣興"},
+    {"name": "資通", "code": "2471", "query": "2471 資通"},
     {"name": "鴻海", "code": "2317", "query": "2317 鴻海"},
     {"name": "緯創", "code": "3231", "query": "3231 緯創"},
     {"name": "輝達", "code": "NVDA", "query": "NVDA 輝達"},
-    {"name": "蘋果", "code": "AAPL", "query": "AAPL 蘋果"},
 ]
 
 if "watchlist" not in st.session_state:
@@ -46,7 +45,7 @@ if "watchlist" not in st.session_state:
 if "active_query" not in st.session_state:
     st.session_state["active_query"] = "3037 欣興"
 
-col_t1, col_t2 = st.columns([4, 1])
+col_t1, col_t2 = st.columns([4.2, 1])
 with col_t1:
     st.title("🚀 POPCO V2 — 零延遲雙態量化戰情室")
 with col_t2:
@@ -70,12 +69,12 @@ def start_scheduler():
 start_scheduler()
 
 with st.sidebar:
-    st.header("⏱️ 盤中看盤自動刷新")
-    auto_refresh = st.toggle("🔄 盤中自動刷新 (每 60 秒)", value=False, help="僅在交易時段更新 K 線報價，不重複抓取證交所/櫃買官方表，安全防鎖 IP")
+    st.header("⏱️ 盤中看盤局部自動刷新")
+    auto_refresh = st.toggle("🔄 盤中自動跳動 (每 15 秒)", value=True, help="採用局部刷新技術，僅更新 K 線與報價區塊，整頁不閃爍、不重置縮放比例")
 
     st.divider()
     st.header("🔍 股票搜尋與自選清單")
-    sb_search = st.text_input("輸入名稱或代號直接查詢", placeholder="如：欣興、大立光、2330、00919、NVDA...", key="sb_unified_search").strip()
+    sb_search = st.text_input("輸入名稱或代號直接查詢", placeholder="如：資通、安碁資訊、2330、NVDA...", key="sb_unified_search").strip()
 
     c_add1, c_add2 = st.columns(2)
     with c_add1:
@@ -107,16 +106,13 @@ with st.sidebar:
                 st.rerun()
 
     st.divider()
-    st.header("📐 POPCO V2 & SMC 圖層")
-    show_diamonds = st.checkbox("關鍵轉折菱形標記", value=True)
+    st.header("📐 TradingView 圖層控制")
+    show_diamonds = st.checkbox("關鍵轉折/起漲菱形標記", value=True)
     show_st10 = st.checkbox("Supertrend 短線 (10)", value=True)
     show_st50 = st.checkbox("Supertrend 中波段 (50)", value=True)
-    show_st100 = st.checkbox("Supertrend 長趨勢 (100)", value=True)
+    show_st100 = st.checkbox("Supertrend 長趨勢 (100)", value=False)
     show_kr = st.checkbox("Epanechnikov 核回歸線", value=True)
-    show_smc_struct = st.checkbox("SMC 結構 (BOS / CHoCH & EQ)", value=True)
-    show_smc_ob = st.checkbox("SMC 機構訂單塊 (OB)", value=True)
-    show_smc_fvg = st.checkbox("SMC 失衡缺口 (FVG)", value=False)
-    show_smc_pd = st.checkbox("SMC 溢價/折價區 (P/D)", value=False)
+    show_smc_struct = st.checkbox("SMC 結構與訂單塊支撐壓力", value=True)
 
     st.divider()
     st.header("📲 Telegram 推播設定")
@@ -145,6 +141,137 @@ with c_int:
     interval_label = st.selectbox("⏱️ 時間分段", list(interval_map.keys()), index=0)
     interval = interval_map[interval_label]
 
+
+def _build_lightweight_charts(df, interval_str, smc_full, opts):
+    """將 DataFrame 轉換為 TradingView Lightweight Charts 嚴格格式（零空白、支援紅漲綠跌與多副圖）"""
+    df_c = df.copy().dropna(subset=["Open", "High", "Low", "Close"]).copy()
+    is_intraday = interval_str not in ["1d", "1wk"]
+
+    if is_intraday:
+        # Lightweight Charts 分K使用 Unix Timestamp (秒)
+        times = [int(pd.Timestamp(t).timestamp()) for t in df_c.index]
+    else:
+        # 日K/週K使用 'YYYY-MM-DD' 字串
+        times = [pd.Timestamp(t).strftime("%Y-%m-%d") for t in df_c.index]
+
+    candles, volumes, sqz_bars = [], [], []
+    st10_up, st10_dn, st50_up, st50_dn, st100_up, st100_dn, kr_line = [], [], [], [], [], [], []
+    markers = []
+
+    BULL_C, BEAR_C = "#ef5350", "#26a69a"
+
+    for i in range(len(df_c)):
+        t_val = times[i]
+        o_v, h_v, l_v, c_v = float(df_c["Open"].iloc[i]), float(df_c["High"].iloc[i]), float(df_c["Low"].iloc[i]), float(df_c["Close"].iloc[i])
+        v_v = float(df_c["Volume"].iloc[i])
+        is_up = c_v >= o_v
+        c_col = BULL_C if is_up else BEAR_C
+
+        candles.append({"time": t_val, "open": o_v, "high": h_v, "low": l_v, "close": c_v})
+        volumes.append({"time": t_val, "value": v_v, "color": "rgba(239, 83, 80, 0.55)" if is_up else "rgba(38, 166, 154, 0.55)"})
+
+        if "SQZ_Val" in df_c.columns and not pd.isna(df_c["SQZ_Val"].iloc[i]):
+            sqz_bars.append({
+                "time": t_val,
+                "value": float(df_c["SQZ_Val"].iloc[i]),
+                "color": str(df_c["SQZ_Color"].iloc[i]) if "SQZ_Color" in df_c.columns else c_col
+            })
+
+        if opts["st10"]:
+            if not pd.isna(df_c["ST10_Up"].iloc[i]):
+                st10_up.append({"time": t_val, "value": float(df_c["ST10_Up"].iloc[i])})
+            if not pd.isna(df_c["ST10_Dn"].iloc[i]):
+                st10_dn.append({"time": t_val, "value": float(df_c["ST10_Dn"].iloc[i])})
+        if opts["st50"]:
+            if not pd.isna(df_c["ST50_Up"].iloc[i]):
+                st50_up.append({"time": t_val, "value": float(df_c["ST50_Up"].iloc[i])})
+            if not pd.isna(df_c["ST50_Dn"].iloc[i]):
+                st50_dn.append({"time": t_val, "value": float(df_c["ST50_Dn"].iloc[i])})
+        if opts["st100"]:
+            if not pd.isna(df_c["ST100_Up"].iloc[i]):
+                st100_up.append({"time": t_val, "value": float(df_c["ST100_Up"].iloc[i])})
+            if not pd.isna(df_c["ST100_Dn"].iloc[i]):
+                st100_dn.append({"time": t_val, "value": float(df_c["ST100_Dn"].iloc[i])})
+        if opts["kr"] and not pd.isna(df_c["Kernel_MA"].iloc[i]):
+            kr_line.append({"time": t_val, "value": float(df_c["Kernel_MA"].iloc[i])})
+
+        if opts["diamonds"] and "Plot_Diamond" in df_c.columns:
+            dv = int(df_c["Plot_Diamond"].iloc[i])
+            if dv > 0:
+                markers.append({
+                    "time": t_val, "position": "belowBar", "color": "#e11d48",
+                    "shape": "arrowUp", "text": f"♦Lv.{dv}"
+                })
+            elif dv < 0:
+                markers.append({
+                    "time": t_val, "position": "aboveBar", "color": "#16a34a",
+                    "shape": "arrowDown", "text": f"❇Lv.{abs(dv)}"
+                })
+
+    main_series = [{
+        "type": "Candlestick",
+        "data": candles,
+        "options": {
+            "upColor": BULL_C, "downColor": BEAR_C,
+            "borderVisible": False, "wickUpColor": BULL_C, "wickDownColor": BEAR_C
+        },
+        "markers": markers
+    }]
+
+    if opts["kr"] and kr_line:
+        main_series.append({"type": "Line", "data": kr_line, "options": {"color": "#2563eb", "lineWidth": 2, "title": "核回歸線"}})
+    if opts["st10"]:
+        if st10_up: main_series.append({"type": "Line", "data": st10_up, "options": {"color": "#dc2626", "lineWidth": 1, "lineStyle": 0, "title": "ST10多"}})
+        if st10_dn: main_series.append({"type": "Line", "data": st10_dn, "options": {"color": "#16a34a", "lineWidth": 1, "lineStyle": 0, "title": "ST10空"}})
+    if opts["st50"]:
+        if st50_up: main_series.append({"type": "Line", "data": st50_up, "options": {"color": "#ea580c", "lineWidth": 2, "lineStyle": 2, "title": "ST50多"}})
+        if st50_dn: main_series.append({"type": "Line", "data": st50_dn, "options": {"color": "#0d9488", "lineWidth": 2, "lineStyle": 2, "title": "ST50空"}})
+    if opts["st100"]:
+        if st100_up: main_series.append({"type": "Line", "data": st100_up, "options": {"color": "#991b1b", "lineWidth": 2, "lineStyle": 1, "title": "ST100多"}})
+        if st100_dn: main_series.append({"type": "Line", "data": st100_dn, "options": {"color": "#15803d", "lineWidth": 2, "lineStyle": 1, "title": "ST100空"}})
+
+    # SMC 結構與機構訂單塊水平支撐壓力線（取最近關鍵結構，保持圖面清爽）
+    if opts["smc"] and smc_full:
+        for st_item in smc_full.get("structures", [])[-4:]:
+            s_i, e_i = st_item["start_idx"], st_item["end_idx"]
+            if 0 <= s_i < len(times) and 0 <= e_i < len(times) and s_i < e_i:
+                s_col = "#dc2626" if st_item["bias"] == 1 else "#16a34a"
+                main_series.append({
+                    "type": "Line",
+                    "data": [{"time": times[s_i], "value": st_item["price"]}, {"time": times[e_i], "value": st_item["price"]}],
+                    "options": {"color": s_col, "lineWidth": 1, "lineStyle": 2, "lastValueVisible": False, "priceLineVisible": False}
+                })
+        for ob in (smc_full.get("swing_obs", []) + smc_full.get("internal_obs", []))[-2:]:
+            s_i = ob["start_idx"]
+            if 0 <= s_i < len(times) - 1:
+                ob_col = "rgba(225, 29, 72, 0.55)" if ob["bias"] == 1 else "rgba(22, 163, 74, 0.55)"
+                main_series.append({
+                    "type": "Line",
+                    "data": [{"time": times[s_i], "value": ob["top"]}, {"time": times[-1], "value": ob["top"]}],
+                    "options": {"color": ob_col, "lineWidth": 1, "lineStyle": 1, "lastValueVisible": False, "priceLineVisible": False}
+                })
+                main_series.append({
+                    "type": "Line",
+                    "data": [{"time": times[s_i], "value": ob["bottom"]}, {"time": times[-1], "value": ob["bottom"]}],
+                    "options": {"color": ob_col, "lineWidth": 1, "lineStyle": 1, "lastValueVisible": False, "priceLineVisible": False}
+                })
+
+    base_layout = {
+        "layout": {"textColor": "#1e293b", "background": {"type": "solid", "color": "#ffffff"}},
+        "grid": {"vertLines": {"color": "#f1f5f9"}, "horzLines": {"color": "#f1f5f9"}},
+        "crosshair": {"mode": 1},
+        "timeScale": {"timeVisible": is_intraday, "secondsVisible": False, "borderColor": "#cbd5e1"},
+        "rightPriceScale": {"borderColor": "#cbd5e1"}
+    }
+
+    charts = [
+        {"chart": {**base_layout, "height": 470}, "series": main_series},
+        {"chart": {**base_layout, "height": 115}, "series": [{"type": "Histogram", "data": volumes, "options": {"priceFormat": {"type": "volume"}, "title": "成交量"}}]},
+        {"chart": {**base_layout, "height": 135}, "series": [{"type": "Histogram", "data": sqz_bars, "options": {"title": "SQZ擠壓動能"}}]}
+    ]
+    return charts
+
+
 tab1, tab2, tab3, tab4 = st.tabs([
     "📊 POPCO V2 綜合戰情室",
     "⚡ AI 自由資金當沖回測",
@@ -153,172 +280,122 @@ tab1, tab2, tab3, tab4 = st.tabs([
 ])
 
 with tab1:
-    with st.spinner(f"正在載入 {display_label} ({yf_symbol}) 最新行情與 POPCO V2 七大訊號模型..."):
+    # 判斷是否處於盤中交易時段，決定是否啟用 15 秒局部自動刷新
+    now_tw = datetime.now(TW_TZ)
+    wd, hm = now_tw.weekday(), now_tw.hour * 100 + now_tw.minute
+    in_session = (is_tw_market and wd < 5 and 900 <= hm <= 1335) or ((not is_tw_market) and ((wd < 5 and hm >= 2130) or (1 <= wd <= 5 and hm <= 500)))
+    frag_interval = "15s" if (auto_refresh and in_session) else None
+
+    @st.fragment(run_every=frag_interval)
+    def render_war_room_live():
         df, meta = qd.fetch_popco_v2_model(yf_symbol, period=period, interval=interval)
 
-    if df is not None and meta is not None and "error" not in meta:
-        p_info = meta['popco']
-        cards = meta['summary_cards']
-        smc_full = qe.compute_luxalgo_smc_full(df)
-        last = df.iloc[-1]
-        prev_c = df['Close'].iloc[-2]
-        chg_pct = ((last['Close'] - prev_c) / prev_c) * 100
-        chg_color = "#dc2626" if chg_pct >= 0 else "#16a34a"
+        if df is not None and meta is not None and "error" not in meta:
+            p_info = meta['popco']
+            cards = meta['summary_cards']
+            smc_full = qe.compute_luxalgo_smc_full(df)
+            last = df.iloc[-1]
+            prev_c = df['Close'].iloc[-2]
+            chg_pct = ((last['Close'] - prev_c) / prev_c) * 100
+            chg_color = "#dc2626" if chg_pct >= 0 else "#16a34a"
 
-        banner_rows = []
-        row_src = (
-            f"<div class='banner-row'>⚡ <b>資料來源：</b>{meta.get('sync_source', '官方同步')} ｜ "
-            f"<b>最新行情：</b>{meta.get('latest_date', '')} ｜ "
-            f"<b>最新完整收盤日：</b>{meta.get('last_complete_close_date', meta.get('latest_date', ''))} ｜ "
-            f"<b>盤中狀態：</b>{meta.get('intraday_date', '完整收盤')}</div>"
-        )
-        banner_rows.append(row_src)
-
-        if is_tw_market:
+            # 1. 緊湊型頂部狀態條（解決原本多行文字堆疊造成的資訊過載）
+            pills = [
+                f"<span class='strip-pill'>⚡ {meta.get('sync_source', '官方同步')} ({meta.get('latest_date', '')})</span>"
+            ]
             mkt_8 = {}
-            try:
-                mkt_8 = qe.get_market_8_signals()
-                if mkt_8.get("signals"):
-                    sig_html = " ".join([f"{'🔴' if ok else '⚪'}{name}" for name, ok in mkt_8["signals"]])
-                    row_mkt = (
-                        f"<div class='banner-row'>🧭 <b>大盤方向即時版：</b>加權 <code>{mkt_8['curr']}</code> ({mkt_8['chg_pct']:+.2f}%) ｜ "
-                        f"5分K KD: K{mkt_8['k']} D{mkt_8['d']} ({mkt_8['kd_status']}) ｜ <span style='font-size:0.82rem;'>{sig_html}</span></div>"
-                    )
-                    banner_rows.append(row_mkt)
-            except Exception:
-                pass
-
-            try:
-                breadth = qd.fetch_market_breadth_and_sectors("")
-                row_brd = (
-                    f"<div class='banner-row'>📊 <b>台股上市櫃全市場（{breadth['data_date']}｜共 {breadth.get('total_cnt', 0)} 檔）：</b>"
-                    f"<span style='color:#dc2626; font-weight:700;'>🔴 上漲 {breadth['up_cnt']} 家（漲停 {breadth['limit_up_cnt']} 家）</span> ｜ "
-                    f"<span style='color:#16a34a; font-weight:700;'>🟢 下跌 {breadth['dn_cnt']} 家（跌停 {breadth['limit_dn_cnt']} 家）</span> ｜ "
-                    f"<span style='color:#64748b;'>平盤 {breadth['flat_cnt']} 家</span></div>"
-                )
-                banner_rows.append(row_brd)
-            except Exception:
-                breadth = {"data_date": "", "up_sectors": pd.DataFrame(), "dn_sectors": pd.DataFrame()}
-
-            if mkt_8.get("advice"):
-                row_adv = f"<div class='banner-row'>🎯 <b>判定：</b><b>{mkt_8['advice']}（大盤多空總分 {mkt_8['score']:+d} 分）</b></div>"
-                banner_rows.append(row_adv)
-        else:
             breadth = None
+            if is_tw_market:
+                mkt_8 = qe.get_market_8_signals()
+                breadth = qd.fetch_market_breadth_and_sectors("")
+                if mkt_8.get("curr"):
+                    pills.append(f"<span class='strip-pill'>🧭 加權 {mkt_8['curr']} ({mkt_8['chg_pct']:+.2f}%)｜{mkt_8.get('advice', '')} ({mkt_8.get('score', 0):+d}分)</span>")
+                if breadth and breadth.get("total_cnt", 0) > 0:
+                    pills.append(
+                        f"<span class='strip-pill'>📊 <span style='color:#dc2626;'>漲 {breadth['up_cnt']}(停{breadth['limit_up_cnt']})</span> / "
+                        f"<span style='color:#16a34a;'>跌 {breadth['dn_cnt']}(停{breadth['limit_dn_cnt']})</span></span>"
+                    )
+            if auto_refresh and in_session:
+                pills.append(f"<span class='strip-pill' style='color:#16a34a;'>🟢 盤中即時跳動中 ({datetime.now(TW_TZ).strftime('%H:%M:%S')})</span>")
 
-        st.markdown(f"<div class='unified-banner'>{''.join(banner_rows)}</div>", unsafe_allow_html=True)
+            st.markdown(f"<div class='compact-strip'>{''.join(pills)}</div>", unsafe_allow_html=True)
 
-        if is_tw_market and breadth is not None:
-            total_sec_cnt = len(breadth['up_sectors']) + len(breadth['dn_sectors'])
-            with st.expander(f"🏭 查看台股【{breadth.get('data_date', '')} 全產業上漲 / 下跌】輪動排行（共 {total_sec_cnt} 個產業）", expanded=False):
-                cs1, cs2 = st.columns(2)
-                with cs1:
-                    st.markdown(f"#### 🔴 上漲產業別（共 {len(breadth['up_sectors'])} 個）")
-                    if not breadth["up_sectors"].empty:
-                        st.dataframe(breadth["up_sectors"], use_container_width=True, hide_index=True)
-                    else:
-                        st.info("無上漲產業數據")
-                with cs2:
-                    st.markdown(f"#### 🟢 下跌產業別（共 {len(breadth['dn_sectors'])} 個）")
-                    if not breadth["dn_sectors"].empty:
-                        st.dataframe(breadth["dn_sectors"], use_container_width=True, hide_index=True)
-                    else:
-                        st.info("無下跌產業數據")
+            # 可展開的大盤細節與全產業輪動（預設收合，保留版面空間給 K 線與訊號）
+            if is_tw_market and (mkt_8.get("signals") or breadth is not None):
+                total_sec_cnt = (len(breadth['up_sectors']) + len(breadth['dn_sectors'])) if breadth else 0
+                with st.expander(f"🏭 展開大盤 8 大燈號明細 & 台股全產業輪動排行（共 {total_sec_cnt} 個產業）", expanded=False):
+                    if mkt_8.get("signals"):
+                        sig_html = " ｜ ".join([f"{'🔴' if ok else '⚪'} {name}" for name, ok in mkt_8["signals"]])
+                        st.markdown(f"**大盤 8 大方向燈號（5分K KD: K{mkt_8['k']} / D{mkt_8['d']}）：** {sig_html}")
+                    if breadth is not None:
+                        cs1, cs2 = st.columns(2)
+                        with cs1:
+                            st.markdown(f"##### 🔴 上漲產業別（共 {len(breadth['up_sectors'])} 個）")
+                            if not breadth["up_sectors"].empty:
+                                st.dataframe(breadth["up_sectors"], use_container_width=True, hide_index=True)
+                        with cs2:
+                            st.markdown(f"##### 🟢 下跌產業別（共 {len(breadth['dn_sectors'])} 個）")
+                            if not breadth["dn_sectors"].empty:
+                                st.dataframe(breadth["dn_sectors"], use_container_width=True, hide_index=True)
 
-        for warn in meta.get("safety_warnings", []):
-            st.warning(warn)
+            for warn in meta.get("safety_warnings", []):
+                st.warning(warn)
 
-        card_class = "diamond-bull" if p_info['side'] == "BULL" else ("diamond-bear" if p_info['side'] == "BEAR" else "diamond-neutral")
-        card_html = (
-            f"<div class='{card_class}'>"
-            f"<div class='diamond-title'>{p_info['strength_title']}</div>"
-            f"🎯 <b>操作區間參考：</b><code>{p_info['entry']}</code> ｜ "
-            f"✅ <b>動態停利目標：</b><code>{p_info['tp']}</code> ｜ "
-            f"🛑 <b>ATR 移動停損：</b><code>{p_info['sl']}</code> ｜ "
-            f"💰 <b>估值狀態：</b><code>{meta.get('pe_status', '')}</code>"
-            f"</div>"
-        )
-        st.markdown(card_html, unsafe_allow_html=True)
+            # 2. POPCO V2 核心多空與戴維斯雙擊結論卡
+            card_class = "diamond-bull" if p_info['side'] == "BULL" else ("diamond-bear" if p_info['side'] == "BEAR" else "diamond-neutral")
+            card_html = (
+                f"<div class='{card_class}'>"
+                f"<div class='diamond-title'>{p_info['strength_title']}</div>"
+                f"🎯 <b>操作區間參考：</b><code>{p_info['entry']}</code> ｜ "
+                f"✅ <b>動態停利目標：</b><code>{p_info['tp']}</code> ｜ "
+                f"🛑 <b>ATR 移動停損：</b><code>{p_info['sl']}</code> ｜ "
+                f"💎 <b>基本面與估值：</b><code>{meta.get('pe_status', '')}</code>"
+                f"</div>"
+            )
+            st.markdown(card_html, unsafe_allow_html=True)
 
-        kpi_html = (
-            f"<div class='kpi-grid'>"
-            f"<div class='kpi-card'><div class='kpi-label'>最新收盤 ({meta.get('latest_date', '')})</div><div class='kpi-val'>{last['Close']:.2f} <span style='color:{chg_color}; font-size:0.82rem;'>({chg_pct:+.2f}%)</span></div></div>"
-            f"<div class='kpi-card'><div class='kpi-label'>ST 多空共振 (10/50/100)</div><div class='kpi-val'>{cards['st']}</div></div>"
-            f"<div class='kpi-card'><div class='kpi-label'>Epanechnikov 核回歸</div><div class='kpi-val'>{cards['kernel']}</div></div>"
-            f"<div class='kpi-card'><div class='kpi-label'>轉折型態 & 均量比</div><div class='kpi-val'>{meta.get('rev_tag', '無')} ({meta.get('vol_ratio', 1.0)}x)</div></div>"
-            f"<div class='kpi-card'><div class='kpi-label'>LazyBear 擠壓動能</div><div class='kpi-val'>{cards['sqz']}</div></div>"
-            f"</div>"
-        )
-        st.markdown(kpi_html, unsafe_allow_html=True)
+            # 3. 五大核心指標快覽
+            kpi_html = (
+                f"<div class='kpi-grid'>"
+                f"<div class='kpi-card'><div class='kpi-label'>最新報價 ({meta.get('latest_date', '')})</div><div class='kpi-val'>{last['Close']:.2f} <span style='color:{chg_color}; font-size:0.82rem;'>({chg_pct:+.2f}%)</span></div></div>"
+                f"<div class='kpi-card'><div class='kpi-label'>ST 多空共振 (10/50/100)</div><div class='kpi-val'>{cards['st']}</div></div>"
+                f"<div class='kpi-card'><div class='kpi-label'>Epanechnikov 核回歸</div><div class='kpi-val'>{cards['kernel']}</div></div>"
+                f"<div class='kpi-card'><div class='kpi-label'>轉折型態 & 均量比</div><div class='kpi-val'>{meta.get('rev_tag', '無')} ({meta.get('vol_ratio', 1.0)}x)</div></div>"
+                f"<div class='kpi-card'><div class='kpi-label'>LazyBear 擠壓動能</div><div class='kpi-val'>{cards['sqz']}</div></div>"
+                f"</div>"
+            )
+            st.markdown(kpi_html, unsafe_allow_html=True)
 
-        col_u1, col_u2 = st.columns([1, 1.8])
-        with col_u1:
-            u_scores = meta.get("unified_scores", {})
-            if u_scores:
-                cats, vals = list(u_scores.keys()), list(u_scores.values())
-                line_c = '#e11d48' if p_info['side'] == "BULL" else ('#16a34a' if p_info['side'] == "BEAR" else '#64748b')
-                fill_c = 'rgba(225, 29, 72, 0.20)' if p_info['side'] == "BULL" else ('rgba(22, 163, 74, 0.20)' if p_info['side'] == "BEAR" else 'rgba(100, 116, 139, 0.20)')
-                radar_fig = go.Figure(data=go.Scatterpolar(r=vals + [vals[0]], theta=cats + [cats[0]], fill='toself', fillcolor=fill_c, line=dict(color=line_c, width=2.2)))
-                radar_fig.update_layout(polar=dict(radialaxis=dict(visible=True, range=[0, 100])), showlegend=False, height=265, margin=dict(l=35, r=35, t=35, b=20), title=dict(text=f"POPCO V2 六維度評分：{meta.get('unified_total', 0)} 分", font=dict(size=14)))
-                st.plotly_chart(radar_fig, use_container_width=True, config={"displayModeBar": False})
-        with col_u2:
-            st.markdown("#### 📋 POPCO V2 六維度與七大訊號解析總表")
-            st.dataframe(pd.DataFrame(meta['model_list']), use_container_width=True, hide_index=True)
+            # 4. TradingView Lightweight Charts 專業看盤主圖（置於視覺最核心位置）
+            chart_opts = {
+                "diamonds": show_diamonds, "st10": show_st10, "st50": show_st50,
+                "st100": show_st100, "kr": show_kr, "smc": show_smc_struct
+            }
+            lw_charts = _build_lightweight_charts(df, interval, smc_full, chart_opts)
+            renderLightweightCharts(lw_charts, key=f"tv_chart_{yf_symbol}_{interval}_{period}")
 
-        x_axis = df['Bar_Label']
-        fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[0.65, 0.13, 0.22], subplot_titles=(f"{display_label} ({yf_symbol}) - {interval_label}", "成交量", "Squeeze Momentum 擠壓動能"))
-        BULL_COLOR, BEAR_COLOR = '#ef5350', '#26a69a'
-        fig.add_trace(go.Candlestick(x=x_axis, open=df['Open'], high=df['High'], low=df['Low'], close=df['Close'], name="K線", increasing_line_color=BULL_COLOR, decreasing_line_color=BEAR_COLOR, increasing_fillcolor=BULL_COLOR, decreasing_fillcolor=BEAR_COLOR), row=1, col=1)
+            # 5. 六維度雷達圖與模型解析總表
+            col_u1, col_u2 = st.columns([1, 1.8])
+            with col_u1:
+                u_scores = meta.get("unified_scores", {})
+                if u_scores:
+                    cats, vals = list(u_scores.keys()), list(u_scores.values())
+                    line_c = '#e11d48' if p_info['side'] == "BULL" else ('#16a34a' if p_info['side'] == "BEAR" else '#64748b')
+                    fill_c = 'rgba(225, 29, 72, 0.20)' if p_info['side'] == "BULL" else ('rgba(22, 163, 74, 0.20)' if p_info['side'] == "BEAR" else 'rgba(100, 116, 139, 0.20)')
+                    radar_fig = go.Figure(data=go.Scatterpolar(r=vals + [vals[0]], theta=cats + [cats[0]], fill='toself', fillcolor=fill_c, line=dict(color=line_c, width=2.2)))
+                    radar_fig.update_layout(polar=dict(radialaxis=dict(visible=True, range=[0, 100])), showlegend=False, height=265, margin=dict(l=35, r=35, t=35, b=20), title=dict(text=f"POPCO V2 六維度評分：{meta.get('unified_total', 0)} 分", font=dict(size=14)))
+                    st.plotly_chart(radar_fig, use_container_width=True, config={"displayModeBar": False})
+            with col_u2:
+                st.markdown("#### 📋 POPCO V2 六維度與戴維斯雙擊解析總表")
+                st.dataframe(pd.DataFrame(meta['model_list']), use_container_width=True, hide_index=True)
+        else:
+            err = meta.get("error", "查無有效行情資料") if isinstance(meta, dict) else "查無有效行情資料"
+            st.warning(f"無法載入 `{st.session_state['active_query']}`：{err}")
 
-        if show_diamonds and 'Plot_Diamond' in df.columns:
-            bm, sm = df['Plot_Diamond'] > 0, df['Plot_Diamond'] < 0
-            if bm.any():
-                fig.add_trace(go.Scatter(x=x_axis[bm], y=df.loc[bm, 'Low'] * 0.992, mode='markers+text', text=[f"Lv.{int(v)}" for v in df.loc[bm, 'Plot_Diamond']], textposition='bottom center', textfont=dict(color='#e11d48', size=10), name='紅菱形(偏多)', marker=dict(symbol='diamond', size=11, color='#e11d48')), row=1, col=1)
-            if sm.any():
-                fig.add_trace(go.Scatter(x=x_axis[sm], y=df.loc[sm, 'High'] * 1.008, mode='markers+text', text=[f"Lv.{abs(int(v))}" for v in df.loc[sm, 'Plot_Diamond']], textposition='top center', textfont=dict(color='#16a34a', size=10), name='綠菱形(偏空)', marker=dict(symbol='diamond', size=11, color='#16a34a')), row=1, col=1)
-
-        if show_st10:
-            fig.add_trace(go.Scatter(x=x_axis, y=df['ST10_Up'], mode='lines', name='ST10 多', line=dict(color='#dc2626', width=1.8)), row=1, col=1)
-            fig.add_trace(go.Scatter(x=x_axis, y=df['ST10_Dn'], mode='lines', name='ST10 空', line=dict(color='#16a34a', width=1.8)), row=1, col=1)
-        if show_st50:
-            fig.add_trace(go.Scatter(x=x_axis, y=df['ST50_Up'], mode='lines', name='ST50 多', line=dict(color='#ea580c', width=2.2, dash='dash')), row=1, col=1)
-            fig.add_trace(go.Scatter(x=x_axis, y=df['ST50_Dn'], mode='lines', name='ST50 空', line=dict(color='#0d9488', width=2.2, dash='dash')), row=1, col=1)
-        if show_st100:
-            fig.add_trace(go.Scatter(x=x_axis, y=df['ST100_Up'], mode='lines', name='ST100 多', line=dict(color='#991b1b', width=2.6, dash='dot')), row=1, col=1)
-            fig.add_trace(go.Scatter(x=x_axis, y=df['ST100_Dn'], mode='lines', name='ST100 空', line=dict(color='#15803d', width=2.6, dash='dot')), row=1, col=1)
-        if show_kr:
-            fig.add_trace(go.Scatter(x=x_axis, y=df['Kernel_MA'], mode='lines', name='核回歸線', line=dict(color='#2563eb', width=2.4)), row=1, col=1)
-
-        if show_smc_struct:
-            for st_item in smc_full['structures']:
-                x0, x1 = x_axis.iloc[st_item['start_idx']], x_axis.iloc[st_item['end_idx']]
-                s_col = '#dc2626' if st_item['bias'] == 1 else '#16a34a'
-                fig.add_shape(type="line", x0=x0, y0=st_item['price'], x1=x1, y1=st_item['price'], line=dict(color=s_col, width=1.2, dash=('dash' if st_item['level'] == 'Internal' else 'solid')), row=1, col=1)
-                fig.add_annotation(x=x_axis.iloc[(st_item['start_idx'] + st_item['end_idx']) // 2], y=st_item['price'], text=st_item['tag'], showarrow=False, yshift=9 if st_item['bias'] == 1 else -9, font=dict(size=9, color=s_col), row=1, col=1)
-        if show_smc_ob:
-            for ob in smc_full['internal_obs'] + smc_full['swing_obs']:
-                fig.add_shape(type="rect", x0=x_axis.iloc[ob['start_idx']], y0=ob['bottom'], x1=x_axis.iloc[-1], y1=ob['top'], fillcolor=("rgba(239, 68, 68, 0.16)" if ob['bias'] == 1 else "rgba(22, 163, 74, 0.16)"), line=dict(color=("#ef4444" if ob['bias'] == 1 else "#16a34a"), width=1), layer="below", row=1, col=1)
-        if show_smc_fvg:
-            for fvg in smc_full['fvgs']:
-                fig.add_shape(type="rect", x0=x_axis.iloc[fvg['start_idx']], y0=fvg['bottom'], x1=x_axis.iloc[fvg['end_idx']], y1=fvg['top'], fillcolor=("rgba(244, 63, 94, 0.14)" if fvg['bias'] == 1 else "rgba(16, 185, 129, 0.14)"), line=dict(width=0), layer="below", row=1, col=1)
-        if show_smc_pd and smc_full['pd_zones']:
-            pdz = smc_full['pd_zones']
-            x0, x1 = x_axis.iloc[max(0, len(x_axis) - 40)], x_axis.iloc[-1]
-            fig.add_shape(type="rect", x0=x0, y0=pdz['premium_bottom'], x1=x1, y1=pdz['top'], fillcolor="rgba(22, 163, 74, 0.12)", line=dict(width=0), layer="below", row=1, col=1)
-            fig.add_shape(type="rect", x0=x0, y0=pdz['bottom'], x1=x1, y1=pdz['discount_top'], fillcolor="rgba(220, 38, 38, 0.12)", line=dict(width=0), layer="below", row=1, col=1)
-
-        fig.add_trace(go.Bar(x=x_axis, y=df['Volume'], name='成交量', marker_color=[BULL_COLOR if c >= o else BEAR_COLOR for c, o in zip(df['Close'], df['Open'])]), row=2, col=1)
-        fig.add_trace(go.Bar(x=x_axis, y=df['SQZ_Val'], name='SQZ動能', marker_color=df['SQZ_Color']), row=3, col=1)
-        fig.add_trace(go.Scatter(x=x_axis, y=np.zeros(len(df)), mode='markers', name='擠壓點', marker=dict(symbol='cross', size=5, color=df['SQZ_DotColor'])), row=3, col=1)
-        fig.update_xaxes(type='category', nticks=10)
-        fig.update_layout(template="plotly_white", xaxis_rangeslider_visible=False, height=740, dragmode="pan", hovermode="x unified", margin=dict(l=8, r=8, t=75, b=15), legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0, font=dict(size=10)))
-        st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": True, "displayModeBar": False})
-    else:
-        err = meta.get("error", "查無有效行情資料") if isinstance(meta, dict) else "查無有效行情資料"
-        st.warning(f"無法載入 `{st.session_state['active_query']}`：{err}")
+    render_war_room_live()
 
 with tab2:
-    st.subheader(f"⚡ {display_label} — AI 自由資金配置當沖回測（無 10 萬本金限制）")
+    st.subheader(f"⚡ {display_label} — AI 自由資金配置當沖回測（整張 1,000 股自動資金匹配）")
     c_bt1, c_bt2, c_bt3, c_bt4 = st.columns([1.4, 1, 1, 1])
     bt_mode_label = c_bt1.selectbox("模擬引擎模式", ["A. 真實歷史 5分K 順序撮合（無未來函數）", "B. 蒙地卡羅隨機路徑壓力測試"])
     bt_mode = "real_intraday" if bt_mode_label.startswith("A.") else "monte_carlo"
@@ -330,7 +407,7 @@ with tab2:
         yf_symbol, period=bt_period, daily_capital=0, trades_per_day=int(trades_per_day), fee_discount=fee_disc, mode=bt_mode
     )
     if trades_df is not None and not trades_df.empty and "錯誤" not in bt_sum:
-        st.info(f"🧠 **引擎模式**：{bt_sum.get('回測模式', '')} ｜ AI 依標的股價自由配置資金（平均單日配置 **{bt_sum.get('實際匹配本金', 0):,} 元**，無 10 萬上限阻擋）")
+        st.info(f"🧠 **引擎模式**：{bt_sum.get('回測模式', '')} ｜ AI 依標的股價自由配置資金（平均單日配置 **{bt_sum.get('實際匹配本金', 0):,} 元**）")
         s1, s2, s3, s4, s5 = st.columns(5)
         s1.metric("交易天數", f"{bt_sum['回測天數']} 天")
         s2.metric("累計成交筆數", f"{bt_sum['總模擬筆數']:,} 筆")
@@ -386,23 +463,3 @@ with tab4:
                 st.dataframe(sync_buy[disp_cols], use_container_width=True, hide_index=True)
     else:
         st.warning("目前無法取得上市櫃三大法人數據，請點擊上方「刷新法人資料」重試。")
-
-# --- 安全盤中自動刷新引擎（交易時段每 60 秒僅更新報價，不重複抓官方表） ---
-if auto_refresh:
-    now_tw = datetime.now(TW_TZ)
-    wd = now_tw.weekday()
-    hm = now_tw.hour * 100 + now_tw.minute
-    in_tw_session = is_tw_market and (wd < 5) and (900 <= hm <= 1335)
-    in_us_session = (not is_tw_market) and ((wd < 5 and hm >= 2130) or (1 <= wd <= 5 and hm <= 500))
-
-    if in_tw_session or in_us_session:
-        st.sidebar.success(f"🟢 盤中監控中（上次更新 {now_tw.strftime('%H:%M:%S')}，60 秒後自動更新報價）")
-        time.sleep(60)
-        try:
-            qd._cached_download_ohlcv.clear()
-            qe.get_market_8_signals.clear()
-        except Exception:
-            pass
-        st.rerun()
-    else:
-        st.sidebar.info(f"💤 目前為非交易時段（{now_tw.strftime('%H:%M')}），自動刷新已休眠以保護 IP。")
