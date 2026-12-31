@@ -1,7 +1,5 @@
-import time
 from datetime import datetime, timedelta, timezone
 import streamlit as st
-import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from streamlit_lightweight_charts import renderLightweightCharts
@@ -48,7 +46,7 @@ DEFAULT_WATCHLIST = [
 ]
 
 if "watchlist" not in st.session_state: st.session_state["watchlist"] = DEFAULT_WATCHLIST.copy()
-if "active_query_tw" not in st.session_state: st.session_state["active_query_tw"] = "3037 欣興"
+if "active_query_tw" not in st.session_state: st.session_state["active_query_tw"] = "2330 台積電"
 if "active_query_us" not in st.session_state: st.session_state["active_query_us"] = "NVDA 輝達"
 
 col_t1, col_t2 = st.columns([4.2, 1])
@@ -103,7 +101,6 @@ with st.sidebar:
             st.session_state[active_key] = lbl
             st.rerun()
 
-    # 每天自動抓出高機率上漲個股
     st.markdown(f"**🎯 每日高機率上漲潛力股（{'台股' if is_tw_mode else '美股'}）**")
     daily_picks = qd.get_daily_high_prob_picks(is_tw=is_tw_mode, top_n=5)
     for p_idx, pk in enumerate(daily_picks):
@@ -125,7 +122,7 @@ with st.sidebar:
                 st.rerun()
         with wc2:
             if st.button("🗑️", key=f"wl_del_{idx}_{item['code']}", help="刪除此自選"):
-                st.session_state["watchlist"].pop(idx)
+                st.session_state["watchlist"] = [w for w in st.session_state["watchlist"] if w["code"] != item["code"]]
                 st.rerun()
 
     st.divider()
