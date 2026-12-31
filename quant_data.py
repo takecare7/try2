@@ -41,24 +41,20 @@ def get_recent_trade_dates(n=10):
     cur = datetime.now(TW_TZ) - timedelta(days=1 if datetime.now(TW_TZ).hour < 9 else 0)
     dates = []
     while len(dates) < n:
-        if is_tw_trading_day(cur):
-            dates.append(cur.strftime("%Y-%m-%d"))
+        if is_tw_trading_day(cur): dates.append(cur.strftime("%Y-%m-%d"))
         cur -= timedelta(days=1)
     return dates
 
 def clear_all_market_caches():
-    try:
-        st.cache_data.clear()
-    except Exception:
-        pass
+    try: st.cache_data.clear()
+    except Exception: pass
     for k in [k for k in st.session_state.keys() if k.startswith(("cache_df_", "cache_model_", "cache_inst_"))]:
         del st.session_state[k]
 
 def format_sym_name(tk):
     cid = str(tk).replace(".TW", "").replace(".TWO", "").strip()
     for lbl, sym in _load_tw_market_directory().items():
-        if sym == tk or lbl.startswith(f"{cid} "):
-            return lbl
+        if sym == tk or lbl.startswith(f"{cid} "): return lbl
     return next((f"{v} {k}" for k, v in US_CN_ALIAS.items() if v == tk.upper()), cid)
 
 @st.cache_data(ttl=43200, show_spinner=False)
@@ -71,10 +67,8 @@ def _load_tw_market_directory():
             if isinstance(res, list):
                 for r in res:
                     c, n = str(r.get(ck, "")).strip(), str(r.get(nk, "")).strip()
-                    if c and n:
-                        local_d[f"{c} {n}"] = f"{c}.{suf}"
-        except Exception:
-            pass
+                    if c and n: local_d[f"{c} {n}"] = f"{c}.{suf}"
+        except Exception: pass
         return local_d
     with ThreadPoolExecutor(max_workers=2) as ex:
         d.update(ex.submit(_fetch_dir, f"{H_OPEN}/exchangeReport/STOCK_DAY_ALL", "TW", "Code", "Name").result())
@@ -85,49 +79,36 @@ def _load_tw_market_directory():
 
 def resolve_free_query(user_input, force_market=None):
     q = str(user_input).strip()
-    if not q:
-        return ("NVDA 輝達", "NVDA") if force_market == "US" else ("3037 欣興", "3037.TW")
-    if q in US_CN_ALIAS:
-        return f"{US_CN_ALIAS[q]} {q}", US_CN_ALIAS[q]
+    if not q: return ("NVDA 輝達", "NVDA") if force_market == "US" else ("3037 欣興", "3037.TW")
+    if q in US_CN_ALIAS: return f"{US_CN_ALIAS[q]} {q}", US_CN_ALIAS[q]
     if force_market != "US":
         d = _load_tw_market_directory()
-        if q in d:
-            return q, d[q]
+        if q in d: return q, d[q]
         m = [k for k in d if q.upper() in k.upper()]
         if m:
             ex = [x for x in m if x.split(" ", 1)[-1] == q or x.split(" ", 1)[0] == q.upper()]
             pk = ex[0] if ex else sorted(m, key=lambda x: (not x.startswith(q), len(x)))[0]
             return pk, d[pk]
     tok = q.split()[0].upper()
-    if tok.isdigit() and 4 <= len(tok) <= 6:
-        return f"{tok} 台股", f"{tok}.TW"
-    if tok.replace("-", "").isalpha() and 1 <= len(tok) <= 6:
-        return f"{tok} (美股/ETF)", tok
+    if tok.isdigit() and 4 <= len(tok) <= 6: return f"{tok} 台股", f"{tok}.TW"
+    if tok.replace("-", "").isalpha() and 1 <= len(tok) <= 6: return f"{tok} (美股/ETF)", tok
     return q, tok
 
 def _parse_float(val):
     s = str(val).replace(",", "").replace("+", "").replace("X", "").replace("＊", "").strip()
-    if s in ("", "--", "---", "None", "nan", "NaN"):
-        return 0.0
-    try:
-        return float(s)
-    except Exception:
-        return 0.0
+    try: return 0.0 if s in ("", "--", "---", "None", "nan", "NaN") else float(s)
+    except Exception: return 0.0
 
 def _sanitize_ohlcv_df(df):
-    if df is None or df.empty:
-        return pd.DataFrame()
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
+    if df is None or df.empty: return pd.DataFrame()
+    if isinstance(df.columns, pd.MultiIndex): df.columns = df.columns.get_level_values(0)
     for c in ["Open", "High", "Low", "Close", "Volume"]:
-        if c not in df.columns:
-            return pd.DataFrame()
+        if c not in df.columns: return pd.DataFrame()
         df[c] = pd.to_numeric(df[c], errors="coerce")
     df = df.dropna(subset=["Open", "High", "Low", "Close"]).copy()
     df = df[df["Close"] > 0]
     df["Volume"] = df["Volume"].fillna(0.0)
-    if df.index.tz is not None:
-        df.index = df.index.tz_convert("Asia/Taipei").tz_localize(None)
+    if df.index.tz is not None: df.index = df.index.tz_convert("Asia/Taipei").tz_localize(None)
     return df[~df.index.duplicated(keep="last")].sort_index()
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -142,30 +123,25 @@ def _cached_download_intraday(cand, period="5d", interval="15m"):
 def _patch_latest_day_from_intraday(daily_df, cand):
     try:
         intra = _cached_download_intraday(cand, "5d", "5m")
-        if intra is None or intra.empty:
-            return daily_df, False
+        if intra is None or intra.empty: return daily_df, False
         intra = intra.copy()
         intra["day_dt"] = pd.to_datetime(intra.index.strftime("%Y-%m-%d"))
         agg = intra.groupby("day_dt").agg({"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"})
-        if agg.empty:
-            return daily_df, False
+        if agg.empty: return daily_df, False
         comb = daily_df.copy() if (daily_df is not None and not daily_df.empty) else pd.DataFrame()
-        if not comb.empty:
-            comb.index = pd.to_datetime(comb.index.strftime("%Y-%m-%d"))
+        if not comb.empty: comb.index = pd.to_datetime(comb.index.strftime("%Y-%m-%d"))
         patched = False
         for d_idx, row in agg.iterrows():
             if row["Close"] > 0 and (comb.empty or d_idx >= comb.index.max()):
                 comb.loc[d_idx, ["Open", "High", "Low", "Close", "Volume"]] = [float(row["Open"]), float(row["High"]), float(row["Low"]), float(row["Close"]), float(row["Volume"])]
                 patched = True
         return _sanitize_ohlcv_df(comb), patched
-    except Exception:
-        return daily_df, False
+    except Exception: return daily_df, False
 
 @st.cache_data(ttl=30, show_spinner=False)
 def _fetch_tw_latest_snapshot(target_date_str=""):
     h, snap = {"User-Agent": "Mozilla/5.0"}, {}
     use_dt = target_date_str or get_recent_trade_dates(1)[0]
-    ymd = use_dt.replace("-", "")
     def _get_twse_open():
         m = {}
         try:
@@ -174,10 +150,8 @@ def _fetch_tw_latest_snapshot(target_date_str=""):
                 for it in res:
                     c, rd, cl = str(it.get("Code", "")).strip(), str(it.get("Date", "")).strip(), _parse_float(it.get("ClosingPrice"))
                     dt_s = f"{int(rd[:3])+1911}-{rd[3:5]}-{rd[5:7]}" if (len(rd) == 7 and rd.isdigit()) else use_dt
-                    if c and cl > 0:
-                        m[c] = {"dt": dt_s, "Open": _parse_float(it.get("OpeningPrice")) or cl, "High": _parse_float(it.get("HighestPrice")) or cl, "Low": _parse_float(it.get("LowestPrice")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradeVolume")), "is_otc": False, "chg": _parse_float(it.get("Change"))}
-        except Exception:
-            pass
+                    if c and cl > 0: m[c] = {"dt": dt_s, "Open": _parse_float(it.get("OpeningPrice")) or cl, "High": _parse_float(it.get("HighestPrice")) or cl, "Low": _parse_float(it.get("LowestPrice")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradeVolume")), "is_otc": False, "chg": _parse_float(it.get("Change"))}
+        except Exception: pass
         return m
     def _get_tpex_open():
         m = {}
@@ -187,41 +161,12 @@ def _fetch_tw_latest_snapshot(target_date_str=""):
                 for it in res2:
                     c, rd, cl = str(it.get("SecuritiesCompanyCode", "")).strip(), str(it.get("Date", "")).strip(), _parse_float(it.get("Close"))
                     dt_s = f"{int(rd[:3])+1911}-{rd[3:5]}-{rd[5:7]}" if (len(rd) == 7 and rd.isdigit()) else use_dt
-                    if c and cl > 0:
-                        m[c] = {"dt": dt_s, "Open": _parse_float(it.get("Open")) or cl, "High": _parse_float(it.get("High")) or cl, "Low": _parse_float(it.get("Low")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradingShares")), "is_otc": True, "chg": _parse_float(it.get("Change"))}
-        except Exception:
-            pass
+                    if c and cl > 0: m[c] = {"dt": dt_s, "Open": _parse_float(it.get("Open")) or cl, "High": _parse_float(it.get("High")) or cl, "Low": _parse_float(it.get("Low")) or cl, "Close": cl, "Volume": _parse_float(it.get("TradingShares")), "is_otc": True, "chg": _parse_float(it.get("Change"))}
+        except Exception: pass
         return m
     with ThreadPoolExecutor(max_workers=2) as ex:
-        tw_res = ex.submit(_get_twse_open).result()
-        otc_res = ex.submit(_get_tpex_open).result()
-        snap.update(tw_res); snap.update(otc_res)
-    if len(tw_res) < 900:
-        try:
-            r_mi = requests.get(f"{H_TWSE}/rwd/zh/afterTrading/MI_INDEX?date={ymd}&type=ALLBUT0999&response=json", headers=h, timeout=8, verify=False).json()
-            for tbl in r_mi.get("tables", []):
-                fields = tbl.get("fields", [])
-                if "證券代號" in fields and "收盤價" in fields:
-                    i_c, i_v, i_o, i_h, i_l, i_cl, i_dir, i_diff = fields.index("證券代號"), fields.index("成交股數"), fields.index("開盤價"), fields.index("最高價"), fields.index("最低價"), fields.index("收盤價"), fields.index("漲跌(+/-)"), fields.index("漲跌價差")
-                    for row in tbl.get("data", []):
-                        c, cl = str(row[i_c]).strip(), _parse_float(row[i_cl])
-                        if c and cl > 0 and c not in snap:
-                            sign = -1.0 if "-" in str(row[i_dir]) else 1.0
-                            snap[c] = {"dt": use_dt, "Open": _parse_float(row[i_o]) or cl, "High": _parse_float(row[i_h]) or cl, "Low": _parse_float(row[i_l]) or cl, "Close": cl, "Volume": _parse_float(row[i_v]), "is_otc": False, "chg": sign * _parse_float(row[i_diff])}
-        except Exception:
-            pass
-    if len(otc_res) < 700:
-        try:
-            dt_obj = pd.to_datetime(use_dt)
-            roc_d = f"{dt_obj.year-1911}/{dt_obj.strftime('%m/%d')}"
-            r_otc2 = requests.get(f"{H_TPEX}/web/stock/aftertrading/otc_quotes_no1430/stk_wn1430_result.php?l=zh-tw&o=json&d={roc_d}&se=EW", headers=h, timeout=8, verify=False).json()
-            for row in (r_otc2.get("aaData") or r_otc2.get("tables", [{}])[0].get("data", [])):
-                if len(row) >= 8:
-                    c, cl = str(row[0]).strip(), _parse_float(row[2])
-                    if c and cl > 0 and c not in snap:
-                        snap[c] = {"dt": use_dt, "Open": _parse_float(row[4]) or cl, "High": _parse_float(row[5]) or cl, "Low": _parse_float(row[6]) or cl, "Close": cl, "Volume": _parse_float(row[7]), "is_otc": True, "chg": _parse_float(row[3])}
-        except Exception:
-            pass
+        snap.update(ex.submit(_get_twse_open).result())
+        snap.update(ex.submit(_get_tpex_open).result())
     return snap
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -238,31 +183,25 @@ def _fetch_tw_official_daily(cid, is_otc=False, months=2):
                 pts, vals = str(d[0]).strip().replace("＊", "").split("/"), [str(d[i]).replace(",", "").strip() for i in (3, 4, 5, 6)]
                 if len(pts) == 3 and "--" not in vals:
                     o, hi, lo, cl = map(float, vals)
-                    if cl > 0:
-                        local_rows.append({"dt": pd.to_datetime(f"{int(pts[0])+1911}-{pts[1].zfill(2)}-{pts[2].zfill(2)}"), "Open": o, "High": hi, "Low": lo, "Close": cl, "Volume": _parse_float(d[1]) * (1000.0 if is_otc else 1.0)})
-        except Exception:
-            pass
+                    if cl > 0: local_rows.append({"dt": pd.to_datetime(f"{int(pts[0])+1911}-{pts[1].zfill(2)}-{pts[2].zfill(2)}"), "Open": o, "High": hi, "Low": lo, "Close": cl, "Volume": _parse_float(d[1]) * (1000.0 if is_otc else 1.0)})
+        except Exception: pass
         return local_rows
     with ThreadPoolExecutor(max_workers=months) as ex:
-        for res_list in ex.map(_get_month, range(months)):
-            rows.extend(res_list)
+        for res_list in ex.map(_get_month, range(months)): rows.extend(res_list)
     return pd.DataFrame(rows).drop_duplicates("dt").sort_values("dt").set_index("dt") if rows else pd.DataFrame()
 
 def _merge_tw_daily(yf_df, cid, cand, is_otc=False):
     src = ["Yahoo Finance"]
     comb, patched = _patch_latest_day_from_intraday(yf_df, cand)
-    if patched:
-        src.append("盤中即時聚合")
+    if patched: src.append("盤中即時聚合")
     if comb.empty or (datetime.now(TW_TZ).date() - comb.index.max().date()).days >= 2:
         off = _fetch_tw_official_daily(cid, is_otc, 2)
-        if off.empty:
-            off = _fetch_tw_official_daily(cid, not is_otc, 2)
+        if off.empty: off = _fetch_tw_official_daily(cid, not is_otc, 2)
         if not off.empty:
             src.append("官方日線")
             comb = off.copy() if comb.empty else comb.combine_first(off)
             for idx in off.index:
-                if idx >= comb.index.max():
-                    comb.loc[idx] = off.loc[idx]
+                if idx >= comb.index.max(): comb.loc[idx] = off.loc[idx]
     snap = _fetch_tw_latest_snapshot().get(cid)
     if snap and snap.get("Close", 0) > 0:
         sdt = pd.to_datetime(snap["dt"])
@@ -286,11 +225,9 @@ def fetch_history_raw(symbol, interval="1d", start_d=None, end_d=None, period="6
                 df = df.reset_index()
                 df["dt"] = pd.to_datetime(df[df.columns[0]])
                 df["date"] = df["dt"].dt.strftime("%Y-%m-%d" if interval in ["1d", "1wk"] else "%Y-%m-%d %H:%M")
-                for col in ["Open", "High", "Low", "Close", "Volume"]:
-                    df[col.lower()] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+                for col in ["Open", "High", "Low", "Close", "Volume"]: df[col.lower()] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
                 return df[["dt", "date", "open", "high", "low", "close", "volume", "Open", "High", "Low", "Close", "Volume"]], ("TW" if is_tw else "US"), cand
-        except Exception:
-            pass
+        except Exception: pass
     return pd.DataFrame(), ("TW" if is_tw else "US"), tk
 
 def fetch_twse_all_liquid(max_price=9999.0, top_n=80):
@@ -309,10 +246,8 @@ def _fetch_tw_valuation_table():
             if isinstance(res, list):
                 for it in res:
                     c = str(it.get("Code", "")).strip()
-                    if c:
-                        m[c] = {"pe": _parse_float(it.get("PEratio")), "dy": _parse_float(it.get("DividendYield")), "pb": _parse_float(it.get("PBratio"))}
-        except Exception:
-            pass
+                    if c: m[c] = {"pe": _parse_float(it.get("PEratio")), "dy": _parse_float(it.get("DividendYield")), "pb": _parse_float(it.get("PBratio"))}
+        except Exception: pass
         return m
     def _get_tpex_per():
         m = {}
@@ -321,10 +256,8 @@ def _fetch_tw_valuation_table():
             if isinstance(res, list):
                 for it in res:
                     c = str(it.get("SecuritiesCompanyCode", "")).strip()
-                    if c:
-                        m[c] = {"pe": _parse_float(it.get("PriceEarningRatio")), "dy": _parse_float(it.get("YieldRatio")), "pb": _parse_float(it.get("PriceBookRatio"))}
-        except Exception:
-            pass
+                    if c: m[c] = {"pe": _parse_float(it.get("PriceEarningRatio")), "dy": _parse_float(it.get("YieldRatio")), "pb": _parse_float(it.get("PriceBookRatio"))}
+        except Exception: pass
         return m
     with ThreadPoolExecutor(max_workers=2) as ex:
         val_map.update(ex.submit(_get_twse_bwibbu).result())
@@ -338,34 +271,23 @@ def fetch_fundamental_davis_metrics(cid, is_tw=True, close_price=0.0):
         v = _fetch_tw_valuation_table().get(cid)
         if v:
             info.update({"pe": v["pe"], "dy": v["dy"], "pb": v["pb"]})
-            if v["pe"] > 0 and close_price > 0:
-                info["eps_ttm"] = round(close_price / v["pe"], 2)
+            if v["pe"] > 0 and close_price > 0: info["eps_ttm"] = round(close_price / v["pe"], 2)
     try:
         y_info = yf.Ticker(f"{cid}.TW" if is_tw else cid).info
         if y_info:
-            if info["pe"] <= 0:
-                info["pe"] = float(y_info.get("trailingPE") or y_info.get("forwardPE") or 0.0)
-            if info["eps_ttm"] <= 0:
-                info["eps_ttm"] = float(y_info.get("trailingEps") or 0.0)
-            if info["dy"] <= 0 and y_info.get("dividendYield"):
-                info["dy"] = round(float(y_info["dividendYield"]) * 100.0, 2)
+            if info["pe"] <= 0: info["pe"] = float(y_info.get("trailingPE") or y_info.get("forwardPE") or 0.0)
+            if info["eps_ttm"] <= 0: info["eps_ttm"] = float(y_info.get("trailingEps") or 0.0)
+            if info["dy"] <= 0 and y_info.get("dividendYield"): info["dy"] = round(float(y_info["dividendYield"]) * 100.0, 2)
             info["rev_yoy"] = round(float(y_info.get("revenueGrowth") or 0.0) * 100.0, 1)
             info["earn_growth"] = round(float(y_info.get("earningsGrowth") or 0.0) * 100.0, 1)
-    except Exception:
-        pass
+    except Exception: pass
     score, tags, pe = 55, [], info["pe"]
-    if 6.0 <= pe <= 18.0:
-        score += 18; tags.append(f"低PE({pe:.1f}x)")
-    elif 18.0 < pe <= 28.0:
-        score += 10; tags.append(f"合理PE({pe:.1f}x)")
-    elif pe > 45.0:
-        score -= 10; tags.append(f"高估值({pe:.1f}x)")
-    if info["rev_yoy"] > 10.0 or info["earn_growth"] > 15.0:
-        score += 15; tags.append("獲利成長")
-    elif info["rev_yoy"] > 0:
-        score += 7
-    if info["dy"] >= 4.0:
-        score += 8; tags.append(f"高殖息({info['dy']:.1f}%)")
+    if 6.0 <= pe <= 18.0: score += 18; tags.append(f"低PE({pe:.1f}x)")
+    elif 18.0 < pe <= 28.0: score += 10; tags.append(f"合理PE({pe:.1f}x)")
+    elif pe > 45.0: score -= 10; tags.append(f"高估值({pe:.1f}x)")
+    if info["rev_yoy"] > 10.0 or info["earn_growth"] > 15.0: score += 15; tags.append("獲利成長")
+    elif info["rev_yoy"] > 0: score += 7
+    if info["dy"] >= 4.0: score += 8; tags.append(f"高殖息({info['dy']:.1f}%)")
     info["davis_score"] = int(np.clip(score, 25, 98))
     info["davis_tag"] = ("🔥 戴維斯雙擊潛力 (" + "/".join(tags[:2]) + ")") if score >= 80 else ("｜".join(tags[:2]) if tags else "估值中性")
     return info
@@ -376,10 +298,8 @@ def _get_twii_daily_pct():
         idx_df = _cached_download_intraday("^TWII", "5d", "1d")
         if idx_df is not None and len(idx_df) >= 2:
             c0, c1 = float(idx_df["Close"].iloc[-2]), float(idx_df["Close"].iloc[-1])
-            if c0 > 0:
-                return (c1 - c0) / c0 * 100.0
-    except Exception:
-        pass
+            if c0 > 0: return (c1 - c0) / c0 * 100.0
+    except Exception: pass
     return 0.0
 
 def calc_epanechnikov_kernel(series, bandwidth=14):
@@ -415,8 +335,7 @@ def calc_sqzmom_lb(df, length=20, lengthKC=20, multKC=1.5):
         if not np.isnan(y).any():
             m, b = np.polyfit(x, y, 1)
             val[i] = m * (lengthKC - 1) + b
-    vs = pd.Series(val, index=df.index)
-    pvs = vs.shift(1).fillna(0)
+    vs, pvs = pd.Series(val, index=df.index), pd.Series(val, index=df.index).shift(1).fillna(0)
     return vs, ['#22c55e' if (v > 0 and v > pv) else ('#15803d' if v > 0 else ('#ef4444' if v < pv else '#991b1b')) for v, pv in zip(vs, pvs)], ['#0f172a' if on else ('#94a3b8' if off else '#3b82f6') for on, off in zip(sqzOn, sqzOff)], sqzOn
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -424,8 +343,7 @@ def fetch_institutional_data():
     h, tw_now, frames, d_back = {"User-Agent": "Mozilla/5.0"}, datetime.now(TW_TZ), [], 0
     while len(frames) < 6 and d_back < 18:
         dt = tw_now - timedelta(days=d_back); d_back += 1
-        if not is_tw_trading_day(dt):
-            continue
+        if not is_tw_trading_day(dt): continue
         ymd, roc, day_list = dt.strftime("%Y%m%d"), f"{dt.year-1911}/{dt.strftime('%m/%d')}", []
         def _get_twse_t86():
             try:
@@ -435,8 +353,7 @@ def fetch_institutional_data():
                     lot = lambda kws: (pd.to_numeric(df[[c for c in df.columns if all(k in c for k in kws)][0]].astype(str).str.replace(",", ""), errors="coerce").fillna(0) / 1000).round(1) if [c for c in df.columns if all(k in c for k in kws)] else pd.Series(0.0, index=df.index)
                     fn, tn, dn = lot(["外陸資買賣超股數"]), lot(["投信買賣超股數"]), lot(["自營商買賣超股數"])
                     return pd.DataFrame({"證券代號": df["證券代號"].astype(str).str.strip(), "證券名稱": df["證券名稱"].astype(str).str.strip(), "市場別": "上市", "外資張數": fn, "投信張數": tn, "自營商張數": dn, "法人合計張數": (fn + tn + dn).round(1), "資料日期": dt.strftime("%Y-%m-%d")})
-            except Exception:
-                pass
+            except Exception: pass
             return pd.DataFrame()
         def _get_tpex_3insti():
             try:
@@ -447,19 +364,15 @@ def fetch_institutional_data():
                         tl = lambda idx: round(float(str(row[idx]).replace(",", "")) / 1000.0, 1) if len(row) > idx else 0.0
                         fn, tn, dn = (tl(10), tl(13), tl(20)) if len(row) >= 24 else (tl(4), tl(10), round(tl(11) + tl(14), 1))
                         rows2.append({"證券代號": str(row[0]).strip(), "證券名稱": str(row[1]).strip(), "市場別": "上櫃", "外資張數": fn, "投信張數": tn, "自營商張數": dn, "法人合計張數": round(fn + tn + dn, 1), "資料日期": dt.strftime("%Y-%m-%d")})
-                if rows2:
-                    return pd.DataFrame(rows2)
-            except Exception:
-                pass
+                if rows2: return pd.DataFrame(rows2)
+            except Exception: pass
             return pd.DataFrame()
         with ThreadPoolExecutor(max_workers=2) as ex:
             df1, df2 = ex.submit(_get_twse_t86).result(), ex.submit(_get_tpex_3insti).result()
             if not df1.empty: day_list.append(df1)
             if not df2.empty: day_list.append(df2)
-        if day_list:
-            frames.append(pd.concat(day_list, ignore_index=True))
-    if not frames:
-        return pd.DataFrame()
+        if day_list: frames.append(pd.concat(day_list, ignore_index=True))
+    if not frames: return pd.DataFrame()
     latest, hist = frames[0].copy(), pd.concat(frames, ignore_index=True)
     ud = sorted(hist["資料日期"].unique(), reverse=True)
     latest = latest.merge(hist[hist["資料日期"].isin(ud[:5])].groupby("證券代號")["法人合計張數"].sum().round(1).rename("近5日法人合計"), on="證券代號", how="left").merge(hist[hist["資料日期"].isin(ud[:20])].groupby("證券代號")["法人合計張數"].sum().round(1).rename("近20日法人合計"), on="證券代號", how="left")
@@ -472,26 +385,17 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
         is_tw = str(yf_symbol).endswith((".TW", ".TWO")) or str(yf_symbol).isdigit()
         cid = str(yf_symbol).replace(".TW", "").replace(".TWO", "").strip()
         used_cand = yf_symbol
-        if interval == "1d":
-            df = _cached_download_history_daily(used_cand, vp)
-            if (df is None or len(df) < 12) and is_tw:
-                used_cand = f"{cid}.TWO" if str(yf_symbol).endswith(".TW") else f"{cid}.TW"
-                df = _cached_download_history_daily(used_cand, vp)
-        else:
-            df = _cached_download_intraday(used_cand, vp, interval)
-            if (df is None or len(df) < 12) and is_tw:
-                used_cand = f"{cid}.TWO" if str(yf_symbol).endswith(".TW") else f"{cid}.TW"
-                df = _cached_download_intraday(used_cand, vp, interval)
+        df = _cached_download_history_daily(used_cand, vp) if interval == "1d" else _cached_download_intraday(used_cand, vp, interval)
+        if (df is None or len(df) < 12) and is_tw:
+            used_cand = f"{cid}.TWO" if str(yf_symbol).endswith(".TW") else f"{cid}.TW"
+            df = _cached_download_history_daily(used_cand, vp) if interval == "1d" else _cached_download_intraday(used_cand, vp, interval)
         sync_src = "Yahoo Finance"
         if interval == "1d":
-            if is_tw:
-                df, sync_src = _merge_tw_daily(df, cid, used_cand, used_cand.endswith(".TWO"))
+            if is_tw: df, sync_src = _merge_tw_daily(df, cid, used_cand, used_cand.endswith(".TWO"))
             else:
                 df, patched = _patch_latest_day_from_intraday(df, used_cand)
-                if patched:
-                    sync_src = "Yahoo Finance + 盤中分K聚合"
-        if df is None or len(df) < 12:
-            return None, {"error": f"無法取得 {yf_symbol} 有效行情"}
+                if patched: sync_src = "Yahoo Finance + 盤中分K聚合"
+        if df is None or len(df) < 12: return None, {"error": f"無法取得 {yf_symbol} 有效行情"}
         last_d = pd.to_datetime(df.index[-1]).strftime("%Y-%m-%d")
         df['Bar_Label'] = df.index.strftime("%m/%d %H:%M" if interval != "1d" else "%Y-%m-%d")
         df['Kernel_MA'], df['Kernel_Bull'] = calc_epanechnikov_kernel(df['Close'], 14)
@@ -528,10 +432,8 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
             m7 = 0.45 if (i == n - 1 and fund_info["davis_score"] >= 80) else 0.0
             net = m1 + m2 + m3 + m4 + m5 + m6 + m7
             lvl = 0 if abs(net) < 0.45 else (int(np.clip(round(net / 1.25), 1, 5)) if net > 0 else -int(np.clip(round(abs(net) / 1.25), 1, 5)))
-            if (lu_i or strong_break) and lvl < 4:
-                lvl = 4 if lu_i else max(lvl, 3)
-            elif ld_i and lvl > -4:
-                lvl = -4
+            if (lu_i or strong_break) and lvl < 4: lvl = 4 if lu_i else max(lvl, 3)
+            elif ld_i and lvl > -4: lvl = -4
             dlvl[i] = lvl
         df['Diamond_Lvl'] = dlvl
         df['Plot_Diamond'] = [dlvl[i] if (i == n - 1 or (i > 0 and dlvl[i] != 0 and ((dlvl[i] > 0) != (dlvl[i - 1] > 0) or abs(dlvl[i]) == 5))) else 0 for i in range(n)]
@@ -541,10 +443,8 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
             vr_i = float(df['Volume'].iloc[i]) / max(float(vol_ma5.iloc[i]), 1.0)
             sqz_up = (float(df['SQZ_Val'].iloc[i]) > 0 and float(df['SQZ_Val'].iloc[i - 1]) <= 0)
             sqz_dn = (float(df['SQZ_Val'].iloc[i]) < 0 and float(df['SQZ_Val'].iloc[i - 1]) >= 0)
-            if (prev_dl <= 0 and cur_dl >= 2) or (sqz_up and vr_i >= 1.15 and cur_dl > 0) or (pct_s.iloc[i] >= 5.5 and vr_i >= 1.2):
-                rocket_sig[i] = 1
-            elif (prev_dl >= 0 and cur_dl <= -2) or (sqz_dn and cur_dl < 0) or (pct_s.iloc[i] <= -5.0 and vr_i >= 1.2):
-                rocket_sig[i] = -1
+            if (prev_dl <= 0 and cur_dl >= 2) or (sqz_up and vr_i >= 1.15 and cur_dl > 0) or (pct_s.iloc[i] >= 5.5 and vr_i >= 1.2): rocket_sig[i] = 1
+            elif (prev_dl >= 0 and cur_dl <= -2) or (sqz_dn and cur_dl < 0) or (pct_s.iloc[i] <= -5.0 and vr_i >= 1.2): rocket_sig[i] = -1
         df['Rocket_Signal'] = rocket_sig
         last, prev_c = df.iloc[-1], float(df['Close'].iloc[-2])
         close, last_pct = float(last['Close']), ((float(last['Close']) - prev_c) / prev_c * 100.0) if prev_c > 0 else 0.0
@@ -604,8 +504,7 @@ def fetch_market_breadth_and_sectors(date_str):
                 for it in res:
                     c = str(it.get("公司代號", "")).strip()
                     if c: m[c] = SECTOR_MAP.get(str(it.get("產業別", "")).strip().zfill(2), "其他電子/傳產")
-        except Exception:
-            pass
+        except Exception: pass
         return m
     def _get_tpex_sec():
         m = {}
@@ -616,15 +515,13 @@ def fetch_market_breadth_and_sectors(date_str):
                     c = str(it.get("SecuritiesCompanyCode") or it.get("公司代號", "")).strip()
                     sc = str(it.get("SecuritiesIndustryCode") or it.get("產業別", "")).strip().zfill(2)
                     if c: m[c] = SECTOR_MAP.get(sc, "上櫃電子/生技")
-        except Exception:
-            pass
+        except Exception: pass
         return m
     with ThreadPoolExecutor(max_workers=2) as ex:
         code_sec.update(ex.submit(_get_twse_sec).result())
         code_sec.update(ex.submit(_get_tpex_sec).result())
     for c, v in snap.items():
-        if len(c) != 4 or not c.isdigit() or c.startswith("00"):
-            continue
+        if len(c) != 4 or not c.isdigit() or c.startswith("00"): continue
         actual_d = v.get("dt", actual_d)
         cl, chg = v["Close"], v.get("chg", 0.0)
         prev = cl - chg
@@ -654,8 +551,9 @@ def get_dual_model_potential_sectors(breadth=None):
     if breadth and isinstance(breadth.get("up_sectors"), pd.DataFrame) and not breadth["up_sectors"].empty:
         for _, r in breadth["up_sectors"].iterrows():
             up_map[str(r["產業別"])] = f"今日均漲 {r['平均漲跌(%)']:+.2f}% ({r['上漲家數']}家紅盤)"
-    rows = [
+    return pd.DataFrame([
         {"潛力產業別": "🧬 生技醫療與新藥 / CDMO", "即時盤面與 POPCO V2 訊號": up_map.get("生技醫療", "資金避風港特徵明顯，底部出量站上核回歸線"), "四大基本面量化評析 (低PE/防禦)": "評價處於歷史低檔，不受關稅與晶片管制衝擊，具備剛性需求與低基期補漲空間。", "代表追蹤標的": "美時 (1795)、藥華藥 (6446)、保瑞 (6472)、美股 LLY"},
         {"潛力產業別": "⚡ 電子零組件 / AI 電源與重電", "即時盤面與 POPCO V2 訊號": up_map.get("電子零組件", "Supertrend 短中線翻多，SQZ 擠壓動能由負轉正"), "四大基本面量化評析 (低PE/成長)": "資料中心電力架構升級，部分個股修正後 PE 回落至 10x~14x 合理安全區，獲利能見度高。", "代表追蹤標的": "台達電 (2308)、欣興 (3037)、華城 (1519)、美股 ETN"},
         {"潛力產業別": "🤖 電機機械 / 機器人與邊緣 AI", "即時盤面與 POPCO V2 訊號": up_map.get("電機機械", "突破短線整理區間，均量比放大，菱形多頭訊號湧現"), "四大基本面量化評析 (訂單能見度)": "迎來機器人商業化放量與轉單效應，在手訂單明確、毛利率具三率三升潛力。", "代表追蹤標的": "上銀 (2049)、所羅門 (2359)、研華 (2395)、美股 ISRG"},
-        {"潛力產業別": "🏦 金融保險與高殖利率傳產", "即時盤面與 POPCO V2 訊號": up_map.get("金融保險", "投信與防禦資金穩健進駐，沿核回歸線緩步墊高"), "四大基本面量化評析 (低PE ~10.1x)": "本益比普遍落在 9.5x~11.5x 低估值區間，具備高現金殖
+        {"潛力產業別": "🏦 金融保險與高殖利率傳產", "即時盤面與 POPCO V2 訊號": up_map.get("金融保險", "投信與防禦資金穩健進駐，沿核回歸線緩步墊高"), "四大基本面量化評析 (低PE ~10.1x)": "本益比普遍落在 9.5x~11.5x 低估值區間，具備高現金殖利率與下檔防禦護城河。", "代表追蹤標的": "富邦金 (2881)、國泰金 (2882)、長榮 (2603)"}
+    ])
