@@ -216,23 +216,23 @@ def _build_lightweight_charts(df, interval_str, smc_full, opts):
         if opts["kr"] and not pd.isna(df_c["Kernel_MA"].iloc[i]):
             kr_line.append({"time": t_val, "value": float(df_c["Kernel_MA"].iloc[i])})
 
-        # 優化標記密度與短標籤：至少間隔 4 根 K 棒才畫歷史標記（最後一根必顯示），避免與 K 棒重疊雜亂
+        # 恢復原本中文標示，並保持適度間隔與上下留白，避免遮擋 K 線
         if opts["diamonds"]:
             rk = int(df_c["Rocket_Signal"].iloc[i]) if "Rocket_Signal" in df_c.columns else 0
             dv = int(df_c["Plot_Diamond"].iloc[i]) if "Plot_Diamond" in df_c.columns else 0
             is_last = (i == len(df_c) - 1)
-            if (rk != 0 or dv != 0) and (is_last or (i - last_marker_idx >= 4)):
+            if (rk != 0 or dv != 0) and (is_last or (i - last_marker_idx >= 5)):
                 if rk == 1:
-                    markers.append({"time": t_val, "position": "belowBar", "color": "#e11d48", "shape": "arrowUp", "text": "🚀"})
+                    markers.append({"time": t_val, "position": "belowBar", "color": "#e11d48", "shape": "arrowUp", "text": f"🚀起漲{f' Lv.{dv}' if dv > 0 else ''}"})
                     last_marker_idx = i
                 elif rk == -1:
-                    markers.append({"time": t_val, "position": "aboveBar", "color": "#16a34a", "shape": "arrowDown", "text": "🔻"})
+                    markers.append({"time": t_val, "position": "aboveBar", "color": "#16a34a", "shape": "arrowDown", "text": f"🔻轉弱{f' Lv.{abs(dv)}' if dv < 0 else ''}"})
                     last_marker_idx = i
                 elif dv > 0:
-                    markers.append({"time": t_val, "position": "belowBar", "color": "#e11d48", "shape": "circle", "text": f"♦{dv}"})
+                    markers.append({"time": t_val, "position": "belowBar", "color": "#e11d48", "shape": "arrowUp", "text": f"♦Lv.{dv}"})
                     last_marker_idx = i
                 elif dv < 0:
-                    markers.append({"time": t_val, "position": "aboveBar", "color": "#16a34a", "shape": "circle", "text": f"❇{abs(dv)}"})
+                    markers.append({"time": t_val, "position": "aboveBar", "color": "#16a34a", "shape": "arrowDown", "text": f"❇Lv.{abs(dv)}"})
                     last_marker_idx = i
 
     main_series = [{
@@ -282,24 +282,24 @@ def _build_lightweight_charts(df, interval_str, smc_full, opts):
                     "options": {"color": ob_col, "lineWidth": 1, "lineStyle": 1, "lastValueVisible": False, "priceLineVisible": False}
                 })
 
-    # 增加上下 scaleMargins (0.16) 留白，確保上下箭頭與圖示完全位於 K 棒外側不重疊
+    # 加大主圖上下留白 scaleMargins (0.24)，讓上下標記與中文文字稍微往上/下推移，完全不遮擋 K 棒
     main_layout = {
         "layout": {"textColor": "#1e293b", "background": {"type": "solid", "color": "#ffffff"}},
         "grid": {"vertLines": {"color": "#f1f5f9"}, "horzLines": {"color": "#f1f5f9"}},
         "crosshair": {"mode": 1},
-        "timeScale": {"timeVisible": is_intraday, "secondsVisible": False, "borderColor": "#cbd5e1", "rightOffset": 6, "barSpacing": 9},
-        "rightPriceScale": {"borderColor": "#cbd5e1", "minimumWidth": 65, "scaleMargins": {"top": 0.16, "bottom": 0.16}}
+        "timeScale": {"timeVisible": is_intraday, "secondsVisible": False, "borderColor": "#cbd5e1", "rightOffset": 8, "barSpacing": 9},
+        "rightPriceScale": {"borderColor": "#cbd5e1", "minimumWidth": 65, "scaleMargins": {"top": 0.24, "bottom": 0.24}}
     }
     sub_layout = {
         "layout": {"textColor": "#1e293b", "background": {"type": "solid", "color": "#ffffff"}},
         "grid": {"vertLines": {"color": "#f1f5f9"}, "horzLines": {"color": "#f1f5f9"}},
         "crosshair": {"mode": 1},
-        "timeScale": {"timeVisible": is_intraday, "secondsVisible": False, "borderColor": "#cbd5e1", "rightOffset": 6, "barSpacing": 9},
+        "timeScale": {"timeVisible": is_intraday, "secondsVisible": False, "borderColor": "#cbd5e1", "rightOffset": 8, "barSpacing": 9},
         "rightPriceScale": {"borderColor": "#cbd5e1", "minimumWidth": 65}
     }
 
     charts = [
-        {"chart": {**main_layout, "height": 470}, "series": main_series},
+        {"chart": {**main_layout, "height": 480}, "series": main_series},
         {"chart": {**sub_layout, "height": 115}, "series": [{"type": "Histogram", "data": volumes, "options": {"priceFormat": {"type": "volume"}, "title": "成交量"}}]},
         {"chart": {**sub_layout, "height": 135}, "series": [{"type": "Histogram", "data": sqz_bars, "options": {"title": "SQZ擠壓動能(紅漲綠跌)"}}]}
     ]
@@ -352,7 +352,6 @@ with tab1:
 
             st.markdown(f"<div class='compact-strip'>{''.join(pills)}</div>", unsafe_allow_html=True)
 
-            # 確保大盤 8 大燈號明細 & 台股全產業輪動排行在台股模式下恆常可展開檢視
             if is_tw_market:
                 up_sec_df = breadth["up_sectors"] if (breadth and isinstance(breadth.get("up_sectors"), pd.DataFrame)) else pd.DataFrame()
                 dn_sec_df = breadth["dn_sectors"] if (breadth and isinstance(breadth.get("dn_sectors"), pd.DataFrame)) else pd.DataFrame()
@@ -426,7 +425,7 @@ with tab1:
             )
             st.markdown(fund4_html, unsafe_allow_html=True)
 
-            col_u1, col_u2 = st.columns([1, 1.8])
+            col_u1, col_u2 = st.columns([1, 2.2])
             with col_u1:
                 u_scores = meta.get("unified_scores", {})
                 if u_scores:
@@ -434,10 +433,10 @@ with tab1:
                     line_c = '#e11d48' if p_info['side'] == "BULL" else ('#16a34a' if p_info['side'] == "BEAR" else '#64748b')
                     fill_c = 'rgba(225, 29, 72, 0.20)' if p_info['side'] == "BULL" else ('rgba(22, 163, 74, 0.20)' if p_info['side'] == "BEAR" else 'rgba(100, 116, 139, 0.20)')
                     radar_fig = go.Figure(data=go.Scatterpolar(r=vals + [vals[0]], theta=cats + [cats[0]], fill='toself', fillcolor=fill_c, line=dict(color=line_c, width=2.2)))
-                    radar_fig.update_layout(polar=dict(radialaxis=dict(visible=True, range=[0, 100])), showlegend=False, height=265, margin=dict(l=35, r=35, t=35, b=20), title=dict(text=f"POPCO V2 六維度評分：{meta.get('unified_total', 0)} 分", font=dict(size=14)))
+                    radar_fig.update_layout(polar=dict(radialaxis=dict(visible=True, range=[0, 100])), showlegend=False, height=275, margin=dict(l=35, r=35, t=35, b=20), title=dict(text=f"POPCO V2 六維度評分：{meta.get('unified_total', 0)} 分", font=dict(size=14)))
                     st.plotly_chart(radar_fig, use_container_width=True, config={"displayModeBar": False})
             with col_u2:
-                st.markdown("#### 📋 POPCO V2 六維度與戴維斯雙擊解析總表")
+                st.markdown("#### 📋 POPCO V2 六維度與戴維斯雙擊解析總表（含趨勢確立）")
                 st.dataframe(pd.DataFrame(meta['model_list']), use_container_width=True, hide_index=True)
 
             st.markdown("#### 🚀 雙模型交叉篩選：潛力上漲產業別雷達（低PE安全邊際 × POPCO V2 動能轉強）")
