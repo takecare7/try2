@@ -547,8 +547,7 @@ def fetch_market_breadth_and_sectors(date_str):
     for k, v in sec_stats.items():
         if len(v["pcts"]) >= 1:
             ap = round(float(np.mean(v["pcts"])), 2)
-            row = {"產業別": k, "家數": len(v["pcts"]), "平均漲跌(%)": ap, "上漲家數": v["up"], "下跌家數":
-v["dn"], "平盤": v["flat"]}
+            row = {"產業別": k, "家數": len(v["pcts"]), "平均漲跌(%)": ap, "上漲家數": v["up"], "下跌家數":v["dn"], "平盤": v["flat"]}
 (up_r if ap >= 0 else dn_r).append(row)
 up_df = pd.DataFrame(up_r).sort_values("平均漲跌(%)", ascending=False).reset_index(drop=True) if up_r else pd.DataFrame()
 dn_df = pd.DataFrame(dn_r).sort_values("平均漲跌(%)", ascending=True).reset_index(drop=True) if dn_r else pd.DataFrame()
