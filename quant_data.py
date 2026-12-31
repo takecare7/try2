@@ -1,3 +1,4 @@
+python
 import time, warnings, urllib3, requests
 from concurrent.futures import ThreadPoolExecutor
 import pandas as pd
@@ -13,7 +14,7 @@ TW_TZ = timezone(timedelta(hours=8))
 H_TWSE = "https://twse.com.tw"
 H_OPEN = "https://twse.com.tw"
 H_TPEX = "https://tpex.org.tw"
-REQ_TIMEOUT = 2.5
+REQ_TIMEOUT = 3.5
 
 US_CN_ALIAS = {
     "輝達": "NVDA", "蘋果": "AAPL", "特斯拉": "TSLA", "微軟": "MSFT", "谷歌": "GOOGL",
@@ -250,12 +251,13 @@ def fetch_fundamental_davis_metrics(cid, is_tw=True, close_price=0.0):
             info.update({"pe": v["pe"], "dy": v["dy"], "pb": v["pb"]})
             if v["pe"] > 0 and close_price > 0: info["eps_ttm"] = round(close_price / v["pe"], 2)
     try:
-        y_info = yf.Ticker(f"{cid}.TW" if is_tw else cid).fast_info
-        if info["pe"] <= 0:
-            full_i = yf.Ticker(f"{cid}.TW" if is_tw else cid).info
-            info["pe"] = float(full_i.get("trailingPE") or full_i.get("forwardPE") or 0.0)
-            info["eps_ttm"] = float(full_i.get("trailingEps") or 0.0)
-            if info["dy"] <= 0 and full_i.get("dividendYield"): info["dy"] = round(float(full_i["dividendYield"]) * 100.0, 2)
+        full_i = yf.Ticker(f"{cid}.TW" if is_tw else cid).info
+        if full_i:
+            if info["pe"] <= 0: info["pe"] = float(full_i.get("trailingPE") or full_i.get("forwardPE") or 0.0)
+            if info["eps_ttm"] <= 0: info["eps_ttm"] = float(full_i.get("trailingEps") or 0.0)
+            if info["dy"] <= 0 and full_i.get("dividendYield"):
+                raw_dy = float(full_i["dividendYield"])
+                info["dy"] = round(raw_dy * 100.0 if raw_dy < 1 else raw_dy, 2)
             info["rev_yoy"] = round(float(full_i.get("revenueGrowth") or 0.0) * 100.0, 1)
             info["earn_growth"] = round(float(full_i.get("earningsGrowth") or 0.0) * 100.0, 1)
     except Exception: pass
@@ -314,7 +316,9 @@ def calc_sqzmom_lb(df, length=20, lengthKC=20, multKC=1.5):
             m, b = np.polyfit(x, y, 1)
             val[i] = m * (lengthKC - 1) + b
     vs, pvs = pd.Series(val, index=df.index), pd.Series(val, index=df.index).shift(1).fillna(0)
-    return vs, ['#22c55e' if (v > 0 and v > pv) else ('#15803d' if v > 0 else ('#ef4444' if v < pv else '#991b1b')) for v, pv in zip(vs, pvs)], ['#0f172a' if on else ('#94a3b8' if off else '#3b82f6') for on, off in zip(sqzOn, sqzOff)], sqzOn
+    # 台股紅漲綠跌配色：正值且放大為亮紅(#ef4444)、正值縮小為暗紅(#991b1b)、負值擴大為亮綠(#22c55e)、負值縮小為暗綠(#15803d)
+    colors = ['#ef4444' if (v > 0 and v > pv) else ('#991b1b' if v > 0 else ('#22c55e' if v < pv else '#15803d')) for v, pv in zip(vs, pvs)]
+    return vs, colors, ['#0f172a' if on else ('#94a3b8' if off else '#3b82f6') for on, off in zip(sqzOn, sqzOff)], sqzOn
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_institutional_data():
