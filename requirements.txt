@@ -1,12 +1,11 @@
 streamlit
-yfinance
 pandas
 numpy
+yfinance
 requests
-urllib3
-apscheduler
-pytz
 plotly
+pytz
+apscheduler
 lxml
 html5lib
-beautifulsoup4
+streamlit-lightweight-charts
