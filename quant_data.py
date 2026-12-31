@@ -535,6 +535,17 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
             dlvl[i] = lvl
         df['Diamond_Lvl'] = dlvl
         df['Plot_Diamond'] = [dlvl[i] if (i == n - 1 or (i > 0 and dlvl[i] != 0 and ((dlvl[i] > 0) != (dlvl[i - 1] > 0) or abs(dlvl[i]) == 5))) else 0 for i in range(n)]
+        rocket_sig = np.zeros(n, dtype=int)
+        for i in range(1, n):
+            prev_dl, cur_dl = dlvl[i - 1], dlvl[i]
+            vr_i = float(df['Volume'].iloc[i]) / max(float(vol_ma5.iloc[i]), 1.0)
+            sqz_up = (float(df['SQZ_Val'].iloc[i]) > 0 and float(df['SQZ_Val'].iloc[i - 1]) <= 0)
+            sqz_dn = (float(df['SQZ_Val'].iloc[i]) < 0 and float(df['SQZ_Val'].iloc[i - 1]) >= 0)
+            if (prev_dl <= 0 and cur_dl >= 2) or (sqz_up and vr_i >= 1.15 and cur_dl > 0) or (pct_s.iloc[i] >= 5.5 and vr_i >= 1.2):
+                rocket_sig[i] = 1
+            elif (prev_dl >= 0 and cur_dl <= -2) or (sqz_dn and cur_dl < 0) or (pct_s.iloc[i] <= -5.0 and vr_i >= 1.2):
+                rocket_sig[i] = -1
+        df['Rocket_Signal'] = rocket_sig
         last, prev_c = df.iloc[-1], float(df['Close'].iloc[-2])
         close, last_pct = float(last['Close']), ((float(last['Close']) - prev_c) / prev_c * 100.0) if prev_c > 0 else 0.0
         st10, st50, st100 = int(last['ST10_Trend']), int(last['ST50_Trend']), int(last['ST100_Trend'])
@@ -543,7 +554,7 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
         vol_ratio = round(float(last['Volume']) / max(float(vol_ma5.iloc[-1]), 1.0), 2)
         is_lu, is_ld = (is_tw and last_pct >= 8.95 and close >= float(last['High']) * 0.996), (is_tw and last_pct <= -8.95 and close <= float(last['Low']) * 1.004)
         is_rel_strong = is_tw and twii_pct <= -1.0 and last_pct >= 2.0
-        rev_tag = f"🔥 強勢漲停 ({last_pct:+.2f}%)" if is_lu else (f"❄️ 弱勢跌停 ({last_pct:+.2f}%)" if is_ld else (f"🚀 逆勢突圍 (大盤{twii_pct:+.1f}%/個股{last_pct:+.1f}%)" if is_rel_strong else ("突破高點" if close > float(df['High'].tail(15).iloc[:-1].max()) else "區間整理")))
+        rev_tag = f"🔥 強勢漲停 ({last_pct:+.2f}%)" if is_lu else (f"❄️ 弱勢跌停 ({last_pct:+.2f}%)" if is_ld else (f"🚀 逆勢突圍 (大盤{twii_pct:+.1f}%/個股{last_pct:+.1f}%)" if is_rel_strong else ("🚀 火箭起漲觸發" if rocket_sig[-1] == 1 else ("🔻 轉弱警示觸發" if rocket_sig[-1] == -1 else ("突破高點" if close > float(df['High'].tail(15).iloc[:-1].max()) else "區間整理")))))
         s_chip = int(np.clip(55 + np.tanh(float(inst_info["法人合計張數"]) / 1500.0) * 35, 18, 98)) if inst_info else 60
         chip_txt = f"[{inst_info['市場別']} {inst_info['資料日期']}] 外資 {inst_info['外資張數']:+.0f} / 投信 {inst_info['投信張數']:+.0f} / 自營 {inst_info['自營商張數']:+.0f}張" if inst_info else "採量價結構籌碼評估"
         st_bc = sum(1 for x in [st10, st50, st100] if x == 1)
@@ -571,7 +582,7 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
                 {"分析模型": "2. Epanechnikov 核回歸", "多空判定": "🔴 核線向上" if kr_bull else "🟢 核線向下", "關鍵數據與解讀": f"核均價：{kr_val:.2f}"},
                 {"分析模型": "3. LazyBear 擠壓動能", "多空判定": "🔴 動能偏多" if sqz_val > 0 else "🟢 動能偏空", "關鍵數據與解讀": f"SQZ：{sqz_val:+.2f}"},
                 {"分析模型": "4. 真實三大法人籌碼", "多空判定": "🔴 法人買超" if (inst_info and inst_info["法人合計張數"] > 0) else "🟡 籌碼中性", "關鍵數據與解讀": chip_txt},
-                {"分析模型": "5. 漲跌停與逆勢突破", "多空判定": f"🏷️ {rev_tag}", "關鍵數據與解讀": f"量比：{vol_ratio:.2f}x"},
+                {"分析模型": "5. 漲跌停與起漲/轉弱雷達", "多空判定": f"🏷️ {rev_tag}", "關鍵數據與解讀": f"量比：{vol_ratio:.2f}x"},
                 {"分析模型": "6. 基本面與戴維斯雙擊", "多空判定": f"💎 {fund_info['davis_tag']}", "關鍵數據與解讀": f"{pe_disp}｜殖利率 {fund_info['dy']:.1f}%"},
             ],
             "summary_cards": {"st": st_txt, "kernel": f"{'多頭' if kr_bull else '空頭'} ({kr_val:.2f})", "ob": chip_txt, "sqz": f"{'擠壓⚫' if sqz_on else '釋放⚪'} ({sqz_val:+.2f})"},
@@ -647,6 +658,7 @@ def get_dual_model_potential_sectors(breadth=None):
         {"潛力產業別": "🧬 生技醫療與新藥 / CDMO", "即時盤面與 POPCO V2 訊號": up_map.get("生技醫療", "資金避風港特徵明顯，底部出量站上核回歸線"), "四大基本面量化評析 (低PE/防禦)": "評價處於歷史低檔，不受關稅與晶片管制衝擊，具備剛性需求與低基期補漲空間。", "代表追蹤標的": "美時 (1795)、藥華藥 (6446)、保瑞 (6472)、美股 LLY"},
         {"潛力產業別": "⚡ 電子零組件 / AI 電源與重電", "即時盤面與 POPCO V2 訊號": up_map.get("電子零組件", "Supertrend 短中線翻多，SQZ 擠壓動能由負轉正"), "四大基本面量化評析 (低PE/成長)": "資料中心電力架構升級，部分個股修正後 PE 回落至 10x~14x 合理安全區，獲利能見度高。", "代表追蹤標的": "台達電 (2308)、欣興 (3037)、華城 (1519)、美股 ETN"},
         {"潛力產業別": "🤖 電機機械 / 機器人與邊緣 AI", "即時盤面與 POPCO V2 訊號": up_map.get("電機機械", "突破短線整理區間，均量比放大，菱形多頭訊號湧現"), "四大基本面量化評析 (訂單能見度)": "迎來機器人商業化放量與轉單效應，在手訂單明確、毛利率具三率三升潛力。", "代表追蹤標的": "上銀 (2049)、所羅門 (2359)、研華 (2395)、美股 ISRG"},
-        {"潛力產業別": "🏦 金融保險與高殖利率傳產", "即時盤面與 POPCO V2 訊號": up_map.get("金融保險", "投信與防禦資金穩健進駐，沿核回歸線緩步墊高"), "四大基本面量化評析 (低PE ~10.1x)": "本益比普遍落在 9.5x~11.5x 低估值區間，具備高現金殖利率與下檔防禦護城河。", "代表追蹤標的": "富邦金 (2881)、國泰金 (2882)、長榮 (2603)"}
-    ]
-    return pd.DataFrame(rows)
+        {"潛力產業別": "🏦 金融保險與高殖利率傳產", "即時盤面與 POPCO V2 訊號": up_map.get("金融保險", "投信與防禦資金穩健進駐，沿核回歸線緩步墊高"), "四大基本面量化評析 (低PE ~10.1x)": "本益比普遍落在 9.5x~11.5x 低估值區間，具備高現金殖利率與下檔防禦護城河。", "代表追蹤標的": "富邦金 (2881)、國泰金 (2882)、長榮 (2603
+)"}
+]
+return pd.DataFrame(rows)
