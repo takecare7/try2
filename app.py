@@ -101,10 +101,27 @@ with st.sidebar:
             st.session_state[active_key] = lbl
             st.rerun()
 
+    # 每日高機率上漲潛力股（支援產業別細項分類）
     st.markdown(f"**🎯 每日高機率上漲潛力股（{'台股' if is_tw_mode else '美股'}）**")
-    daily_picks = qd.get_daily_high_prob_picks(is_tw=is_tw_mode, top_n=5)
-    for p_idx, pk in enumerate(daily_picks):
-        if st.button(f"🔥 {pk['name']} ({pk['code']})｜{pk['reason']}", key=f"dpick_{is_tw_mode}_{p_idx}_{pk['code']}", use_container_width=True):
+    all_daily_picks = qd.get_daily_high_prob_picks(is_tw=is_tw_mode, top_n=40)
+    if is_tw_mode and all_daily_picks:
+        sec_counts = {}
+        for item in all_daily_picks:
+            s_name = item.get("sector", "其他類股")
+            sec_counts[s_name] = sec_counts.get(s_name, 0) + 1
+        sec_options = ["🌐 全部產業 (綜合前5名)"] + [f"{s} ({cnt}檔)" for s, cnt in sec_counts.items()]
+        sel_sec_label = st.selectbox("📂 依產業別篩選潛力股", sec_options, index=0, key="sb_pick_sector_filter")
+        if sel_sec_label.startswith("🌐"):
+            shown_picks = all_daily_picks[:5]
+        else:
+            target_sec = sel_sec_label.rsplit(" (", 1)[0]
+            shown_picks = [p for p in all_daily_picks if p.get("sector") == target_sec][:5]
+    else:
+        shown_picks = all_daily_picks[:5]
+
+    for p_idx, pk in enumerate(shown_picks):
+        sec_tag = f"[{pk['sector']}] " if (is_tw_mode and pk.get("sector")) else ""
+        if st.button(f"🔥 {pk['name']} ({pk['code']})｜{sec_tag}{pk['reason']}", key=f"dpick_{is_tw_mode}_{p_idx}_{pk['code']}", use_container_width=True):
             if not any(item["code"] == pk["code"] for item in st.session_state["watchlist"]):
                 st.session_state["watchlist"].append({"name": pk["name"], "code": pk["code"], "query": pk["query"], "market": "TW" if is_tw_mode else "US"})
             st.session_state[active_key] = pk["query"]
