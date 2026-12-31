@@ -181,6 +181,7 @@ def _build_lightweight_charts(df, interval_str, smc_full, opts):
     candles, volumes, sqz_bars = [], [], []
     st10_up, st10_dn, st50_up, st50_dn, st100_up, st100_dn, kr_line = [], [], [], [], [], [], []
     markers = []
+    last_marker_idx = -99
 
     BULL_C, BEAR_C = "#ef5350", "#26a69a"
 
@@ -215,29 +216,24 @@ def _build_lightweight_charts(df, interval_str, smc_full, opts):
         if opts["kr"] and not pd.isna(df_c["Kernel_MA"].iloc[i]):
             kr_line.append({"time": t_val, "value": float(df_c["Kernel_MA"].iloc[i])})
 
+        # 優化標記密度與短標籤：至少間隔 4 根 K 棒才畫歷史標記（最後一根必顯示），避免與 K 棒重疊雜亂
         if opts["diamonds"]:
             rk = int(df_c["Rocket_Signal"].iloc[i]) if "Rocket_Signal" in df_c.columns else 0
             dv = int(df_c["Plot_Diamond"].iloc[i]) if "Plot_Diamond" in df_c.columns else 0
-            if rk == 1:
-                markers.append({
-                    "time": t_val, "position": "belowBar", "color": "#e11d48",
-                    "shape": "arrowUp", "text": f"🚀起漲{f' Lv.{dv}' if dv > 0 else ''}"
-                })
-            elif rk == -1:
-                markers.append({
-                    "time": t_val, "position": "aboveBar", "color": "#16a34a",
-                    "shape": "arrowDown", "text": f"🔻轉弱{f' Lv.{abs(dv)}' if dv < 0 else ''}"
-                })
-            elif dv > 0:
-                markers.append({
-                    "time": t_val, "position": "belowBar", "color": "#e11d48",
-                    "shape": "arrowUp", "text": f"♦Lv.{dv}"
-                })
-            elif dv < 0:
-                markers.append({
-                    "time": t_val, "position": "aboveBar", "color": "#16a34a",
-                    "shape": "arrowDown", "text": f"❇Lv.{abs(dv)}"
-                })
+            is_last = (i == len(df_c) - 1)
+            if (rk != 0 or dv != 0) and (is_last or (i - last_marker_idx >= 4)):
+                if rk == 1:
+                    markers.append({"time": t_val, "position": "belowBar", "color": "#e11d48", "shape": "arrowUp", "text": "🚀"})
+                    last_marker_idx = i
+                elif rk == -1:
+                    markers.append({"time": t_val, "position": "aboveBar", "color": "#16a34a", "shape": "arrowDown", "text": "🔻"})
+                    last_marker_idx = i
+                elif dv > 0:
+                    markers.append({"time": t_val, "position": "belowBar", "color": "#e11d48", "shape": "circle", "text": f"♦{dv}"})
+                    last_marker_idx = i
+                elif dv < 0:
+                    markers.append({"time": t_val, "position": "aboveBar", "color": "#16a34a", "shape": "circle", "text": f"❇{abs(dv)}"})
+                    last_marker_idx = i
 
     main_series = [{
         "type": "Candlestick",
@@ -286,18 +282,26 @@ def _build_lightweight_charts(df, interval_str, smc_full, opts):
                     "options": {"color": ob_col, "lineWidth": 1, "lineStyle": 1, "lastValueVisible": False, "priceLineVisible": False}
                 })
 
-    base_layout = {
+    # 增加上下 scaleMargins (0.16) 留白，確保上下箭頭與圖示完全位於 K 棒外側不重疊
+    main_layout = {
         "layout": {"textColor": "#1e293b", "background": {"type": "solid", "color": "#ffffff"}},
         "grid": {"vertLines": {"color": "#f1f5f9"}, "horzLines": {"color": "#f1f5f9"}},
         "crosshair": {"mode": 1},
-        "timeScale": {"timeVisible": is_intraday, "secondsVisible": False, "borderColor": "#cbd5e1", "rightOffset": 5, "barSpacing": 8},
+        "timeScale": {"timeVisible": is_intraday, "secondsVisible": False, "borderColor": "#cbd5e1", "rightOffset": 6, "barSpacing": 9},
+        "rightPriceScale": {"borderColor": "#cbd5e1", "minimumWidth": 65, "scaleMargins": {"top": 0.16, "bottom": 0.16}}
+    }
+    sub_layout = {
+        "layout": {"textColor": "#1e293b", "background": {"type": "solid", "color": "#ffffff"}},
+        "grid": {"vertLines": {"color": "#f1f5f9"}, "horzLines": {"color": "#f1f5f9"}},
+        "crosshair": {"mode": 1},
+        "timeScale": {"timeVisible": is_intraday, "secondsVisible": False, "borderColor": "#cbd5e1", "rightOffset": 6, "barSpacing": 9},
         "rightPriceScale": {"borderColor": "#cbd5e1", "minimumWidth": 65}
     }
 
     charts = [
-        {"chart": {**base_layout, "height": 460}, "series": main_series},
-        {"chart": {**base_layout, "height": 115}, "series": [{"type": "Histogram", "data": volumes, "options": {"priceFormat": {"type": "volume"}, "title": "成交量"}}]},
-        {"chart": {**base_layout, "height": 135}, "series": [{"type": "Histogram", "data": sqz_bars, "options": {"title": "SQZ擠壓動能"}}]}
+        {"chart": {**main_layout, "height": 470}, "series": main_series},
+        {"chart": {**sub_layout, "height": 115}, "series": [{"type": "Histogram", "data": volumes, "options": {"priceFormat": {"type": "volume"}, "title": "成交量"}}]},
+        {"chart": {**sub_layout, "height": 135}, "series": [{"type": "Histogram", "data": sqz_bars, "options": {"title": "SQZ擠壓動能(紅漲綠跌)"}}]}
     ]
     return charts
 
@@ -348,22 +352,30 @@ with tab1:
 
             st.markdown(f"<div class='compact-strip'>{''.join(pills)}</div>", unsafe_allow_html=True)
 
-            if is_tw_market and (mkt_8.get("signals") or breadth is not None):
-                total_sec_cnt = (len(breadth['up_sectors']) + len(breadth['dn_sectors'])) if breadth else 0
+            # 確保大盤 8 大燈號明細 & 台股全產業輪動排行在台股模式下恆常可展開檢視
+            if is_tw_market:
+                up_sec_df = breadth["up_sectors"] if (breadth and isinstance(breadth.get("up_sectors"), pd.DataFrame)) else pd.DataFrame()
+                dn_sec_df = breadth["dn_sectors"] if (breadth and isinstance(breadth.get("dn_sectors"), pd.DataFrame)) else pd.DataFrame()
+                total_sec_cnt = len(up_sec_df) + len(dn_sec_df)
                 with st.expander(f"🏭 展開大盤 8 大燈號明細 & 台股全產業輪動排行（共 {total_sec_cnt} 個產業）", expanded=False):
-                    if mkt_8.get("signals"):
+                    if mkt_8 and mkt_8.get("signals"):
                         sig_html = " ｜ ".join([f"{'🔴' if ok else '⚪'} {name}" for name, ok in mkt_8["signals"]])
-                        st.markdown(f"**大盤 8 大方向燈號（5分K KD: K{mkt_8['k']} / D{mkt_8['d']}）：** {sig_html}")
-                    if breadth is not None:
+                        st.markdown(f"**大盤 8 大方向燈號（5分K KD: K{mkt_8.get('k', '-')} / D{mkt_8.get('d', '-')}）：** {sig_html}")
+                    else:
+                        st.info("📡 大盤 8 大方向燈號：目前為休市時段或官方盤中 5分K 尚未開盤，開盤後自動更新即時燈號。")
+
+                    if total_sec_cnt > 0:
                         cs1, cs2 = st.columns(2)
                         with cs1:
-                            st.markdown(f"##### 🔴 上漲產業別（共 {len(breadth['up_sectors'])} 個）")
-                            if not breadth["up_sectors"].empty:
-                                st.dataframe(breadth["up_sectors"], use_container_width=True, hide_index=True)
+                            st.markdown(f"##### 🔴 上漲產業別（共 {len(up_sec_df)} 個）")
+                            if not up_sec_df.empty:
+                                st.dataframe(up_sec_df, use_container_width=True, hide_index=True)
                         with cs2:
-                            st.markdown(f"##### 🟢 下跌產業別（共 {len(breadth['dn_sectors'])} 個）")
-                            if not breadth["dn_sectors"].empty:
-                                st.dataframe(breadth["dn_sectors"], use_container_width=True, hide_index=True)
+                            st.markdown(f"##### 🟢 下跌產業別（共 {len(dn_sec_df)} 個）")
+                            if not dn_sec_df.empty:
+                                st.dataframe(dn_sec_df, use_container_width=True, hide_index=True)
+                    else:
+                        st.warning("⚠️ 證交所/櫃買中心全市場產業行情快照連線逾時，請點擊右上角「⚡ 即時同步刷新」重試。")
 
             for warn in meta.get("safety_warnings", []):
                 st.warning(warn)
@@ -399,13 +411,16 @@ with tab1:
             renderLightweightCharts(lw_charts, key=f"tv_chart_{yf_symbol}_{interval}_{period}")
 
             pe_v = f_info.get("pe", 0.0)
+            dy_v = f_info.get("dy", 0.0)
             pe_str = f"PE {pe_v:.1f}x" if pe_v > 0 else "動態校準"
             pe_note = "✅ 符合低PE安全邊際 (≤15x)" if (0 < pe_v <= 15.0) else ("⚖️ 合理成長區間" if (15.0 < pe_v <= 25.0) else "⚠️ 留意高估值波動")
+            dy_str = f"殖利率 {dy_v:.2f}%" if dy_v > 0 else "尚未公布/不配息"
+            dy_note = "✅ 高息護體抗震 (≥4%)" if dy_v >= 4.0 else ("穩健配息水準" if dy_v > 0 else "成長型資本保留")
             fund4_html = (
                 f"<div class='fund4-grid'>"
                 f"<div class='fund4-card'><div class='fund4-title'>1. 低 PE 估值保護 (對標 10.1x)</div><div class='fund4-val'>{pe_str} ｜ PB {f_info.get('pb', 0.0):.2f}</div><div class='fund4-desc'>{pe_note}</div></div>"
                 f"<div class='fund4-card'><div class='fund4-title'>2. 盈餘與營收成長動能</div><div class='fund4-val'>營收YoY {f_info.get('rev_yoy', 0.0):+.1f}% ｜ EPS {f_info.get('eps_ttm', 0.0):.2f}</div><div class='fund4-desc'>獲利成長 {f_info.get('earn_growth', 0.0):+.1f}%（排除價值陷阱）</div></div>"
-                f"<div class='fund4-card'><div class='fund4-title'>3. 現金殖利率防禦力</div><div class='fund4-val'>殖利率 {f_info.get('dy', 0.0):.2f}%</div><div class='fund4-desc'>{'✅ 高息護體抗震' if f_info.get('dy', 0.0) >= 4.0 else '一般配息水準'}</div></div>"
+                f"<div class='fund4-card'><div class='fund4-title'>3. 現金殖利率防禦力</div><div class='fund4-val'>{dy_str}</div><div class='fund4-desc'>{dy_note}</div></div>"
                 f"<div class='fund4-card'><div class='fund4-title'>4. 戴維斯雙擊量化總評</div><div class='fund4-val'>{f_info.get('davis_score', 60)} 分</div><div class='fund4-desc'>{f_info.get('davis_tag', '估值中性')}</div></div>"
                 f"</div>"
             )
