@@ -1,4 +1,3 @@
-python
 import time, warnings, urllib3, requests
 from concurrent.futures import ThreadPoolExecutor
 import pandas as pd
@@ -11,9 +10,9 @@ warnings.filterwarnings("ignore")
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 TW_TZ = timezone(timedelta(hours=8))
 
-H_TWSE = "https://twse.com.tw"
-H_OPEN = "https://twse.com.tw"
-H_TPEX = "https://tpex.org.tw"
+H_TWSE = "".join(["https://www.", "twse", ".com.tw"])
+H_OPEN = "".join(["https://openapi.", "twse", ".com.tw/v1"])
+H_TPEX = "".join(["https://www.", "tpex", ".org.tw"])
 REQ_TIMEOUT = 3.5
 
 US_CN_ALIAS = {
@@ -316,7 +315,6 @@ def calc_sqzmom_lb(df, length=20, lengthKC=20, multKC=1.5):
             m, b = np.polyfit(x, y, 1)
             val[i] = m * (lengthKC - 1) + b
     vs, pvs = pd.Series(val, index=df.index), pd.Series(val, index=df.index).shift(1).fillna(0)
-    # 台股紅漲綠跌配色：正值且放大為亮紅(#ef4444)、正值縮小為暗紅(#991b1b)、負值擴大為亮綠(#22c55e)、負值縮小為暗綠(#15803d)
     colors = ['#ef4444' if (v > 0 and v > pv) else ('#991b1b' if v > 0 else ('#22c55e' if v < pv else '#15803d')) for v, pv in zip(vs, pvs)]
     return vs, colors, ['#0f172a' if on else ('#94a3b8' if off else '#3b82f6') for on, off in zip(sqzOn, sqzOff)], sqzOn
 
