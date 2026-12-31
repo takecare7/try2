@@ -1,4 +1,5 @@
 import math, requests
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pandas as pd
 import yfinance as yf
@@ -241,29 +242,56 @@ def run_daily_100_trades_backtest(yf_symbol, period="1mo", daily_capital=0, trad
 @st.cache_data(ttl=600, show_spinner=False)
 def get_yesterday_daytrade_ranking():
     syms = qd.fetch_twse_all_liquid(max_price=2500.0, top_n=25)
+    val_tbl = qd._fetch_tw_valuation_table()
+
+    def _eval_sym(tk):
+        try:
+            raw, mkt, _ = qd.fetch_history_raw(tk, interval="1d", period="1mo")
+            if raw is None or len(raw) < 2:
+                return None
+            last = raw.iloc[-1]
+            o_px, h_px, l_px, c_px = float(last["open"]), float(last["high"]), float(last["low"]), float(last["close"])
+            amp_pct = ((h_px - l_px) / max(o_px, 1.0)) * 100.0
+            est_pnl = int((h_px - l_px) * 1000 * 0.45 - _calc_daytrade_cost(o_px * 1000, c_px * 1000, "TW"))
+            cid = str(tk).replace(".TW", "").replace(".TWO", "").strip()
+            pe_v = val_tbl.get(cid, {}).get("pe", 0.0)
+            pe_tag = f"PE {pe_v:.1f}x" if pe_v > 0 else "-"
+            return {
+                "標的名稱": qd.format_sym_name(tk), "交易日期": str(last["date"])[:10],
+                "開盤價": o_px, "最高價": h_px, "最低價": l_px, "收盤價": c_px,
+                "估值位階": pe_tag,
+                "當日振幅(%)": round(amp_pct, 2), "1張波段當沖預估淨利": est_pnl,
+            }
+        except Exception:
+            return None
+
     rows = []
-    for tk in syms[:15]:
-        raw, mkt, _ = qd.fetch_history_raw(tk, interval="1d", period="1mo")
-        if raw is None or len(raw) < 2: continue
-        last = raw.iloc[-1]
-        o_px, h_px, l_px, c_px = float(last["open"]), float(last["high"]), float(last["low"]), float(last["close"])
-        amp_pct = ((h_px - l_px) / max(o_px, 1.0)) * 100.0
-        est_pnl = int((h_px - l_px) * 1000 * 0.45 - _calc_daytrade_cost(o_px * 1000, c_px * 1000, "TW"))
-        rows.append({
-            "標的名稱": qd.format_sym_name(tk), "交易日期": str(last["date"])[:10],
-            "開盤價": o_px, "最高價": h_px, "最低價": l_px, "收盤價": c_px,
-            "當日振幅(%)": round(amp_pct, 2), "1張波段當沖預估淨利": est_pnl,
-        })
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for res in ex.map(_eval_sym, syms[:15]):
+            if res:
+                rows.append(res)
+
     df = pd.DataFrame(rows)
     return df.sort_values("1張波段當沖預估淨利", ascending=False).reset_index(drop=True) if not df.empty else df
 
-@st.cache_data(ttl=180, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False)
 def get_market_8_signals():
+    """多執行緒並行計算大盤8大訊號（TTL 60秒，大幅加速首頁與狀態列載入）"""
     try:
-        df_tx = yf.download("^TWII", period="5d", interval="5m", progress=False)
-        df_50 = yf.download("0050.TW", period="5d", interval="5m", progress=False)
-        if isinstance(df_tx.columns, pd.MultiIndex): df_tx.columns = df_tx.columns.get_level_values(0)
-        if isinstance(df_50.columns, pd.MultiIndex): df_50.columns = df_50.columns.get_level_values(0)
+        def _dl_idx(sym):
+            d = yf.download(sym, period="5d", interval="5m", progress=False)
+            if d is not None and not d.empty and isinstance(d.columns, pd.MultiIndex):
+                d.columns = d.columns.get_level_values(0)
+            return d
+
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            f_tx = ex.submit(_dl_idx, "^TWII")
+            f_50 = ex.submit(_dl_idx, "0050.TW")
+            f_br = ex.submit(qd.fetch_market_breadth_and_sectors, "")
+            df_tx, df_50, breadth = f_tx.result(), f_50.result(), f_br.result()
+
+        if df_tx is None or df_tx.empty:
+            return {}
 
         curr, prev_c = round(float(df_tx["Close"].iloc[-1]), 2), round(float(df_tx["Close"].iloc[0]), 2)
         chg_pct = ((curr - prev_c) / max(prev_c, 1.0)) * 100.0
@@ -278,10 +306,9 @@ def get_market_8_signals():
         tx_open = float(day_tx["Open"].iloc[0]) if not day_tx.empty else prev_c
         tx_mid = (float(day_tx["High"].max()) + float(day_tx["Low"].min())) / 2.0 if not day_tx.empty else curr
 
-        breadth = qd.fetch_market_breadth_and_sectors("")
-        c50 = float(df_50["Close"].iloc[-1]) if not df_50.empty else 0.0
-        vwap50 = float(((df_50["High"] + df_50["Low"] + df_50["Close"]) / 3.0).tail(20).mean()) if not df_50.empty else 0.0
-        o50 = float(df_50["Open"].iloc[-10]) if len(df_50) >= 10 else c50
+        c50 = float(df_50["Close"].iloc[-1]) if (df_50 is not None and not df_50.empty) else 0.0
+        vwap50 = float(((df_50["High"] + df_50["Low"] + df_50["Close"]) / 3.0).tail(20).mean()) if (df_50 is not None and not df_50.empty) else 0.0
+        o50 = float(df_50["Open"].iloc[-10]) if (df_50 is not None and len(df_50) >= 10) else c50
 
         signals = [
             ("加權站上開盤", curr >= tx_open), ("0050 站上均價", c50 >= vwap50),
