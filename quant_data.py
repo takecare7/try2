@@ -1,217 +1,102 @@
-import streamlit as st
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
+import yfinance as yf
 import pandas as pd
-from quant_data import fetch_market_kline
+import numpy as np
+import streamlit as st
 
-st.set_page_config(page_title="POPCO V2 跨市場量化戰情室", layout="wide")
+# 常見台股中文對照表（可依需求持續擴充）
+TW_SYMBOL_MAP = {
+    "台積電": "2330.TW", "鴻海": "2317.TW", "聯發科": "2454.TW",
+    "欣興": "3037.TW", "緯創": "3231.TW", "廣達": "2382.TW",
+    "國巨": "2327.TW", "長榮": "2603.TW", "華城": "1519.TW",
+    "藥華藥": "6446.TW", "保瑞": "6472.TW", "上銀": "2049.TW",
+    "所羅門": "2359.TW", "台達電": "2308.TW", "富邦金": "2881.TW"
+}
 
-# 注入簡潔白色主題與卡片樣式
-st.markdown("""
-<style>
-    .metric-card {
-        background-color: #f8f9fa;
-        border: 1px solid #e9ecef;
-        border-radius: 8px;
-        padding: 12px 16px;
-        text-align: center;
-    }
-    .metric-title { font-size: 13px; color: #6c757d; margin-bottom: 4px; }
-    .metric-value { font-size: 20px; font-weight: 700; color: #212529; }
-    .metric-sub { font-size: 12px; color: #198754; margin-top: 2px; }
-</style>
-""", unsafe_allow_html=True)
+# 常見美股中文對照表
+US_SYMBOL_MAP = {
+    "輝達": "NVDA", "特斯拉": "TSLA", "蘋果": "AAPL", "微軟": "MSFT",
+    "超微": "AMD", "台積電ADR": "TSM", "博通": "AVGO", "費半三倍做多": "SOXL",
+    "禮來": "LLY", "直覺外科": "ISRG", "伊頓": "ETN"
+}
 
-# --- 左側導航欄：台美股分流 + 產業雷達 ---
-st.sidebar.title("📊 POPCO V2 量化系統")
-page = st.sidebar.radio(
-    "選擇戰情室模組",
-    [
-        "🇹🇼 台股 POPCO K線戰情室",
-        "🇺🇸 美股 POPCO K線戰情室",
-        "🚀 雙模型潛力產業雷達 (2027 Q1)"
-    ]
-)
+def resolve_ticker(user_input: str, market: str) -> str:
+    clean_input = user_input.strip().upper()
+    if market == "TW":
+        if clean_input in TW_SYMBOL_MAP:
+            return TW_SYMBOL_MAP[clean_input]
+        if clean_input.isdigit():
+            return f"{clean_input}.TW"
+        return clean_input
+    else:
+        if clean_input in US_SYMBOL_MAP:
+            return US_SYMBOL_MAP[clean_input]
+        return clean_input
 
-def render_kline_workspace(market: str):
-    is_tw = (market == "TW")
-    title = "🇹🇼 台股 POPCO V2 K線與基本面戰情室" if is_tw else "🇺🇸 美股 POPCO V2 K線與基本面戰情室"
-    default_symbol = "3037" if is_tw else "NVDA"
-    placeholder = "輸入代號或中文 (如: 2330, 欣興, 緯創)" if is_tw else "輸入代號或中文 (如: NVDA, TSLA, 輝達)"
+def _calculate_indicators(df: pd.DataFrame) -> pd.DataFrame:
+    """統一計算 POPCO V2 所需均線、Kalman 近似趨勢線與 RSI/MACD"""
+    df = df.copy()
+    # 均線系統
+    df['MA5'] = df['Close'].rolling(5).mean()
+    df['MA20'] = df['Close'].rolling(20).mean()
+    df['MA60'] = df['Close'].rolling(60).mean()
     
-    st.subheader(title)
+    # 指數平滑趨勢線 (模擬 Kalman Trend)
+    df['Trend_Line'] = df['Close'].ewm(span=14, adjust=False).mean()
     
-    # 頂部精簡控制列
-    col1, col2, col3 = st.columns([2, 1, 1])
-    with col1:
-        symbol_input = st.text_input("查詢標的", value=default_symbol, placeholder=placeholder)
-    with col2:
-        period = st.selectbox("K線時間區間", ["3mo", "6mo", "1y", "2y"], index=1)
-    with col3:
-        color_style = st.selectbox(
-            "K線漲跌配色",
-            ["台式 (紅漲綠跌)", "美式 (綠漲紅跌)"],
-            index=0 if is_tw else 1
-        )
-
-    df, fundamentals, resolved_ticker = fetch_market_kline(symbol_input, market, period)
-
-    if df is None or df.empty:
-        st.error(f"查無標的 `{symbol_input}` ({resolved_ticker}) 的交易資料，請確認代號是否正確。")
-        return
-
-    # 決定漲跌顏色
-    up_color = "#ef5350" if "紅漲" in color_style else "#26a69a"
-    down_color = "#26a69a" if "紅漲" in color_style else "#ef5350"
-
-    latest = df.iloc[-1]
-    prev = df.iloc[-2] if len(df) > 1 else latest
-    chg = latest['Close'] - prev['Close']
-    chg_pct = (chg / prev['Close']) * 100
-
-    # 頂部即時狀態條
-    st.info(
-        f"**{fundamentals['name']} ({resolved_ticker})** ｜ 最新收盤：**{latest['Close']:.2f}** "
-        f"({chg:+.2f} / {chg_pct:+.2f}%) ｜ POPCO V2 訊號：**{latest['POPCO_Signal']}** ｜ 資料日期：{latest['DateStr']}"
-    )
-
-    # --- 繪製三層同步 K 線圖 (徹底對齊 X 軸) ---
-    fig = make_subplots(
-        rows=3, cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.04,
-        row_heights=[0.62, 0.18, 0.20],
-        subplot_titles=("價格與 POPCO 趨勢線", "成交量", "RSI (14) 動能指標")
-    )
-
-    # 1. 主圖：K線 + 均線 + Kalman 趨勢線
-    fig.add_trace(go.Candlestick(
-        x=df['DateStr'],
-        open=df['Open'], high=df['High'], low=df['Low'], close=df['Close'],
-        increasing_line_color=up_color, decreasing_line_color=down_color,
-        name="K線"
-    ), row=1, col=1)
-
-    fig.add_trace(go.Scatter(
-        x=df['DateStr'], y=df['Trend_Line'],
-        line=dict(color='#ff9800', width=2), name="POPCO 趨勢線"
-    ), row=1, col=1)
-
-    fig.add_trace(go.Scatter(
-        x=df['DateStr'], y=df['MA20'],
-        line=dict(color='#2196f3', width=1.2, dash='dot'), name="20MA 月線"
-    ), row=1, col=1)
-
-    # 2. 副圖一：成交量
-    vol_colors = [up_color if c >= o else down_color for c, o in zip(df['Close'], df['Open'])]
-    fig.add_trace(go.Bar(
-        x=df['DateStr'], y=df['Volume'],
-        marker_color=vol_colors, name="成交量"
-    ), row=2, col=1)
-
-    # 3. 副圖二：RSI 指標
-    fig.add_trace(go.Scatter(
-        x=df['DateStr'], y=df['RSI'],
-        line=dict(color='#9c27b0', width=1.5), name="RSI(14)"
-    ), row=3, col=1)
-    fig.add_hline(y=70, line_dash="dash", line_color="gray", row=3, col=1)
-    fig.add_hline(y=30, line_dash="dash", line_color="gray", row=3, col=1)
-
-    # 【關鍵修正】強制三層子圖共用連續類別 X 軸，並控制刻度數量避免重疊
-    fig.update_xaxes(type='category', nticks=10, showgrid=True, gridcolor='#f0f0f0')
-    fig.update_layout(
-        height=650,
-        xaxis_rangeslider_visible=False,
-        template="plotly_white",
-        margin=dict(l=20, r=20, t=35, b=20),
-        hovermode="x unified",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
-    )
-
-    st.plotly_chart(fig, use_container_width=True)
-
-    # --- K線圖正下方：四大基本面量化分析模型（精簡重點版） ---
-    st.markdown("#### 📌 四大基本面量化快篩（低 PE 護城河檢核）")
+    # RSI (14)
+    delta = df['Close'].diff()
+    gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
+    loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
+    rs = gain / loss.replace(0, np.nan)
+    df['RSI'] = 100 - (100 / (1 + rs))
     
-    pe_val = fundamentals['pe']
-    pe_tag = "✅ 低估值安全區 (<15x)" if isinstance(pe_val, float) and pe_val < 15 else "⚠️ 留意估值位階"
-    if pe_val == "N/A":
-        pe_tag = "暫無預估數據"
+    # POPCO V2 簡易多空訊號判定
+    df['POPCO_Signal'] = np.where(
+        (df['Close'] > df['Trend_Line']) & (df['Close'] > df['MA20']) & (df['RSI'] > 50),
+        "多頭共振 (紅燈)",
+        np.where((df['Close'] < df['Trend_Line']) & (df['Close'] < df['MA20']), "空方轉弱 (綠燈)", "區間震盪 (黃燈)")
+    )
+    return df
 
-    c1, c2, c3, c4 = st.columns(4)
-    with c1:
-        st.markdown(f"""
-        <div class="metric-card">
-            <div class="metric-title">1. 本益比估值 (PE)</div>
-            <div class="metric-value">{pe_val}x</div>
-            <div class="metric-sub">{pe_tag}</div>
-        </div>
-        """, unsafe_allow_html=True)
-    with c2:
-        st.markdown(f"""
-        <div class="metric-card">
-            <div class="metric-title">2. 獲利成長動能 (EPS YoY)</div>
-            <div class="metric-value">{fundamentals['eps_growth']}</div>
-            <div class="metric-sub">排除低 PE 價值陷阱</div>
-        </div>
-        """, unsafe_allow_html=True)
-    with c3:
-        st.markdown(f"""
-        <div class="metric-card">
-            <div class="metric-title">3. 現金殖利率保護</div>
-            <div class="metric-value">{fundamentals['div_yield']}</div>
-            <div class="metric-sub">下檔高息防禦支撐</div>
-        </div>
-        """, unsafe_allow_html=True)
-    with c4:
-        st.markdown(f"""
-        <div class="metric-card">
-            <div class="metric-title">4. 機構法人持股共識</div>
-            <div class="metric-value">{fundamentals['inst_held']}</div>
-            <div class="metric-sub">籌碼穩定度指標</div>
-        </div>
-        """, unsafe_allow_html=True)
+@st.cache_data(ttl=300)
+def fetch_market_kline(symbol: str, market: str, period: str = "6mo"):
+    """台美股獨立抓取並強制對齊 X 軸時間字串"""
+    ticker_str = resolve_ticker(symbol, market)
+    try:
+        ticker = yf.Ticker(ticker_str)
+        df = ticker.history(period=period, interval="1d")
+        
+        # 若台股 .TW 抓不到，自動嘗試上櫃 .TWO
+        if df.empty and market == "TW" and ticker_str.endswith(".TW"):
+            ticker_str = ticker_str.replace(".TW", ".TWO")
+            ticker = yf.Ticker(ticker_str)
+            df = ticker.history(period=period, interval="1d")
+            
+        if df.empty:
+            return None, None, ticker_str
 
-def render_sector_radar():
-    st.subheader("🚀 四大基本面 + POPCO V2 雙模型潛力產業雷達")
-    st.caption("結合「低 PE 估值安全邊際 + 獲利實質成長」與「POPCO V2 籌碼轉折/多頭共振」，篩選當前具備上漲動能的產業族群：")
+        # 【關鍵修正】抹除時區並轉為純字串日期，徹底解決 X 軸斷層與指標不對齊
+        df.index = pd.to_datetime(df.index).tz_localize(None)
+        df = df[['Open', 'High', 'Low', 'Close', 'Volume']].dropna()
+        df = _calculate_indicators(df)
+        df['DateStr'] = df.index.strftime('%Y-%m-%d')
+        df = df.reset_index(drop=True)
 
-    sector_data = [
-        {
-            "潛力產業別": "1. 生技醫療與 AI 智慧醫療",
-            "四大基本面評析 (低PE/防禦)": "評價處於歷史低檔區，不受關稅戰與晶片管制直接衝擊，具備剛性需求與防禦護城河。",
-            "POPCO V2 動能特徵": "大盤高檔震盪時資金避風港效應明顯，頻繁出現「破底翻」與底部出量紅燈訊號。",
-            "觀察方向 / 指標股": "新藥研發、CDMO 委託製造（如：保瑞 6472、藥華藥 6446、美股 LLY）"
-        },
-        {
-            "潛力產業別": "2. AI 伺服器電源與重電儲能",
-            "四大基本面評析 (低PE/成長)": "800V 高壓直流電源與資料中心電力需求強勁，2027 獲利能見度高，修正後 PE 回落至合理區。",
-            "POPCO V2 動能特徵": "股價回測季線或 POPCO 趨勢線後支撐強勁，法人買盤回補帶動多頭排列。",
-            "觀察方向 / 指標股": "高階電源、重電變壓器（如：台達電 2308、華城 1519、美股 ETN）"
-        },
-        {
-            "潛力產業別": "3. 人形機器人與邊緣 AI 工業電腦",
-            "四大基本面評析 (訂單能見度)": "迎來機器人商業化放量與非紅供應鏈轉單，在手訂單明確、單季毛利率具三率三升潛力。",
-            "POPCO V2 動能特徵": "受實體 AI (Physical AI) 題材催化，短線量能放大且站穩 20MA 之上。",
-            "觀察方向 / 指標股": "精密傳動元件、AI 視覺與控制器（如：上銀 2049、所羅門 2359、美股 ISRG）"
-        },
-        {
-            "潛力產業別": "4. 金融與高殖利率低基期傳產",
-            "四大基本面評析 (低PE < 12x)": "本益比普遍低於 12 倍，受惠高股息配發預期，具備極高的估值安全邊際與下檔保護。",
-            "POPCO V2 動能特徵": "權值電子股休息時，投信與外資防禦性資金明顯轉進，呈現穩健階梯式墊高。",
-            "觀察方向 / 指標股": "壽險金控、高配息航運（如：富邦金 2881、長榮 2603）"
+        # 抓取精簡基本面數據
+        info = ticker.info
+        pe = info.get('trailingPE') or info.get('forwardPE')
+        eps_growth = info.get('earningsGrowth')
+        div_yield = info.get('dividendYield')
+        inst_held = info.get('heldPercentInstitutions')
+        short_name = info.get('shortName') or ticker_str
+
+        fundamentals = {
+            "name": short_name,
+            "pe": round(pe, 2) if isinstance(pe, (int, float)) else "N/A",
+            "eps_growth": f"{round(eps_growth * 100, 1)}%" if isinstance(eps_growth, (int, float)) else "N/A",
+            "div_yield": f"{round(div_yield * 100, 2)}%" if isinstance(div_yield, (int, float)) else "N/A",
+            "inst_held": f"{round(inst_held * 100, 1)}%" if isinstance(inst_held, (int, float)) else "N/A",
         }
-    ]
-
-    df_sectors = pd.DataFrame(sector_data)
-    st.table(df_sectors)
-
-    st.info("💡 **雙模型交叉操作心法**：先在「產業雷達」鎖定低估值且具題材催化的族群，再切換至左側 **台股/美股 K線戰情室**，確認該標的 PE 處於安全區間且 POPCO V2 亮出「多頭共振 (紅燈)」時再行分批切入。")
-
-# --- 主畫面路由 ---
-if page == "🇹🇼 台股 POPCO K線戰情室":
-    render_kline_workspace("TW")
-elif page == "🇺🇸 美股 POPCO K線戰情室":
-    render_kline_workspace("US")
-else:
-    render_sector_radar()
+        return df, fundamentals, ticker_str
+    except Exception as e:
+        return None, None, ticker_str
