@@ -444,6 +444,15 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
         abs_lvl, side = abs(cur_dlvl), ("BULL" if cur_dlvl > 0 else ("BEAR" if cur_dlvl < 0 else "NEUTRAL"))
         title = f"POPCO V2 ｜ {'♦️'*abs_lvl + '▫️'*(5-abs_lvl)} 偏多強勢 Lv.{abs_lvl}{conflict}" if side == "BULL" else (f"POPCO V2 ｜ {'❇️'*abs_lvl + '▫️'*(5-abs_lvl)} 偏空弱勢 Lv.{abs_lvl}" if side == "BEAR" else "POPCO V2 ｜ ▫️▫️▫️▫️▫️ 中性觀望 Lv.0")
         pe_disp = f"PE {fund_info['pe']:.1f}x / EPS {fund_info['eps_ttm']:.2f}元" if fund_info["pe"] > 0 else "動態估值校準"
+
+        # 綜合分析確立個股趨勢白話解讀
+        t_st = "短中長多頭排列確立，趨勢沿均線推升" if st_bc == 3 else ("短線翻多但中長線仍在修復，屬反彈波段" if st_bc >= 1 else "短中長全數偏空，趨勢向下宜保守避險")
+        t_kr = "股價站穩核回歸線上且斜率向上，多頭慣性不變" if (kr_bull and close >= kr_val) else "股價受制核回歸線壓力，盤整或偏弱整理"
+        t_sqz = "多方動能柱放大，突破力道延續" if sqz_val > 0 else "動能處於釋放/修正階段，靜待紅柱重新放大"
+        t_chip = ("法人同步買超籌碼集中，有利波段續航" if (inst_info and inst_info["法人合計張數"] > 0) else ("法人調節賣超，短線留意上方解套賣壓" if (inst_info and inst_info["法人合計張數"] < 0) else "無法人大幅進出，由內資與量價主導"))
+        t_rev = "強勢起漲/突破訊號確立，短線具攻擊動能" if (is_lu or is_rel_strong or rocket_sig[-1] == 1) else ("轉弱警示浮現，留意跌破支撐風險" if (is_ld or rocket_sig[-1] == -1) else "量價維持區間震盪，等待帶量表態")
+        t_fund = "具備低PE安全邊際與獲利成長，中長線趨勢有基本面護體" if fund_info["davis_score"] >= 75 else "估值中性，操作以技術面與籌碼節奏為主"
+
         scores = {
             "趨勢共振": int(np.clip(35 + st_bc * 18 + (18 if is_lu else 0) + (10 if is_rel_strong else 0), 15, 98)),
             "擠壓動能": int(np.clip(55 + (15 if sqz_val > 0 else -12) + (18 if is_lu else 0), 15, 98)),
@@ -459,12 +468,12 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
             "pe_status": f"{pe_disp}｜{fund_info['davis_tag']}", "rev_tag": rev_tag, "vol_ratio": vol_ratio,
             "fundamental_info": fund_info, "unified_scores": scores, "unified_total": round(sum(scores.values()) / 6, 1),
             "model_list": [
-                {"分析模型": "1. Supertrend 共振 (10/50/100)", "多空判定": st_txt, "關鍵數據與解讀": f"收盤價：{close:.2f}"},
-                {"分析模型": "2. Epanechnikov 核回歸", "多空判定": "🔴 核線向上" if kr_bull else "🟢 核線向下", "關鍵數據與解讀": f"核均價：{kr_val:.2f}"},
-                {"分析模型": "3. LazyBear 擠壓動能", "多空判定": "🔴 動能偏多" if sqz_val > 0 else "🟢 動能偏空", "關鍵數據與解讀": f"SQZ：{sqz_val:+.2f}"},
-                {"分析模型": "4. 真實三大法人籌碼", "多空判定": "🔴 法人買超" if (inst_info and inst_info["法人合計張數"] > 0) else "🟡 籌碼中性", "關鍵數據與解讀": chip_txt},
-                {"分析模型": "5. 漲跌停與起漲/轉弱雷達", "多空判定": f"🏷️ {rev_tag}", "關鍵數據與解讀": f"量比：{vol_ratio:.2f}x"},
-                {"分析模型": "6. 基本面與戴維斯雙擊", "多空判定": f"💎 {fund_info['davis_tag']}", "關鍵數據與解讀": f"{pe_disp}｜殖利率 {fund_info['dy']:.1f}%"},
+                {"分析模型": "1. Supertrend 共振 (10/50/100)", "多空判定": st_txt, "關鍵數據與解讀": f"收盤價：{close:.2f}", "綜合分析與個股趨勢確立": t_st},
+                {"分析模型": "2. Epanechnikov 核回歸", "多空判定": "🔴 核線向上" if kr_bull else "🟢 核線向下", "關鍵數據與解讀": f"核均價：{kr_val:.2f}", "綜合分析與個股趨勢確立": t_kr},
+                {"分析模型": "3. LazyBear 擠壓動能", "多空判定": "🔴 動能偏多" if sqz_val > 0 else "🟢 動能偏空", "關鍵數據與解讀": f"SQZ：{sqz_val:+.2f}", "綜合分析與個股趨勢確立": t_sqz},
+                {"分析模型": "4. 真實三大法人籌碼", "多空判定": "🔴 法人買超" if (inst_info and inst_info["法人合計張數"] > 0) else "🟡 籌碼中性", "關鍵數據與解讀": chip_txt, "綜合分析與個股趨勢確立": t_chip},
+                {"分析模型": "5. 漲跌停與起漲/轉弱雷達", "多空判定": f"🏷️ {rev_tag}", "關鍵數據與解讀": f"量比：{vol_ratio:.2f}x", "綜合分析與個股趨勢確立": t_rev},
+                {"分析模型": "6. 基本面與戴維斯雙擊", "多空判定": f"💎 {fund_info['davis_tag']}", "關鍵數據與解讀": f"{pe_disp}｜殖利率 {fund_info['dy']:.1f}%", "綜合分析與個股趨勢確立": t_fund},
             ],
             "summary_cards": {"st": st_txt, "kernel": f"{'多頭' if kr_bull else '空頭'} ({kr_val:.2f})", "ob": chip_txt, "sqz": f"{'擠壓⚫' if sqz_on else '釋放⚪'} ({sqz_val:+.2f})"},
             "popco": {"level": abs_lvl, "raw_lvl": cur_dlvl, "side": side, "strength_title": title, "entry": entry_z, "tp": tp_p, "sl": sl_p}
@@ -531,10 +540,10 @@ def get_dual_model_potential_sectors(breadth=None):
     up_map = {}
     if breadth and isinstance(breadth.get("up_sectors"), pd.DataFrame) and not breadth["up_sectors"].empty:
         for _, r in breadth["up_sectors"].iterrows():
-            up_map[str(r["產業別"])] = f"今日均漲 {r['平均漲跌(%)']:+.2f}% ({r['上漲家數']}家紅盤)"
+            up_map[str(r["產業別"])] = f"今日均漲 {r['平均漲跌(%)']:+.2f}%（{r['上漲家數']}家上漲）"
     return pd.DataFrame([
-        {"潛力產業別": "🧬 生技醫療與新藥 / CDMO", "即時盤面與 POPCO V2 訊號": up_map.get("生技醫療", "資金避風港，底部出量站上核回歸線"), "四大基本面量化評析 (低PE/防禦)": "評價處於歷史低檔，不受關稅與晶片管制衝擊，具備剛性需求與低基期補漲空間。", "代表追蹤標的": "美時 (1795)、藥華藥 (6446)、保瑞 (6472)、美股 LLY"},
-        {"潛力產業別": "⚡ 電子零組件 / AI 電源與重電", "即時盤面與 POPCO V2 訊號": up_map.get("電子零組件", "Supertrend 短中線翻多，SQZ 動能翻正"), "四大基本面量化評析 (低PE/成長)": "資料中心電力架構升級，部分個股修正後 PE 回落至 10x~14x 合理安全區，獲利能見度高。", "代表追蹤標的": "台達電 (2308)、欣興 (3037)、華城 (1519)、美股 ETN"},
-        {"潛力產業別": "🤖 電機機械 / 機器人與邊緣 AI", "即時盤面與 POPCO V2 訊號": up_map.get("電機機械", "突破整理區間，均量放大，火箭起漲訊號湧現"), "四大基本面量化評析 (訂單能見度)": "迎來機器人商業化放量與轉單效應，在手訂單明確、毛利率具三率三升潛力。", "代表追蹤標的": "上銀 (2049)、所羅門 (2359)、研華 (2395)、美股 ISRG"},
-        {"潛力產業別": "🏦 金融保險與高殖利率傳產", "即時盤面與 POPCO V2 訊號": up_map.get("金融保險", "投信與防禦資金穩健進駐，沿核回歸線墊高"), "四大基本面量化評析 (低PE ~10.1x)": "本益比普遍落在 9.5x~11.5x 低估值區間，具備高現金殖利率與下檔防禦護城河。", "代表追蹤標的": "富邦金 (2881)、國泰金 (2882)、長榮 (2603)"}
+        {"潛力產業": "🧬 生技醫療 / CDMO", "即時盤面與趨勢狀態": up_map.get("生技醫療", "🛡️ 資金避風港｜底部出量站上核回歸線"), "核心選股白話重點": "低基期且不受關稅干擾，剛性需求帶動補漲。", "代表追蹤標的": "美時(1795)、藥華藥(6446)、保瑞(6472)、LLY"},
+        {"潛力產業": "⚡ AI 電源與重電零組件", "即時盤面與趨勢狀態": up_map.get("電子零組件", "🔥 動能轉強｜ST短中線翻多＋SQZ紅柱放大"), "核心選股白話重點": "AI電力架構升級，修正後PE回落至10x~14x安全區。", "代表追蹤標的": "台達電(2308)、欣興(3037)、華城(1519)、ETN"},
+        {"潛力產業": "🤖 機器人與邊緣 AI 設備", "即時盤面與趨勢狀態": up_map.get("電機機械", "🚀 突破起漲｜均量放大＋起漲訊號湧現"), "核心選股白話重點": "機器人商業化放量與轉單效應，毛利率逐季走升。", "代表追蹤標的": "上銀(2049)、所羅門(2359)、研華(2395)、ISRG"},
+        {"潛力產業": "🏦 金融保險與高息傳產", "即時盤面與趨勢狀態": up_map.get("金融保險", "💎 低PE護體｜投信穩健買超＋沿均線墊高"), "核心選股白話重點": "PE僅約10.1x低估值區間，高現金殖利率抗震首選。", "代表追蹤標的": "富邦金(2881)、國泰金(2882)、長榮(2603)"}
     ])
