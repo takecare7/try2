@@ -132,7 +132,7 @@ with st.sidebar:
 
     st.divider()
     st.header("📐 TradingView 圖層控制")
-    show_diamonds = st.checkbox("關鍵轉折/起漲菱形標記", value=True)
+    show_diamonds = st.checkbox("🚀起漲 / 🔻轉弱 / 菱形標記", value=True)
     show_st10 = st.checkbox("Supertrend 短線 (10)", value=True)
     show_st50 = st.checkbox("Supertrend 中波段 (50)", value=True)
     show_st100 = st.checkbox("Supertrend 長趨勢 (100)", value=False)
@@ -167,9 +167,7 @@ with c_int:
     interval_label = st.selectbox("⏱️ 時間分段", list(interval_map.keys()), index=0)
     interval = interval_map[interval_label]
 
-
 def _build_lightweight_charts(df, interval_str, smc_full, opts):
-    """將 DataFrame 轉換為 TradingView Lightweight Charts 嚴格格式（修復時區偏移、X象限與三副圖時間100%對齊）"""
     df_c = df.copy().dropna(subset=["Open", "High", "Low", "Close"]).copy()
     df_c = df_c[~df_c.index.duplicated(keep="last")].sort_index()
     is_intraday = interval_str not in ["1d", "1wk"]
@@ -217,9 +215,20 @@ def _build_lightweight_charts(df, interval_str, smc_full, opts):
         if opts["kr"] and not pd.isna(df_c["Kernel_MA"].iloc[i]):
             kr_line.append({"time": t_val, "value": float(df_c["Kernel_MA"].iloc[i])})
 
-        if opts["diamonds"] and "Plot_Diamond" in df_c.columns:
-            dv = int(df_c["Plot_Diamond"].iloc[i])
-            if dv > 0:
+        if opts["diamonds"]:
+            rk = int(df_c["Rocket_Signal"].iloc[i]) if "Rocket_Signal" in df_c.columns else 0
+            dv = int(df_c["Plot_Diamond"].iloc[i]) if "Plot_Diamond" in df_c.columns else 0
+            if rk == 1:
+                markers.append({
+                    "time": t_val, "position": "belowBar", "color": "#e11d48",
+                    "shape": "arrowUp", "text": f"🚀起漲{f' Lv.{dv}' if dv > 0 else ''}"
+                })
+            elif rk == -1:
+                markers.append({
+                    "time": t_val, "position": "aboveBar", "color": "#16a34a",
+                    "shape": "arrowDown", "text": f"🔻轉弱{f' Lv.{abs(dv)}' if dv < 0 else ''}"
+                })
+            elif dv > 0:
                 markers.append({
                     "time": t_val, "position": "belowBar", "color": "#e11d48",
                     "shape": "arrowUp", "text": f"♦Lv.{dv}"
@@ -291,7 +300,6 @@ def _build_lightweight_charts(df, interval_str, smc_full, opts):
         {"chart": {**base_layout, "height": 135}, "series": [{"type": "Histogram", "data": sqz_bars, "options": {"title": "SQZ擠壓動能"}}]}
     ]
     return charts
-
 
 tab1, tab2, tab3, tab4 = st.tabs([
     "📊 POPCO V2 綜合戰情室",
@@ -390,7 +398,6 @@ with tab1:
             lw_charts = _build_lightweight_charts(df, interval, smc_full, chart_opts)
             renderLightweightCharts(lw_charts, key=f"tv_chart_{yf_symbol}_{interval}_{period}")
 
-            # --- K 線圖正下方：四大基本面量化分析模型（低 PE 重點版） ---
             pe_v = f_info.get("pe", 0.0)
             pe_str = f"PE {pe_v:.1f}x" if pe_v > 0 else "動態校準"
             pe_note = "✅ 符合低PE安全邊際 (≤15x)" if (0 < pe_v <= 15.0) else ("⚖️ 合理成長區間" if (15.0 < pe_v <= 25.0) else "⚠️ 留意高估值波動")
@@ -418,7 +425,6 @@ with tab1:
                 st.markdown("#### 📋 POPCO V2 六維度與戴維斯雙擊解析總表")
                 st.dataframe(pd.DataFrame(meta['model_list']), use_container_width=True, hide_index=True)
 
-            # --- 雙模型（四大基本面低PE + POPCO V2動能）潛力上漲產業掃描 ---
             st.markdown("#### 🚀 雙模型交叉篩選：潛力上漲產業別雷達（低PE安全邊際 × POPCO V2 動能轉強）")
             sector_radar_df = qd.get_dual_model_potential_sectors(breadth)
             st.dataframe(sector_radar_df, use_container_width=True, hide_index=True)
