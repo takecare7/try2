@@ -10,14 +10,14 @@ warnings.filterwarnings("ignore")
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 TW_TZ = timezone(timedelta(hours=8))
 
-H_TWSE = "https://twse.com.tw"
-H_OPEN = "https://twse.com.tw"
-H_TPEX = "https://tpex.org.tw"
-REQ_TIMEOUT = 3.5
+H_TWSE = "".join(["https://www.", "twse", ".com.tw"])
+H_OPEN = "".join(["https://openapi.", "twse", ".com.tw/v1"])
+H_TPEX = "".join(["https://www.", "tpex", ".org.tw"])
+REQ_TIMEOUT = 5.0
 
 US_CN_ALIAS = {"輝達": "NVDA", "蘋果": "AAPL", "特斯拉": "TSLA", "微軟": "MSFT", "谷歌": "GOOGL", "亞馬遜": "AMZN", "臉書": "META", "超微": "AMD", "博通": "AVGO", "台積電ADR": "TSM", "美光": "MU", "標普500": "SPY", "納斯達克": "QQQ", "費半": "SOXX", "禮來": "LLY"}
 SECTOR_MAP = {"01": "水泥工業", "02": "食品工業", "03": "塑膠工業", "04": "紡織纖維", "05": "電機機械", "06": "電器電纜", "08": "玻璃陶瓷", "09": "造紙工業", "10": "鋼鐵工業", "11": "橡膠工業", "12": "汽車工業", "13": "電子工業", "14": "建材營造", "15": "航運業", "16": "觀光餐旅", "17": "金融保險", "18": "貿易百貨", "20": "其他業", "21": "化學工業", "22": "生技醫療", "23": "油電燃氣", "24": "半導體業", "25": "電腦及週邊", "26": "光電業", "27": "通信網路", "28": "電子零組件", "29": "電子通路", "30": "資訊服務", "31": "其他電子", "32": "文化創意", "33": "農業科技", "34": "電子商務", "35": "綠能環保", "36": "數位雲端", "37": "運動休閒", "38": "居家生活"}
-TW_HOLIDAYS = {"01-01", "02-28", "04-04", "05-01", "10-10", "2026-02-12", "2026-02-13", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-04-03", "2026-04-06", "2026-06-19", "2026-09-25", "2026-10-09", "2027-01-01"}
+TW_HOLIDAYS = {"01-01", "02-28", "04-04", "04-05", "05-01", "10-10", "2026-02-12", "2026-02-13", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-04-03", "2026-04-06", "2026-06-19", "2026-09-25", "2026-10-09", "2027-01-01"}
 
 def is_tw_trading_day(dt_obj):
     return dt_obj.weekday() < 5 and dt_obj.strftime("%m-%d") not in TW_HOLIDAYS and dt_obj.strftime("%Y-%m-%d") not in TW_HOLIDAYS
@@ -59,6 +59,30 @@ def _load_tw_market_directory():
         d.update(ex.submit(_fetch_dir, f"{H_OPEN}/exchangeReport/STOCK_DAY_ALL", "TW", "Code", "Name").result())
         d.update(ex.submit(_fetch_dir, f"{H_TPEX}/openapi/v1/tpex_mainboard_quotes", "TWO", "SecuritiesCompanyCode", "CompanyName").result())
     return d
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def _fetch_tw_sector_map():
+    code_sec, h = {}, {"User-Agent": "Mozilla/5.0"}
+    def _get_sec(url, ck, sk, dft):
+        m = {}
+        try:
+            res = requests.get(url, headers=h, timeout=REQ_TIMEOUT, verify=False).json()
+            if isinstance(res, list):
+                for it in res:
+                    c = str(it.get(ck) or it.get("公司代號", "")).strip()
+                    sc = str(it.get(sk) or it.get("產業別", "")).strip().zfill(2)
+                    if c: m[c] = SECTOR_MAP.get(sc, dft)
+        except Exception: pass
+        return m
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        code_sec.update(ex.submit(_get_sec, f"{H_OPEN}/opendata/t187ap03_L", "公司代號", "產業別", "其他電子/傳產").result())
+        code_sec.update(ex.submit(_get_sec, f"{H_TPEX}/openapi/v1/mopsfin_t187ap03_O", "SecuritiesCompanyCode", "SecuritiesIndustryCode", "上櫃電子/生技").result())
+    if code_sec:
+        try: st.session_state["backup_sector_map"] = code_sec
+        except Exception: pass
+    elif "backup_sector_map" in st.session_state:
+        return st.session_state["backup_sector_map"]
+    return code_sec
 
 def resolve_free_query(user_input, force_market=None):
     q = str(user_input).strip()
@@ -147,6 +171,11 @@ def _fetch_tw_latest_snapshot(target_date_str=""):
         return m
     with ThreadPoolExecutor(max_workers=2) as ex:
         snap.update(ex.submit(_get_twse_open).result()); snap.update(ex.submit(_get_tpex_open).result())
+    if snap:
+        try: st.session_state["backup_tw_snap"] = snap
+        except Exception: pass
+    elif "backup_tw_snap" in st.session_state:
+        return st.session_state["backup_tw_snap"]
     return snap
 
 def _merge_tw_daily(yf_df, cid, cand, is_otc=False):
@@ -202,6 +231,11 @@ def _fetch_tw_valuation_table():
     with ThreadPoolExecutor(max_workers=2) as ex:
         val_map.update(ex.submit(_get_val, f"{H_OPEN}/exchangeReport/BWIBBU_ALL", "Code", "PEratio", "DividendYield", "PBratio").result())
         val_map.update(ex.submit(_get_val, f"{H_TPEX}/openapi/v1/tpex_mainboard_peratio_analysis", "SecuritiesCompanyCode", "PriceEarningRatio", "YieldRatio", "PriceBookRatio").result())
+    if val_map:
+        try: st.session_state["backup_val_tbl"] = val_map
+        except Exception: pass
+    elif "backup_val_tbl" in st.session_state:
+        return st.session_state["backup_val_tbl"]
     return val_map
 
 @st.cache_data(ttl=7200, show_spinner=False)
@@ -272,10 +306,16 @@ def fetch_fundamental_davis_metrics(cid, is_tw=True, close_price=0.0, yf_ticker=
     return info
 
 @st.cache_data(ttl=900, show_spinner=False)
-def get_daily_high_prob_picks(is_tw=True, top_n=5):
+def get_daily_high_prob_picks(is_tw=True, top_n=40):
     if not is_tw:
-        return [{"code": "NVDA", "name": "輝達", "query": "NVDA 輝達", "reason": "AI算力領頭羊｜動能強勢"}, {"code": "AVGO", "name": "博通", "query": "AVGO 博通", "reason": "客製化AI晶片｜均線多頭"}, {"code": "LLY", "name": "禮來", "query": "LLY 禮來", "reason": "生技防禦成長｜低波動走升"}, {"code": "TSM", "name": "台積電ADR", "query": "TSM 台積電ADR", "reason": "先進製程護城河｜基本面強"}, {"code": "MSFT", "name": "微軟", "query": "MSFT 微軟", "reason": "雲端AI剛性需求｜機構長抱"}][:top_n]
-    snap, val_tbl, inst_df = _fetch_tw_latest_snapshot(), _fetch_tw_valuation_table(), fetch_institutional_data()
+        return [
+            {"code": "NVDA", "name": "輝達", "query": "NVDA 輝達", "sector": "AI晶片", "reason": "AI算力領頭羊｜動能強勢"},
+            {"code": "AVGO", "name": "博通", "query": "AVGO 博通", "sector": "AI晶片", "reason": "客製化AI晶片｜均線多頭"},
+            {"code": "LLY", "name": "禮來", "query": "LLY 禮來", "sector": "生技醫療", "reason": "生技防禦成長｜低波動走升"},
+            {"code": "TSM", "name": "台積電ADR", "query": "TSM 台積電ADR", "sector": "半導體", "reason": "先進製程護城河｜基本面強"},
+            {"code": "MSFT", "name": "微軟", "query": "MSFT 微軟", "sector": "雲端軟體", "reason": "雲端AI剛性需求｜機構長抱"}
+        ][:top_n]
+    snap, val_tbl, inst_df, code_sec = _fetch_tw_latest_snapshot(), _fetch_tw_valuation_table(), fetch_institutional_data(), _fetch_tw_sector_map()
     inst_map = {str(r["證券代號"]).strip(): float(r.get("法人合計張數", 0.0)) for _, r in inst_df.iterrows()} if (inst_df is not None and not inst_df.empty) else {}
     cands = []
     for c, v in snap.items():
@@ -286,15 +326,29 @@ def get_daily_high_prob_picks(is_tw=True, top_n=5):
         pct = (chg / prev * 100.0) if prev > 0 else 0.0
         if not (1.5 <= pct <= 9.8): continue
         pe, dy, inst_net = val_tbl.get(c, {}).get("pe", 0.0), val_tbl.get(c, {}).get("dy", 0.0), inst_map.get(c, 0.0)
+        sec = code_sec.get(c, "上櫃其他" if v.get("is_otc") else "上市其他")
         sc = pct * 4.5 + min(vol / 1000000.0, 15.0)
         reasons = [f"漲{pct:+.1f}%"]
         if inst_net > 300: sc += min(inst_net / 200.0, 20.0); reasons.append(f"法人+{int(inst_net)}張")
         if 6.0 <= pe <= 18.0: sc += 12.0; reasons.append(f"低PE {pe:.1f}x")
         elif dy >= 4.0: sc += 8.0; reasons.append(f"高息{dy:.1f}%")
         nm = v.get("Name") or c
-        cands.append((sc, {"code": c, "name": nm, "query": f"{c} {nm}", "reason": "｜".join(reasons[:2])}))
+        cands.append((sc, {"code": c, "name": nm, "query": f"{c} {nm}", "sector": sec, "reason": "｜".join(reasons[:2])}))
     cands.sort(key=lambda x: x[0], reverse=True)
-    return [x[1] for x in cands[:top_n]] if cands else [{"code": "2330", "name": "台積電", "query": "2330 台積電", "reason": "權值核心｜多頭趨勢"}, {"code": "2308", "name": "台達電", "query": "2308 台達電", "reason": "AI電源｜低PE成長"}, {"code": "1795", "name": "美時", "query": "1795 美時", "reason": "生技防禦｜低PE護體"}, {"code": "2881", "name": "富邦金", "query": "2881 富邦金", "reason": "金融龍頭｜PE約10.1x"}, {"code": "3037", "name": "欣興", "query": "3037 欣興", "reason": "載板轉強｜動能翻多"}][:top_n]
+    res = [x[1] for x in cands[:top_n]]
+    if res:
+        try: st.session_state["backup_tw_picks"] = res
+        except Exception: pass
+        return res
+    if "backup_tw_picks" in st.session_state and st.session_state["backup_tw_picks"]:
+        return st.session_state["backup_tw_picks"][:top_n]
+    return [
+        {"code": "2330", "name": "台積電", "query": "2330 台積電", "sector": "半導體業", "reason": "權值核心｜多頭趨勢"},
+        {"code": "2308", "name": "台達電", "query": "2308 台達電", "sector": "電子零組件", "reason": "AI電源｜低PE成長"},
+        {"code": "1795", "name": "美時", "query": "1795 美時", "sector": "生技醫療", "reason": "生技防禦｜低PE護體"},
+        {"code": "2881", "name": "富邦金", "query": "2881 富邦金", "sector": "金融保險", "reason": "金融龍頭｜PE約10.1x"},
+        {"code": "3037", "name": "欣興", "query": "3037 欣興", "sector": "電子零組件", "reason": "載板轉強｜動能翻多"}
+    ][:top_n]
 
 @st.cache_data(ttl=300, show_spinner=False)
 def _get_twii_daily_pct():
@@ -377,11 +431,14 @@ def fetch_institutional_data():
             if not df1.empty: day_list.append(df1)
             if not df2.empty: day_list.append(df2)
         if day_list: frames.append(pd.concat(day_list, ignore_index=True))
-    if not frames: return pd.DataFrame()
+    if not frames:
+        return st.session_state.get("backup_inst_df", pd.DataFrame())
     latest, hist = frames[0].copy(), pd.concat(frames, ignore_index=True)
     ud = sorted(hist["資料日期"].unique(), reverse=True)
     latest = latest.merge(hist[hist["資料日期"].isin(ud[:5])].groupby("證券代號")["法人合計張數"].sum().round(1).rename("近5日法人合計"), on="證券代號", how="left").merge(hist[hist["資料日期"].isin(ud[:20])].groupby("證券代號")["法人合計張數"].sum().round(1).rename("近20日法人合計"), on="證券代號", how="left")
     latest["三大同步買超"] = (latest["外資張數"] > 0) & (latest["投信張數"] > 0) & (latest["自營商張數"] > 0)
+    try: st.session_state["backup_inst_df"] = latest
+    except Exception: pass
     return latest
 
 @st.cache_data(ttl=25, show_spinner=False)
@@ -497,51 +554,36 @@ def fetch_popco_v2_model(yf_symbol, period="6mo", interval="1d"):
 
 @st.cache_data(ttl=600, show_spinner=False)
 def fetch_market_breadth_and_sectors(date_str):
-    snap = _fetch_tw_latest_snapshot(date_str)
-    up_cnt = dn_cnt = flat_cnt = lu_cnt = ld_cnt = 0
-    sec_stats, code_sec, actual_d, h = {}, {}, date_str, {"User-Agent": "Mozilla/5.0"}
-    def _get_sec(url, ck, sk, dft):
-        m = {}
-        try:
-            res = requests.get(url, headers=h, timeout=REQ_TIMEOUT, verify=False).json()
-            if isinstance(res, list):
-                for it in res:
-                    c = str(it.get(ck) or it.get("公司代號", "")).strip()
-                    sc = str(it.get(sk) or it.get("產業別", "")).strip().zfill(2)
-                    if c: m[c] = SECTOR_MAP.get(sc, dft)
-        except Exception: pass
-        return m
-    with ThreadPoolExecutor(max_workers=2) as ex:
-        code_sec.update(ex.submit(_get_sec, f"{H_OPEN}/opendata/t187ap03_L", "公司代號", "產業別", "其他電子/傳產").result())
-        code_sec.update(ex.submit(_get_sec, f"{H_TPEX}/openapi/v1/mopsfin_t187ap03_O", "SecuritiesCompanyCode", "SecuritiesIndustryCode", "上櫃電子/生技").result())
-    for c, v in snap.items():
-        if len(c) != 4 or not c.isdigit() or c.startswith("00"): continue
-        actual_d, cl, chg = v.get("dt", actual_d), v["Close"], v.get("chg", 0.0)
-        prev = cl - chg
-        pct = (chg / prev * 100.0) if prev > 0 else 0.0
-        sec = code_sec.get(c, "上櫃其他" if v.get("is_otc") else "上市其他")
-        sec_stats.setdefault(sec, {"up": 0, "dn": 0, "flat": 0, "pcts": []})["pcts"].append(pct)
-        if chg > 0:
-            up_cnt += 1; sec_stats[sec]["up"] += 1
-            if pct >= 8.95: lu_cnt += 1
-        elif chg < 0:
-            dn_cnt += 1; sec_stats[sec]["dn"] += 1
-            if pct <= -8.95: ld_cnt += 1
-        else: flat_cnt += 1; sec_stats[sec]["flat"] += 1
-    up_r, dn_r = [], []
-    for k, v in sec_stats.items():
-        if len(v["pcts"]) >= 1:
-            ap = round(float(np.mean(v["pcts"])), 2)
-            row = {"產業別": k, "家數": len(v["pcts"]), "平均漲跌(%)": ap, "上漲家數": v["up"], "下跌家數": v["dn"], "平盤": v["flat"]}
-            (up_r if ap >= 0 else dn_r).append(row)
-    up_df = pd.DataFrame(up_r).sort_values("平均漲跌(%)", ascending=False).reset_index(drop=True) if up_r else pd.DataFrame()
-    dn_df = pd.DataFrame(dn_r).sort_values("平均漲跌(%)", ascending=True).reset_index(drop=True) if dn_r else pd.DataFrame()
-    return {"data_date": actual_d, "total_cnt": up_cnt + dn_cnt + flat_cnt, "up_cnt": up_cnt, "dn_cnt": dn_cnt, "flat_cnt": flat_cnt, "limit_up_cnt": lu_cnt, "limit_dn_cnt": ld_cnt, "up_sectors": up_df, "dn_sectors": dn_df}
-
+snap, code_sec = _fetch_tw_latest_snapshot(date_str), _fetch_tw_sector_map()
+up_cnt = dn_cnt = flat_cnt = lu_cnt = ld_cnt = 0
+sec_stats, actual_d = {}, date_str
+for c, v in snap.items():
+if len(c) != 4 or not c.isdigit() or c.startswith("00"): continue
+actual_d, cl, chg = v.get("dt", actual_d), v["Close"], v.get("chg", 0.0)
+prev = cl - chg
+pct = (chg / prev * 100.0) if prev > 0 else 0.0
+sec = code_sec.get(c, "上櫃其他" if v.get("is_otc") else "上市其他")
+sec_stats.setdefault(sec, {"up": 0, "dn": 0, "flat": 0, "pcts": []})["pcts"].append(pct)
+if chg > 0:
+up_cnt += 1; sec_stats[sec]["up"] += 1
+if pct >= 8.95: lu_cnt += 1
+elif chg < 0:
+dn_cnt += 1; sec_stats[sec]["dn"] += 1
+if pct <= -8.95: ld_cnt += 1
+else: flat_cnt += 1; sec_stats[sec]["flat"] += 1
+up_r, dn_r = [], []
+for k, v in sec_stats.items():
+if len(v["pcts"]) >= 1:
+ap = round(float(np.mean(v["pcts"])), 2)
+row = {"產業別": k, "家數": len(v["pcts"]), "平均漲跌(%)": ap, "上漲家數": v["up"], "下跌家數": v["dn"], "平盤": v["flat"]}
+(up_r if ap >= 0 else dn_r).append(row)
+up_df = pd.DataFrame(up_r).sort_values("平均漲跌(%)", ascending=False).reset_index(drop=True) if up_r else pd.DataFrame()
+dn_df = pd.DataFrame(dn_r).sort_values("平均漲跌(%)", ascending=True).reset_index(drop=True) if dn_r else pd.DataFrame()
+return {"data_date": actual_d, "total_cnt": up_cnt + dn_cnt + flat_cnt, "up_cnt": up_cnt, "dn_cnt": dn_cnt, "flat_cnt": flat_cnt, "limit_up_cnt": lu_cnt, "limit_dn_cnt": ld_cnt, "up_sectors": up_df, "dn_sectors": dn_df}
 def get_dual_model_potential_sectors(breadth=None):
-    up_map = {str(r["產業別"]): f"今日均漲 {r['平均漲跌(%)']:+.2f}%（{r['上漲家數']}家上漲）" for _, r in breadth["up_sectors"].iterrows()} if (breadth and isinstance(breadth.get("up_sectors"), pd.DataFrame) and not breadth["up_sectors"].empty) else {}
-    return pd.DataFrame([
-        {"潛力產業": "🧬 生技醫療 / CDMO", "即時盤面與趨勢狀態": up_map.get("生技醫療", "🛡️ 資金避風港｜底部出量站上核回歸線"), "核心選股白話重點": "低基期且不受關稅干擾，剛性需求帶動補漲。", "代表追蹤標的": "美時(1795)、藥華藥(6446)、保瑞(6472)、LLY"},
+up_map = {str(r["產業別"]): f"今日均漲 {r['平均漲跌(%)']:+.2f}%（{r['上漲家數']}家上漲）" for _, r in breadth["up_sectors"].iterrows()} if (breadth and isinstance(breadth.get("up_sectors"), pd.DataFrame) and not breadth["up_sectors"].empty) else {}
+return pd.DataFrame([
+{"潛力產業": "🧬 生技醫療 / CDMO", "即時盤面與趨勢狀態": up_map.get("生技醫療", "🛡️ 資金避風港｜底部出量站上核回歸線"), "核心選股白話重點": "低基期且不受關稅干擾，剛性需求帶動補漲。", "代表追蹤標的": "美時(1795)、藥華藥(6446)、保瑞(6472)、LLY"},
 {"潛力產業": "⚡ AI 電源與重電零組件", "即時盤面與趨勢狀態": up_map.get("電子零組件", "🔥 動能轉強｜ST短中線翻多＋SQZ紅柱放大"), "核心選股白話重點": "AI電力架構升級，修正後PE回落至10x~14x安全區。", "代表追蹤標的": "台達電(2308)、欣興(3037)、華城(1519)、ETN"},
 {"潛力產業": "🤖 機器人與邊緣 AI 設備", "即時盤面與趨勢狀態": up_map.get("電機機械", "🚀 突破起漲｜均量放大＋起漲訊號湧現"), "核心選股白話重點": "機器人商業化放量與轉單效應，毛利率逐季走升。", "代表追蹤標的": "上銀(2049)、所羅門(2359)、研華(2395)、ISRG"},
 {"潛力產業": "🏦 金融保險與高息傳產", "即時盤面與趨勢狀態": up_map.get("金融保險", "💎 低PE護體｜投信穩健買超＋沿均線墊高"), "核心選股白話重點": "PE僅約10.1x低估值區間，高現金殖利率抗震首選。", "代表追蹤標的": "富邦金(2881)、國泰金(2882)、長榮(2603)"}
