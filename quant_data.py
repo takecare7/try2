@@ -9,7 +9,6 @@ from datetime import datetime, timedelta, timezone
 warnings.filterwarnings("ignore")
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 TW_TZ = timezone(timedelta(hours=8))
-
 H_TWSE = "".join(["https://www.", "twse", ".com.tw"])
 H_OPEN = "".join(["https://openapi.", "twse", ".com.tw/v1"])
 H_TPEX = "".join(["https://www.", "tpex", ".org.tw"])
@@ -23,8 +22,7 @@ def is_tw_trading_day(dt_obj):
     return dt_obj.weekday() < 5 and dt_obj.strftime("%m-%d") not in TW_HOLIDAYS and dt_obj.strftime("%Y-%m-%d") not in TW_HOLIDAYS
 
 def get_recent_trade_dates(n=10):
-    cur = datetime.now(TW_TZ) - timedelta(days=1 if datetime.now(TW_TZ).hour < 9 else 0)
-    dates = []
+    cur, dates = datetime.now(TW_TZ) - timedelta(days=1 if datetime.now(TW_TZ).hour < 9 else 0), []
     while len(dates) < n:
         if is_tw_trading_day(cur): dates.append(cur.strftime("%Y-%m-%d"))
         cur -= timedelta(days=1)
@@ -218,7 +216,6 @@ def _fetch_tw_valuation_table():
         val_map.update(ex.submit(_get, f"{H_TPEX}/openapi/v1/tpex_mainboard_peratio_analysis", "SecuritiesCompanyCode", "PriceEarningRatio", "YieldRatio", "PriceBookRatio").result())
     if val_map: st.session_state["backup_val_tbl"] = val_map
     return val_map or st.session_state.get("backup_val_tbl", {})
-
 @st.cache_data(ttl=7200, show_spinner=False)
 def fetch_fundamental_davis_metrics(cid, is_tw=True, close_price=0.0, yf_ticker=""):
     info = {"pe": 0.0, "dy": 0.0, "pb": 0.0, "eps_ttm": 0.0, "rev_yoy": 0.0, "earn_growth": 0.0, "fair_price": 0.0, "fair_gap_pct": 0.0, "fair_tag": "估值校準中", "davis_score": 60, "davis_tag": "估值中性"}
@@ -250,7 +247,6 @@ def fetch_fundamental_davis_metrics(cid, is_tw=True, close_price=0.0, yf_ticker=
             info["rev_yoy"] = round(float(full_i.get("revenueGrowth") or 0.0) * 100.0, 1)
             info["earn_growth"] = round(float(full_i.get("earningsGrowth") or 0.0) * 100.0, 1)
     except Exception: pass
-
     if info["eps_ttm"] <= 0 and info["pe"] > 0 and close_price > 0: info["eps_ttm"] = round(close_price / info["pe"], 2)
     growth_rate = max(info["rev_yoy"], info["earn_growth"], 0.0) / 100.0
     eff_growth = max(growth_rate, 0.22 if info["pe"] >= 20.0 else 0.0)
@@ -258,13 +254,11 @@ def fetch_fundamental_davis_metrics(cid, is_tw=True, close_price=0.0, yf_ticker=
     target_pe = (25.0 if is_tw else 28.0) if (eff_growth >= 0.22 or info["pe"] >= 20.0) else ((20.0 if is_tw else 22.0) if eff_growth >= 0.12 else (15.0 if is_tw else 18.0))
     pe_fair = (est_eps * target_pe) if est_eps > 0 else ((close_price / info["pb"] * 1.5) if (info["pb"] > 0 and close_price > 0) else 0.0)
     fair_p = (pe_fair * 0.65 + target_mean * 0.35) if (pe_fair > 0 and target_mean > 0) else (pe_fair if pe_fair > 0 else target_mean)
-
     if fair_p > 0 and close_price > 0:
         info["fair_price"] = round(fair_p, 2)
         gap = round((fair_p - close_price) / close_price * 100.0, 1)
         info["fair_gap_pct"] = gap
         info["fair_tag"] = f"低估 +{gap:.1f}%" if gap >= 8.0 else (f"合理 ({gap:+.1f}%)" if gap >= -10.0 else f"溢價 {abs(gap):.1f}%")
-
     score, tags, pe = 55, [], info["pe"]
     if 6.0 <= pe <= 18.0: score += 18; tags.append(f"低PE({pe:.1f}x)")
     elif 18.0 < pe <= 28.0: score += 10; tags.append(f"合理PE({pe:.1f}x)")
@@ -545,18 +539,19 @@ def fetch_market_breadth_and_sectors(date_str):
         else: flat_cnt += 1; item["flat"] += 1
     up_r, dn_r = [], []
     for k, v in sec_stats.items():
-        if len(v["pcts"]) >= 1:
+        if v["pcts"]:
             ap = round(float(np.mean(v["pcts"])), 2)
-            row = {"產業別": k, "家數": len(v["pcts"]), "平均漲跌(%)": ap, "上漲家數": v["up"], "下跌家數":v["dn"], "平盤": v["flat"]}
-(up_r if ap >= 0 else dn_r).append(row)
-up_df = pd.DataFrame(up_r).sort_values("平均漲跌(%)", ascending=False).reset_index(drop=True) if up_r else pd.DataFrame()
-dn_df = pd.DataFrame(dn_r).sort_values("平均漲跌(%)", ascending=True).reset_index(drop=True) if dn_r else pd.DataFrame()
-return {"data_date": actual_d, "total_cnt": up_cnt + dn_cnt + flat_cnt, "up_cnt": up_cnt, "dn_cnt": dn_cnt, "flat_cnt": flat_cnt, "limit_up_cnt": lu_cnt, "limit_dn_cnt": ld_cnt, "up_sectors": up_df, "dn_sectors": dn_df}
+            row = {"產業別": k, "家數": len(v["pcts"]), "平均漲跌(%)": ap, "上漲家數": v["up"], "下跌家數": v["dn"], "平盤": v["flat"]}
+            (up_r if ap >= 0 else dn_r).append(row)
+    up_df = pd.DataFrame(up_r).sort_values("平均漲跌(%)", ascending=False).reset_index(drop=True) if up_r else pd.DataFrame()
+    dn_df = pd.DataFrame(dn_r).sort_values("平均漲跌(%)", ascending=True).reset_index(drop=True) if dn_r else pd.DataFrame()
+    return {"data_date": actual_d, "total_cnt": up_cnt + dn_cnt + flat_cnt, "up_cnt": up_cnt, "dn_cnt": dn_cnt, "flat_cnt": flat_cnt, "limit_up_cnt": lu_cnt, "limit_dn_cnt": ld_cnt, "up_sectors": up_df, "dn_sectors": dn_df}
+
 def get_dual_model_potential_sectors(breadth=None):
-up_map = {str(r["產業別"]): f"今日均漲 {r['平均漲跌(%)']:+.2f}%（{r['上漲家數']}家上漲）" for _, r in breadth["up_sectors"].iterrows()} if (breadth and isinstance(breadth.get("up_sectors"), pd.DataFrame) and not breadth["up_sectors"].empty) else {}
-return pd.DataFrame([
-{"潛力產業": "🧬 生技醫療 / CDMO", "即時盤面與趨勢狀態": up_map.get("生技醫療", "🛡️ 資金避風港｜底部出量站上核回歸線"), "核心選股白話重點": "低基期且不受關稅干擾，剛性需求帶動補漲。", "代表追蹤標的": "美時(1795)、藥華藥(6446)、保瑞(6472)、LLY"},
-{"潛力產業": "⚡ AI 電源與重電零組件", "即時盤面與趨勢狀態": up_map.get("電子零組件", "🔥 動能轉強｜ST短中線翻多＋SQZ紅柱放大"), "核心選股白話重點": "AI電力架構升級，修正後PE回落至10x~14x安全區。", "代表追蹤標的": "台達電(2308)、欣興(3037)、華城(1519)、ETN"},
-{"潛力產業": "🤖 機器人與邊緣 AI 設備", "即時盤面與趨勢狀態": up_map.get("電機機械", "🚀 突破起漲｜均量放大＋起漲訊號湧現"), "核心選股白話重點": "機器人商業化放量與轉單效應，毛利率逐季走升。", "代表追蹤標的": "上銀(2049)、所羅門(2359)、研華(2395)、ISRG"},
-{"潛力產業": "🏦 金融保險與高息傳產", "即時盤面與趨勢狀態": up_map.get("金融保險", "💎 低PE護體｜投信穩健買超＋沿均線墊高"), "核心選股白話重點": "PE僅約10.1x低估值區間，高現金殖利率抗震首選。", "代表追蹤標的": "富邦金(2881)、國泰金(2882)、長榮(2603)"}
-])
+    up_map = {str(r["產業別"]): f"今日均漲 {r['平均漲跌(%)']:+.2f}%（{r['上漲家數']}家上漲）" for _, r in breadth["up_sectors"].iterrows()} if (breadth and isinstance(breadth.get("up_sectors"), pd.DataFrame) and not breadth["up_sectors"].empty) else {}
+    return pd.DataFrame([
+        {"潛力產業": "🧬 生技醫療 / CDMO", "即時盤面與趨勢狀態": up_map.get("生技醫療", "🛡️ 資金避風港｜底部出量站上核回歸線"), "核心選股白話重點": "低基期且不受關稅干擾，剛性需求帶動補漲。", "代表追蹤標的": "美時(1795)、藥華藥(6446)、保瑞(6472)、LLY"},
+        {"潛力產業": "⚡ AI 電源與重電零組件", "即時盤面與趨勢狀態": up_map.get("電子零組件", "🔥 動能轉強｜ST短中線翻多＋SQZ紅柱放大"), "核心選股白話重點": "AI電力架構升級，修正後PE回落至10x~14x安全區。", "代表追蹤標的": "台達電(2308)、欣興(3037)、華城(1519)、ETN"},
+        {"潛力產業": "🤖 機器人與邊緣 AI 設備", "即時盤面與趨勢狀態": up_map.get("電機機械", "🚀 突破起漲｜均量放大＋起漲訊號湧現"), "核心選股白話重點": "機器人商業化放量與轉單效應，毛利率逐季走升。", "代表追蹤標的": "上銀(2049)、所羅門(2359)、研華(2395)、ISRG"},
+        {"潛力產業": "🏦 金融保險與高息傳產", "即時盤面與趨勢狀態": up_map.get("金融保險", "💎 低PE護體｜投信穩健買超＋沿均線墊高"), "核心選股白話重點": "PE僅約10.1x低估值區間，高現金殖利率抗震首選。", "代表追蹤標的": "富邦金(2881)、國泰金(2882)、長榮(2603)"}
+    ])
