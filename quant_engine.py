@@ -254,12 +254,13 @@ def get_yesterday_daytrade_ranking():
             amp_pct = ((h_px - l_px) / max(o_px, 1.0)) * 100.0
             est_pnl = int((h_px - l_px) * 1000 * 0.45 - _calc_daytrade_cost(o_px * 1000, c_px * 1000, "TW"))
             cid = str(tk).replace(".TW", "").replace(".TWO", "").strip()
-            pe_v = val_tbl.get(cid, {}).get("pe", 0.0)
-            pe_tag = f"PE {pe_v:.1f}x" if pe_v > 0 else "-"
+            v_item = val_tbl.get(cid, {})
+            pe_v, dy_v = v_item.get("pe", 0.0), v_item.get("dy", 0.0)
+            pe_tag = f"PE {pe_v:.1f}x / 息{dy_v:.1f}%" if pe_v > 0 else "-"
             return {
                 "標的名稱": qd.format_sym_name(tk), "交易日期": str(last["date"])[:10],
                 "開盤價": o_px, "最高價": h_px, "最低價": l_px, "收盤價": c_px,
-                "估值位階": pe_tag,
+                "基本面估值": pe_tag,
                 "當日振幅(%)": round(amp_pct, 2), "1張波段當沖預估淨利": est_pnl,
             }
         except Exception:
@@ -276,7 +277,6 @@ def get_yesterday_daytrade_ranking():
 
 @st.cache_data(ttl=60, show_spinner=False)
 def get_market_8_signals():
-    """多執行緒並行計算大盤8大訊號（TTL 60秒，大幅加速首頁與狀態列載入）"""
     try:
         def _dl_idx(sym):
             d = yf.download(sym, period="5d", interval="5m", progress=False)
