@@ -1,464 +1,217 @@
-import json
-from datetime import datetime, timedelta, timezone
 import streamlit as st
-import streamlit.components.v1 as components
-import numpy as np
-import pandas as pd
 import plotly.graph_objects as go
-import pytz
-from apscheduler.schedulers.background import BackgroundScheduler
+from plotly.subplots import make_subplots
+import pandas as pd
+from quant_data import fetch_market_kline
 
-import quant_core as qc
+st.set_page_config(page_title="POPCO V2 跨市場量化戰情室", layout="wide")
 
-TW_TZ = timezone(timedelta(hours=8))
+# 注入簡潔白色主題與卡片樣式
+st.markdown("""
+<style>
+    .metric-card {
+        background-color: #f8f9fa;
+        border: 1px solid #e9ecef;
+        border-radius: 8px;
+        padding: 12px 16px;
+        text-align: center;
+    }
+    .metric-title { font-size: 13px; color: #6c757d; margin-bottom: 4px; }
+    .metric-value { font-size: 20px; font-weight: 700; color: #212529; }
+    .metric-sub { font-size: 12px; color: #198754; margin-top: 2px; }
+</style>
+""", unsafe_allow_html=True)
 
-st.set_page_config(page_title="POPCO V2 全球量化戰情室", layout="wide", initial_sidebar_state="expanded")
+# --- 左側導航欄：台美股分流 + 產業雷達 ---
+st.sidebar.title("📊 POPCO V2 量化系統")
+page = st.sidebar.radio(
+    "選擇戰情室模組",
+    [
+        "🇹🇼 台股 POPCO K線戰情室",
+        "🇺🇸 美股 POPCO K線戰情室",
+        "🚀 雙模型潛力產業雷達 (2027 Q1)"
+    ]
+)
 
-st.markdown("""<style>
-.stApp { background-color: #ffffff; color: #0f172a; }
-[data-testid="stSidebar"] { background-color: #f8fafc; border-right: 1px solid #e2e8f0; }
-.compact-strip { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid #2563eb; border-radius: 8px; padding: 7px 12px; margin-bottom: 8px; font-size: 0.84rem; line-height: 1.6; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.strip-pill { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 2px 8px; font-weight: 600; color: #1e293b; }
-.diamond-bull { background: linear-gradient(135deg, #fff1f2 0%, #ffe4e6 100%); border-left: 6px solid #e11d48; border: 1px solid #fecdd3; border-radius: 10px; padding: 11px 15px; margin-bottom: 8px; line-height: 1.65; }
-.diamond-bear { background: linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%); border-left: 6px solid #16a34a; border: 1px solid #bbf7d0; border-radius: 10px; padding: 11px 15px; margin-bottom: 8px; line-height: 1.65; }
-.diamond-neutral { background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%); border-left: 6px solid #64748b; border: 1px solid #cbd5e1; border-radius: 10px; padding: 11px 15px; margin-bottom: 8px; line-height: 1.65; }
-.diamond-title { font-size: 1.08rem; font-weight: 800; letter-spacing: 0.3px; margin-bottom: 3px; }
-.red-risk-box { background-color: #fef2f2; border: 1.5px solid #ef4444; border-left: 6px solid #dc2626; color: #b91c1c; border-radius: 8px; padding: 10px 14px; margin-bottom: 10px; font-weight: 700; font-size: 0.94rem; }
-.kpi-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 10px; }
-.kpi-card { background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px; }
-.kpi-label { font-size: 0.74rem; color: #64748b; margin-bottom: 2px; font-weight: 600; }
-.kpi-val { font-size: 0.92rem; font-weight: 700; color: #0f172a; word-break: break-word; line-height: 1.3; }
-@media (max-width: 768px) { .block-container { padding: 0.6rem 0.45rem 1.8rem 0.45rem !important; } h1 { font-size: 1.22rem !important; } .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
-</style>""", unsafe_allow_html=True)
+def render_kline_workspace(market: str):
+    is_tw = (market == "TW")
+    title = "🇹🇼 台股 POPCO V2 K線與基本面戰情室" if is_tw else "🇺🇸 美股 POPCO V2 K線與基本面戰情室"
+    default_symbol = "3037" if is_tw else "NVDA"
+    placeholder = "輸入代號或中文 (如: 2330, 欣興, 緯創)" if is_tw else "輸入代號或中文 (如: NVDA, TSLA, 輝達)"
+    
+    st.subheader(title)
+    
+    # 頂部精簡控制列
+    col1, col2, col3 = st.columns([2, 1, 1])
+    with col1:
+        symbol_input = st.text_input("查詢標的", value=default_symbol, placeholder=placeholder)
+    with col2:
+        period = st.selectbox("K線時間區間", ["3mo", "6mo", "1y", "2y"], index=1)
+    with col3:
+        color_style = st.selectbox(
+            "K線漲跌配色",
+            ["台式 (紅漲綠跌)", "美式 (綠漲紅跌)"],
+            index=0 if is_tw else 1
+        )
 
-DEFAULT_WATCHLIST = [
-    {"name": "台積電", "code": "2330", "query": "2330 台積電"},
-    {"name": "資通", "code": "2471", "query": "2471 資通"},
-    {"name": "欣興", "code": "3037", "query": "3037 欣興"},
-    {"name": "鴻海", "code": "2317", "query": "2317 鴻海"},
-    {"name": "緯創", "code": "3231", "query": "3231 緯創"},
-    {"name": "輝達", "code": "NVDA", "query": "NVDA 輝達"},
-]
+    df, fundamentals, resolved_ticker = fetch_market_kline(symbol_input, market, period)
 
-if "watchlist" not in st.session_state:
-    st.session_state["watchlist"] = DEFAULT_WATCHLIST.copy()
-if "active_query" not in st.session_state:
-    st.session_state["active_query"] = "2471 資通"
+    if df is None or df.empty:
+        st.error(f"查無標的 `{symbol_input}` ({resolved_ticker}) 的交易資料，請確認代號是否正確。")
+        return
 
-col_t1, col_t2 = st.columns([4.2, 1])
-with col_t1:
-    st.title("🚀 POPCO V2 — 零延遲雙態量化戰情室")
-with col_t2:
-    if st.button("⚡ 即時同步刷新", use_container_width=True):
-        qc.clear_all_market_caches()
-        st.rerun()
+    # 決定漲跌顏色
+    up_color = "#ef5350" if "紅漲" in color_style else "#26a69a"
+    down_color = "#26a69a" if "紅漲" in color_style else "#ef5350"
 
-@st.cache_resource
-def start_scheduler():
-    try:
-        scheduler = BackgroundScheduler(timezone=pytz.timezone('Asia/Taipei'))
-        scheduler.add_job(qc.job_0830, 'cron', day_of_week='mon-fri', hour=8, minute=30, id='job_0830', replace_existing=True)
-        scheduler.add_job(qc.job_0930, 'cron', day_of_week='mon-fri', hour=9, minute=30, id='job_0930', replace_existing=True)
-        scheduler.add_job(qc.job_1530, 'cron', day_of_week='mon-fri', hour=15, minute=30, id='job_1530', replace_existing=True)
-        if not scheduler.running:
-            scheduler.start()
-        return scheduler
-    except Exception:
-        return None
+    latest = df.iloc[-1]
+    prev = df.iloc[-2] if len(df) > 1 else latest
+    chg = latest['Close'] - prev['Close']
+    chg_pct = (chg / prev['Close']) * 100
 
-start_scheduler()
+    # 頂部即時狀態條
+    st.info(
+        f"**{fundamentals['name']} ({resolved_ticker})** ｜ 最新收盤：**{latest['Close']:.2f}** "
+        f"({chg:+.2f} / {chg_pct:+.2f}%) ｜ POPCO V2 訊號：**{latest['POPCO_Signal']}** ｜ 資料日期：{latest['DateStr']}"
+    )
 
-with st.sidebar:
-    st.header("⏱️ 盤中看盤局部自動刷新")
-    auto_refresh = st.toggle("🔄 盤中自動跳動 (每 15 秒)", value=True, help="僅在交易時段局部更新 K 線與報價，整頁不閃爍")
+    # --- 繪製三層同步 K 線圖 (徹底對齊 X 軸) ---
+    fig = make_subplots(
+        rows=3, cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.04,
+        row_heights=[0.62, 0.18, 0.20],
+        subplot_titles=("價格與 POPCO 趨勢線", "成交量", "RSI (14) 動能指標")
+    )
 
-    st.divider()
-    st.header("🔍 股票搜尋與自選清單")
-    sb_search = st.text_input("輸入名稱或代號直接查詢", placeholder="如：資通、安碁資訊、2330、NVDA...", key="sb_unified_search").strip()
+    # 1. 主圖：K線 + 均線 + Kalman 趨勢線
+    fig.add_trace(go.Candlestick(
+        x=df['DateStr'],
+        open=df['Open'], high=df['High'], low=df['Low'], close=df['Close'],
+        increasing_line_color=up_color, decreasing_line_color=down_color,
+        name="K線"
+    ), row=1, col=1)
 
-    c_add1, c_add2 = st.columns(2)
-    with c_add1:
-        if st.button("🔎 立即查詢", use_container_width=True) and sb_search:
-            st.session_state["active_query"] = sb_search
-            st.rerun()
-    with c_add2:
-        if st.button("➕ 加入自選", use_container_width=True):
-            target_q = sb_search if sb_search else st.session_state["active_query"]
-            lbl, sym = qc.resolve_free_query(target_q)
-            code_clean = sym.replace(".TW", "").replace(".TWO", "")
-            name_clean = lbl.replace(code_clean, "").replace("(", "").replace(")", "").strip() or code_clean
-            if not any(item["code"] == code_clean for item in st.session_state["watchlist"]):
-                st.session_state["watchlist"].append({"name": name_clean, "code": code_clean, "query": lbl})
-            st.session_state["active_query"] = lbl
-            st.rerun()
+    fig.add_trace(go.Scatter(
+        x=df['DateStr'], y=df['Trend_Line'],
+        line=dict(color='#ff9800', width=2), name="POPCO 趨勢線"
+    ), row=1, col=1)
 
-    st.caption("點擊下方自選標的直接切換 K 線圖：")
-    for idx, item in enumerate(st.session_state["watchlist"]):
-        wc1, wc2 = st.columns([4.2, 1])
-        is_curr = item["code"] in st.session_state["active_query"].upper()
-        with wc1:
-            if st.button(f"{'📍' if is_curr else '📈'} {item['name']} ({item['code']})", key=f"wl_sel_{idx}_{item['code']}", use_container_width=True):
-                st.session_state["active_query"] = item["query"]
-                st.rerun()
-        with wc2:
-            if st.button("🗑️", key=f"wl_del_{idx}_{item['code']}", help="刪除此自選"):
-                st.session_state["watchlist"].pop(idx)
-                st.rerun()
+    fig.add_trace(go.Scatter(
+        x=df['DateStr'], y=df['MA20'],
+        line=dict(color='#2196f3', width=1.2, dash='dot'), name="20MA 月線"
+    ), row=1, col=1)
 
-    st.divider()
-    st.header("📐 TradingView 圖層控制")
-    show_diamonds = st.checkbox("🚀起漲 & 轉折菱形標記", value=True)
-    show_st10 = st.checkbox("Supertrend 短線 (10)", value=True)
-    show_st50 = st.checkbox("Supertrend 中波段 (50)", value=True)
-    show_st100 = st.checkbox("Supertrend 長趨勢 (100)", value=False)
-    show_kr = st.checkbox("Epanechnikov 核回歸線", value=True)
-    show_smc_struct = st.checkbox("SMC 結構與訂單塊支撐壓力", value=True)
+    # 2. 副圖一：成交量
+    vol_colors = [up_color if c >= o else down_color for c, o in zip(df['Close'], df['Open'])]
+    fig.add_trace(go.Bar(
+        x=df['DateStr'], y=df['Volume'],
+        marker_color=vol_colors, name="成交量"
+    ), row=2, col=1)
 
-    st.divider()
-    st.header("📲 Telegram 推播設定")
-    manual_token = st.text_input("Bot Token", type="password", placeholder="123456:ABC-DEF...")
-    manual_chat_id = st.text_input("Chat ID", placeholder="-100123456789")
-    if st.button("測試【08:30 盤前早報】", use_container_width=True):
-        ok, msg = qc.job_0830(manual_token, manual_chat_id)
-        st.success(msg) if ok else st.error(msg)
-    if st.button("測試【09:30 盤中動能】", use_container_width=True):
-        ok, msg = qc.job_0930(manual_token, manual_chat_id)
-        st.success(msg) if ok else st.error(msg)
-    if st.button("測試【15:30 盤後法人】", use_container_width=True):
-        ok, msg = qc.job_1530(manual_token, manual_chat_id)
-        st.success(msg) if ok else st.error(msg)
+    # 3. 副圖二：RSI 指標
+    fig.add_trace(go.Scatter(
+        x=df['DateStr'], y=df['RSI'],
+        line=dict(color='#9c27b0', width=1.5), name="RSI(14)"
+    ), row=3, col=1)
+    fig.add_hline(y=70, line_dash="dash", line_color="gray", row=3, col=1)
+    fig.add_hline(y=30, line_dash="dash", line_color="gray", row=3, col=1)
 
-display_label, yf_symbol = qc.resolve_free_query(st.session_state["active_query"])
-is_tw_market = str(yf_symbol).endswith((".TW", ".TWO")) or str(yf_symbol).isdigit()
+    # 【關鍵修正】強制三層子圖共用連續類別 X 軸，並控制刻度數量避免重疊
+    fig.update_xaxes(type='category', nticks=10, showgrid=True, gridcolor='#f0f0f0')
+    fig.update_layout(
+        height=650,
+        xaxis_rangeslider_visible=False,
+        template="plotly_white",
+        margin=dict(l=20, r=20, t=35, b=20),
+        hovermode="x unified",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+    )
 
-c_hdr, c_per, c_int = st.columns([2.4, 1, 1.1])
-with c_hdr:
-    st.markdown(f"### 📌 目前檢視標的：`{display_label}` (`{yf_symbol}`)")
-with c_per:
-    period = st.selectbox("📅 K線區間", ["5d", "1mo", "3mo", "6mo", "1y", "2y"], index=3)
-with c_int:
-    interval_map = {"日線 (1d)": "1d", "週線 (1wk)": "1wk", "60分鐘 (60m)": "60m", "30分鐘 (30m)": "30m", "15分鐘 (15m)": "15m", "5分鐘 (5m)": "5m"}
-    interval_label = st.selectbox("⏱️ 時間分段", list(interval_map.keys()), index=0)
-    interval = interval_map[interval_label]
+    st.plotly_chart(fig, use_container_width=True)
 
-def _render_tv_lightweight_html(df, interval_str, smc_full, opts):
-    df_c = df.copy().dropna(subset=["Open", "High", "Low", "Close"]).copy()
-    is_intraday = interval_str not in ["1d", "1wk"]
+    # --- K線圖正下方：四大基本面量化分析模型（精簡重點版） ---
+    st.markdown("#### 📌 四大基本面量化快篩（低 PE 護城河檢核）")
+    
+    pe_val = fundamentals['pe']
+    pe_tag = "✅ 低估值安全區 (<15x)" if isinstance(pe_val, float) and pe_val < 15 else "⚠️ 留意估值位階"
+    if pe_val == "N/A":
+        pe_tag = "暫無預估數據"
 
-    if is_intraday:
-        times = [int(pd.Timestamp(t).timestamp()) + 28800 for t in df_c.index]
-    else:
-        times = [pd.Timestamp(t).strftime("%Y-%m-%d") for t in df_c.index]
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-title">1. 本益比估值 (PE)</div>
+            <div class="metric-value">{pe_val}x</div>
+            <div class="metric-sub">{pe_tag}</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with c2:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-title">2. 獲利成長動能 (EPS YoY)</div>
+            <div class="metric-value">{fundamentals['eps_growth']}</div>
+            <div class="metric-sub">排除低 PE 價值陷阱</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with c3:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-title">3. 現金殖利率保護</div>
+            <div class="metric-value">{fundamentals['div_yield']}</div>
+            <div class="metric-sub">下檔高息防禦支撐</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with c4:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-title">4. 機構法人持股共識</div>
+            <div class="metric-value">{fundamentals['inst_held']}</div>
+            <div class="metric-sub">籌碼穩定度指標</div>
+        </div>
+        """, unsafe_allow_html=True)
 
-    candles, volumes, sqz_bars = [], [], []
-    st10_up, st10_dn, st50_up, st50_dn, st100_up, st100_dn, kr_line = [], [], [], [], [], [], []
-    markers, smc_lines = [], []
-    BULL_C, BEAR_C = "#ef5350", "#26a69a"
+def render_sector_radar():
+    st.subheader("🚀 四大基本面 + POPCO V2 雙模型潛力產業雷達")
+    st.caption("結合「低 PE 估值安全邊際 + 獲利實質成長」與「POPCO V2 籌碼轉折/多頭共振」，篩選當前具備上漲動能的產業族群：")
 
-    for i in range(len(df_c)):
-        t_val = times[i]
-        o_v, h_v, l_v, c_v = float(df_c["Open"].iloc[i]), float(df_c["High"].iloc[i]), float(df_c["Low"].iloc[i]), float(df_c["Close"].iloc[i])
-        v_v = float(df_c["Volume"].iloc[i])
-        is_up = c_v >= o_v
-        c_col = BULL_C if is_up else BEAR_C
+    sector_data = [
+        {
+            "潛力產業別": "1. 生技醫療與 AI 智慧醫療",
+            "四大基本面評析 (低PE/防禦)": "評價處於歷史低檔區，不受關稅戰與晶片管制直接衝擊，具備剛性需求與防禦護城河。",
+            "POPCO V2 動能特徵": "大盤高檔震盪時資金避風港效應明顯，頻繁出現「破底翻」與底部出量紅燈訊號。",
+            "觀察方向 / 指標股": "新藥研發、CDMO 委託製造（如：保瑞 6472、藥華藥 6446、美股 LLY）"
+        },
+        {
+            "潛力產業別": "2. AI 伺服器電源與重電儲能",
+            "四大基本面評析 (低PE/成長)": "800V 高壓直流電源與資料中心電力需求強勁，2027 獲利能見度高，修正後 PE 回落至合理區。",
+            "POPCO V2 動能特徵": "股價回測季線或 POPCO 趨勢線後支撐強勁，法人買盤回補帶動多頭排列。",
+            "觀察方向 / 指標股": "高階電源、重電變壓器（如：台達電 2308、華城 1519、美股 ETN）"
+        },
+        {
+            "潛力產業別": "3. 人形機器人與邊緣 AI 工業電腦",
+            "四大基本面評析 (訂單能見度)": "迎來機器人商業化放量與非紅供應鏈轉單，在手訂單明確、單季毛利率具三率三升潛力。",
+            "POPCO V2 動能特徵": "受實體 AI (Physical AI) 題材催化，短線量能放大且站穩 20MA 之上。",
+            "觀察方向 / 指標股": "精密傳動元件、AI 視覺與控制器（如：上銀 2049、所羅門 2359、美股 ISRG）"
+        },
+        {
+            "潛力產業別": "4. 金融與高殖利率低基期傳產",
+            "四大基本面評析 (低PE < 12x)": "本益比普遍低於 12 倍，受惠高股息配發預期，具備極高的估值安全邊際與下檔保護。",
+            "POPCO V2 動能特徵": "權值電子股休息時，投信與外資防禦性資金明顯轉進，呈現穩健階梯式墊高。",
+            "觀察方向 / 指標股": "壽險金控、高配息航運（如：富邦金 2881、長榮 2603）"
+        }
+    ]
 
-        candles.append({"time": t_val, "open": o_v, "high": h_v, "low": l_v, "close": c_v})
-        volumes.append({"time": t_val, "value": v_v, "color": "rgba(239, 83, 80, 0.55)" if is_up else "rgba(38, 166, 154, 0.55)"})
+    df_sectors = pd.DataFrame(sector_data)
+    st.table(df_sectors)
 
-        if "SQZ_Val" in df_c.columns and not pd.isna(df_c["SQZ_Val"].iloc[i]):
-            sqz_bars.append({
-                "time": t_val,
-                "value": float(df_c["SQZ_Val"].iloc[i]),
-                "color": str(df_c["SQZ_Color"].iloc[i]) if "SQZ_Color" in df_c.columns else c_col
-            })
+    st.info("💡 **雙模型交叉操作心法**：先在「產業雷達」鎖定低估值且具題材催化的族群，再切換至左側 **台股/美股 K線戰情室**，確認該標的 PE 處於安全區間且 POPCO V2 亮出「多頭共振 (紅燈)」時再行分批切入。")
 
-        if opts["st10"]:
-            if not pd.isna(df_c["ST10_Up"].iloc[i]): st10_up.append({"time": t_val, "value": float(df_c["ST10_Up"].iloc[i])})
-            if not pd.isna(df_c["ST10_Dn"].iloc[i]): st10_dn.append({"time": t_val, "value": float(df_c["ST10_Dn"].iloc[i])})
-        if opts["st50"]:
-            if not pd.isna(df_c["ST50_Up"].iloc[i]): st50_up.append({"time": t_val, "value": float(df_c["ST50_Up"].iloc[i])})
-            if not pd.isna(df_c["ST50_Dn"].iloc[i]): st50_dn.append({"time": t_val, "value": float(df_c["ST50_Dn"].iloc[i])})
-        if opts["st100"]:
-            if not pd.isna(df_c["ST100_Up"].iloc[i]): st100_up.append({"time": t_val, "value": float(df_c["ST100_Up"].iloc[i])})
-            if not pd.isna(df_c["ST100_Dn"].iloc[i]): st100_dn.append({"time": t_val, "value": float(df_c["ST100_Dn"].iloc[i])})
-        if opts["kr"] and not pd.isna(df_c["Kernel_MA"].iloc[i]):
-            kr_line.append({"time": t_val, "value": float(df_c["Kernel_MA"].iloc[i])})
-
-        if opts["diamonds"]:
-            is_bo = bool(df_c["Breakout_1st"].iloc[i]) if "Breakout_1st" in df_c.columns else False
-            dv = int(df_c["Plot_Diamond"].iloc[i]) if "Plot_Diamond" in df_c.columns else 0
-            if is_bo:
-                markers.append({"time": t_val, "position": "belowBar", "color": "#dc2626", "shape": "arrowUp", "text": f"🚀起漲(Lv.{max(3, abs(dv))})"})
-            elif dv > 0:
-                markers.append({"time": t_val, "position": "belowBar", "color": "#e11d48", "shape": "arrowUp", "text": f"♦Lv.{dv}"})
-            elif dv < 0:
-                markers.append({"time": t_val, "position": "aboveBar", "color": "#16a34a", "shape": "arrowDown", "text": f"❇Lv.{abs(dv)}"})
-
-    if opts["smc"] and smc_full:
-        for st_item in smc_full.get("structures", [])[-4:]:
-            s_i, e_i = st_item["start_idx"], st_item["end_idx"]
-            if 0 <= s_i < len(times) and 0 <= e_i < len(times) and s_i < e_i:
-                smc_lines.append({"color": "#dc2626" if st_item["bias"] == 1 else "#16a34a", "style": 2, "data": [{"time": times[s_i], "value": st_item["price"]}, {"time": times[e_i], "value": st_item["price"]}]})
-        for ob in (smc_full.get("swing_obs", []) + smc_full.get("internal_obs", []))[-2:]:
-            s_i = ob["start_idx"]
-            if 0 <= s_i < len(times) - 1:
-                ob_col = "rgba(225, 29, 72, 0.65)" if ob["bias"] == 1 else "rgba(22, 163, 74, 0.65)"
-                smc_lines.append({"color": ob_col, "style": 1, "data": [{"time": times[s_i], "value": ob["top"]}, {"time": times[-1], "value": ob["top"]}]})
-                smc_lines.append({"color": ob_col, "style": 1, "data": [{"time": times[s_i], "value": ob["bottom"]}, {"time": times[-1], "value": ob["bottom"]}]})
-
-    payload = json.dumps({
-        "is_intraday": is_intraday, "candles": candles, "volumes": volumes, "sqz_bars": sqz_bars,
-        "kr": kr_line, "st10_up": st10_up, "st10_dn": st10_dn,
-        "st50_up": st50_up, "st50_dn": st50_dn, "st100_up": st100_up, "st100_dn": st100_dn,
-        "markers": markers, "smc_lines": smc_lines
-    })
-
-    tv_cdn = "".join(["https://cdn.jsdelivr", ".net/npm/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"])
-
-    html_code = f"""<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <script src="{tv_cdn}"></script>
-  <style>
-    body {{ margin: 0; padding: 0; background: #ffffff; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
-    .chart-wrap {{ border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; }}
-    .pane-label {{ font-size: 11px; font-weight: 700; color: #475569; padding: 3px 10px; background: #f8fafc; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #f1f5f9; }}
-    .pane-label:first-child {{ border-top: none; }}
-  </style>
-</head>
-<body>
-  <div class="chart-wrap">
-    <div class="pane-label">📈 K線主圖（紅漲綠跌｜藍線:核回歸｜紅綠線:Supertrend｜🚀起漲 & ♦轉折標記）</div>
-    <div id="c_main" style="width:100%; height:450px;"></div>
-    <div class="pane-label">📊 成交量（紅買綠賣）</div>
-    <div id="c_vol" style="width:100%; height:110px;"></div>
-    <div class="pane-label">⚡ Squeeze Momentum 擠壓動能（亮紅強攻 / 暗紅趨緩 / 亮綠弱殺 / 暗綠止跌）</div>
-    <div id="c_sqz" style="width:100%; height:130px;"></div>
-  </div>
-  <script>
-    const data = {payload};
-    const baseOpts = {{
-      layout: {{ textColor: '#1e293b', background: {{ type: 'solid', color: '#ffffff' }} }},
-      grid: {{ vertLines: {{ color: '#f1f5f9' }}, horzLines: {{ color: '#f1f5f9' }} }},
-      crosshair: {{ mode: 1 }},
-      timeScale: {{ timeVisible: data.is_intraday, secondsVisible: false, borderColor: '#cbd5e1' }},
-      rightPriceScale: {{ borderColor: '#cbd5e1', minimumWidth: 68 }}
-    }};
-    const cMain = LightweightCharts.createChart(document.getElementById('c_main'), baseOpts);
-    const cVol = LightweightCharts.createChart(document.getElementById('c_vol'), {{ ...baseOpts, timeScale: {{ visible: false }} }});
-    const cSqz = LightweightCharts.createChart(document.getElementById('c_sqz'), baseOpts);
-
-    const candleSeries = cMain.addCandlestickSeries({{ upColor: '#ef5350', downColor: '#26a69a', borderVisible: false, wickUpColor: '#ef5350', wickDownColor: '#26a69a' }});
-    candleSeries.setData(data.candles);
-    if (data.markers && data.markers.length > 0) candleSeries.setMarkers(data.markers);
-
-    const addLine = (arr, color, width, style=0) => {{
-      if (!arr || arr.length === 0) return;
-      const s = cMain.addLineSeries({{ color, lineWidth: width, lineStyle: style, lastValueVisible: false, priceLineVisible: false }});
-      s.setData(arr);
-    }};
-    addLine(data.kr, '#2563eb', 2, 0);
-    addLine(data.st10_up, '#dc2626', 1, 0);
-    addLine(data.st10_dn, '#16a34a', 1, 0);
-    addLine(data.st50_up, '#ea580c', 2, 2);
-    addLine(data.st50_dn, '#0d9488', 2, 2);
-    addLine(data.st100_up, '#991b1b', 2, 1);
-    addLine(data.st100_dn, '#15803d', 2, 1);
-    if (data.smc_lines) data.smc_lines.forEach(item => addLine(item.data, item.color, 1, item.style));
-
-    const volSeries = cVol.addHistogramSeries({{ priceFormat: {{ type: 'volume' }} }});
-    volSeries.setData(data.volumes);
-
-    const sqzSeries = cSqz.addHistogramSeries({{}});
-    sqzSeries.setData(data.sqz_bars);
-
-    const charts = [cMain, cVol, cSqz];
-    charts.forEach((c, idx) => {{
-      c.timeScale().subscribeVisibleLogicalRangeChange(range => {{
-        if (!range) return;
-        charts.forEach((other, oIdx) => {{ if (idx !== oIdx) other.timeScale().setVisibleLogicalRange(range); }});
-      }});
-    }});
-    cMain.timeScale().fitContent();
-    window.addEventListener('resize', () => {{
-      const w = document.body.clientWidth;
-      cMain.applyOptions({{ width: w }});
-      cVol.applyOptions({{ width: w }});
-      cSqz.applyOptions({{ width: w }});
-    }});
-  </script>
-</body>
-</html>"""
-    components.html(html_code, height=765, scrolling=False)
-
-tab1, tab2, tab3, tab4 = st.tabs([
-    "📊 POPCO V2 綜合戰情室",
-    "⚡ AI 自由資金當沖回測",
-    "🔥 昨日當沖排行",
-    "🏦 上市櫃三大法人雷達"
-])
-
-with tab1:
-    now_tw = datetime.now(TW_TZ)
-    wd, hm = now_tw.weekday(), now_tw.hour * 100 + now_tw.minute
-    in_session = (is_tw_market and wd < 5 and 900 <= hm <= 1335) or ((not is_tw_market) and ((wd < 5 and hm >= 2130) or (1 <= wd <= 5 and hm <= 500)))
-    frag_interval = "15s" if (auto_refresh and in_session) else None
-
-    @st.fragment(run_every=frag_interval)
-    def render_war_room_live():
-        df, meta = qc.fetch_popco_v2_model(yf_symbol, period=period, interval=interval)
-
-        if df is not None and meta is not None and "error" not in meta:
-            p_info = meta['popco']
-            cards = meta['summary_cards']
-            fund_info = meta.get('fundamental_info', {})
-            smc_full = qc.compute_luxalgo_smc_full(df)
-            last = df.iloc[-1]
-            prev_c = df['Close'].iloc[-2]
-            chg_pct = ((last['Close'] - prev_c) / prev_c) * 100
-            chg_color = "#dc2626" if chg_pct >= 0 else "#16a34a"
-
-            pills = [f"<span class='strip-pill'>⚡ {meta.get('sync_source', '官方同步')} ({meta.get('latest_date', '')})</span>"]
-            mkt_8, breadth = {}, None
-            if is_tw_market:
-                mkt_8 = qc.get_market_8_signals()
-                breadth = qc.fetch_market_breadth_and_sectors("")
-                if mkt_8.get("curr"):
-                    pills.append(f"<span class='strip-pill'>🧭 加權 {mkt_8['curr']} ({mkt_8['chg_pct']:+.2f}%)｜{mkt_8.get('advice', '')} ({mkt_8.get('score', 0):+d}分)</span>")
-                if breadth and breadth.get("total_cnt", 0) > 0:
-                    pills.append(f"<span class='strip-pill'>📊 <span style='color:#dc2626;'>漲 {breadth['up_cnt']}(停{breadth['limit_up_cnt']})</span> / <span style='color:#16a34a;'>跌 {breadth['dn_cnt']}(停{breadth['limit_dn_cnt']})</span></span>")
-            if auto_refresh and in_session:
-                pills.append(f"<span class='strip-pill' style='color:#16a34a;'>🟢 盤中即時跳動中 ({datetime.now(TW_TZ).strftime('%H:%M:%S')})</span>")
-
-            st.markdown(f"<div class='compact-strip'>{''.join(pills)}</div>", unsafe_allow_html=True)
-
-            c_exp1, c_exp2 = st.columns(2)
-            with c_exp1:
-                if is_tw_market and (mkt_8.get("signals") or breadth is not None):
-                    total_sec_cnt = (len(breadth['up_sectors']) + len(breadth['dn_sectors'])) if breadth else 0
-                    with st.expander(f"🏭 大盤 8 大燈號 & 台股全產業輪動（{total_sec_cnt} 產業）", expanded=False):
-                        if mkt_8.get("signals"):
-                            sig_html = " ｜ ".join([f"{'🔴' if ok else '⚪'} {name}" for name, ok in mkt_8["signals"]])
-                            st.markdown(f"**5分K KD: K{mkt_8['k']} / D{mkt_8['d']}：** {sig_html}")
-                        if breadth is not None:
-                            cs1, cs2 = st.columns(2)
-                            with cs1:
-                                st.markdown(f"##### 🔴 上漲產業（{len(breadth['up_sectors'])}）")
-                                if not breadth["up_sectors"].empty: st.dataframe(breadth["up_sectors"], use_container_width=True, hide_index=True)
-                            with cs2:
-                                st.markdown(f"##### 🟢 下跌產業（{len(breadth['dn_sectors'])}）")
-                                if not breadth["dn_sectors"].empty: st.dataframe(breadth["dn_sectors"], use_container_width=True, hide_index=True)
-
-            with c_exp2:
-                with st.expander(f"💎 四大基本面量化分析模型（{fund_info.get('davis_tag', '估值檢視')}）", expanded=False):
-                    if fund_info.get("applicable"):
-                        f1, f2, f3, f4 = st.columns(4)
-                        f1.metric("近四季 EPS", f"{fund_info.get('eps_ttm', 0):.2f} 元")
-                        f2.metric("目前本益比 (PE)", f"{fund_info.get('pe', 0):.1f} x")
-                        f3.metric("戴維斯雙擊評分", f"{fund_info.get('davis_score', 60)} 分")
-                        f4.metric("PEG 本益成長比", f"{fund_info.get('peg', 0):.2f}" if fund_info.get("peg", 0) > 0 else "N/A")
-                        rb = fund_info.get("river_bands", {})
-                        if rb: st.markdown("**📊 本益比河流位階價格帶：** " + " ｜ ".join([f"`{k}: {v}元`" for k, v in rb.items()]))
-                        if fund_info.get("floor_5pct", 0) > 0:
-                            st.markdown(f"**🛡️ 高殖利率下檔鐵底測算：** 5% 殖利率防禦價 **`{fund_info['floor_5pct']} 元`** ｜ 6% 殖利率鐵底價 **`{fund_info['floor_6pct']} 元`**（現金股利約 {fund_info.get('div_cash', 0)} 元）")
-                    else:
-                        st.info("目前標的為 ETF 或指數商品，已自動切換為「純技術與籌碼模式」。")
-
-            card_class = "diamond-bull" if p_info['side'] == "BULL" else ("diamond-bear" if p_info['side'] == "BEAR" else "diamond-neutral")
-            st.markdown(f"<div class='{card_class}'><div class='diamond-title'>{p_info['strength_title']}</div>🎯 <b>操作區間參考：</b><code>{p_info['entry']}</code> ｜ ✅ <b>動態停利目標：</b><code>{p_info['tp']}</code> ｜ 🛑 <b>ATR 移動停損：</b><code>{p_info['sl']}</code> ｜ 💎 <b>基本面與估值：</b><code>{meta.get('pe_status', '')}</code></div>", unsafe_allow_html=True)
-
-            for r_alert in meta.get("red_alerts", []):
-                st.markdown(f"<div class='red-risk-box'>{r_alert}</div>", unsafe_allow_html=True)
-
-            for warn in meta.get("safety_warnings", []):
-                st.warning(warn)
-
-            st.markdown(f"<div class='kpi-grid'><div class='kpi-card'><div class='kpi-label'>最新報價 ({meta.get('latest_date', '')})</div><div class='kpi-val'>{last['Close']:.2f} <span style='color:{chg_color}; font-size:0.82rem;'>({chg_pct:+.2f}%)</span></div></div><div class='kpi-card'><div class='kpi-label'>ST 多空共振 (10/50/100)</div><div class='kpi-val'>{cards['st']}</div></div><div class='kpi-card'><div class='kpi-label'>Epanechnikov 核回歸</div><div class='kpi-val'>{cards['kernel']}</div></div><div class='kpi-card'><div class='kpi-label'>起漲型態 & 均量比</div><div class='kpi-val'>{meta.get('rev_tag', '無')} ({meta.get('vol_ratio', 1.0)}x)</div></div><div class='kpi-card'><div class='kpi-label'>LazyBear 擠壓動能</div><div class='kpi-val'>{cards['sqz']}</div></div></div>", unsafe_allow_html=True)
-
-            _render_tv_lightweight_html(df, interval, smc_full, {"diamonds": show_diamonds, "st10": show_st10, "st50": show_st50, "st100": show_st100, "kr": show_kr, "smc": show_smc_struct})
-
-            col_u1, col_u2 = st.columns([1, 1.8])
-            with col_u1:
-                u_scores = meta.get("unified_scores", {})
-                if u_scores:
-                    cats, vals = list(u_scores.keys()), list(u_scores.values())
-                    line_c = '#e11d48' if p_info['side'] == "BULL" else ('#16a34a' if p_info['side'] == "BEAR" else '#64748b')
-                    fill_c = 'rgba(225, 29, 72, 0.20)' if p_info['side'] == "BULL" else ('rgba(22, 163, 74, 0.20)' if p_info['side'] == "BEAR" else 'rgba(100, 116, 139, 0.20)')
-                    radar_fig = go.Figure(data=go.Scatterpolar(r=vals + [vals[0]], theta=cats + [cats[0]], fill='toself', fillcolor=fill_c, line=dict(color=line_c, width=2.2)))
-                    radar_fig.update_layout(polar=dict(radialaxis=dict(visible=True, range=[0, 100])), showlegend=False, height=265, margin=dict(l=35, r=35, t=35, b=20), title=dict(text=f"POPCO V2 六維度評分：{meta.get('unified_total', 0)} 分", font=dict(size=14)))
-                    st.plotly_chart(radar_fig, use_container_width=True, config={"displayModeBar": False})
-            with col_u2:
-                st.markdown("#### 📋 POPCO V2 六維度與戴維斯雙擊解析總表")
-                st.dataframe(pd.DataFrame(meta['model_list']), use_container_width=True, hide_index=True)
-        else:
-            err = meta.get("error", "查無有效行情資料") if isinstance(meta, dict) else "查無有效行情資料"
-            st.warning(f"無法載入 `{st.session_state['active_query']}`：{err}")
-
-    render_war_room_live()
-
-with tab2:
-    st.subheader(f"⚡ {display_label} — AI 自由資金配置當沖回測（整張 1,000 股自動資金匹配）")
-    c_bt1, c_bt2, c_bt3, c_bt4 = st.columns([1.4, 1, 1, 1])
-    bt_mode_label = c_bt1.selectbox("模擬引擎模式", ["A. 真實歷史 5分K 順序撮合（無未來函數）", "B. 蒙地卡羅隨機路徑壓力測試"])
-    bt_mode = "real_intraday" if bt_mode_label.startswith("A.") else "monte_carlo"
-    trades_per_day = c_bt2.number_input("壓力測試每日次數", min_value=100, max_value=500, value=100, step=20)
-    fee_disc = c_bt3.slider("券商手續費折數", 0.10, 1.00, 0.28, 0.02)
-    bt_period = c_bt4.selectbox("模擬回測區間", ["5d", "1mo", "3mo"], index=1)
-
-    trades_df, day_df, bt_sum = qc.run_daily_100_trades_backtest(yf_symbol, period=bt_period, daily_capital=0, trades_per_day=int(trades_per_day), fee_discount=fee_disc, mode=bt_mode)
-    if trades_df is not None and not trades_df.empty and "錯誤" not in bt_sum:
-        st.info(f"🧠 **引擎模式**：{bt_sum.get('回測模式', '')} ｜ AI 依標的股價自由配置資金（平均單日配置 **{bt_sum.get('實際匹配本金', 0):,} 元**）")
-        s1, s2, s3, s4, s5 = st.columns(5)
-        s1.metric("交易天數", f"{bt_sum['回測天數']} 天")
-        s2.metric("累計成交筆數", f"{bt_sum['總模擬筆數']:,} 筆")
-        s3.metric("整體當沖勝率", bt_sum['總體勝率'])
-        s4.metric("累計總淨利", f"${bt_sum['累計總淨利']:,}")
-        s5.metric("最佳單日淨利", f"${bt_sum['最佳單日淨利']:,}")
-        st.markdown("#### 📅 每日結算總表")
-        st.dataframe(day_df.iloc[::-1], use_container_width=True, hide_index=True)
-        st.markdown(f"#### 🧾 逐筆當沖成交明細（共 {len(trades_df):,} 筆）")
-        sel_day = st.selectbox("選擇查看特定交易日明細", day_df['交易日'].iloc[::-1].tolist())
-        st.dataframe(trades_df[trades_df['交易日'] == sel_day], use_container_width=True, hide_index=True)
-    else:
-        st.warning(bt_sum.get("錯誤", "目前無符合進場條件的當沖訊號或歷史分K不足。") if isinstance(bt_sum, dict) else "無資料")
-
-with tab3:
-    st.subheader("🔥 前一交易日熱門個股 & ETF 當沖損益排行")
-    rank_df = qc.get_yesterday_daytrade_ranking()
-    if not rank_df.empty:
-        st.dataframe(rank_df, use_container_width=True, hide_index=True)
-
-with tab4:
-    col_h1, col_h2, col_h3 = st.columns([2.4, 1, 1])
-    with col_h1:
-        st.subheader("🏦 上市櫃三大法人籌碼雷達（外資・投信・自營商）")
-    with col_h2:
-        mkt_filter = st.selectbox("市場範圍", ["全部 (上市+上櫃)", "上市", "上櫃"], index=0)
-    with col_h3:
-        if st.button("🔄 刷新法人資料", use_container_width=True):
-            qc.fetch_institutional_data.clear()
-            st.rerun()
-
-    inst_df = qc.fetch_institutional_data()
-    if not inst_df.empty:
-        if mkt_filter != "全部 (上市+上櫃)" and "市場別" in inst_df.columns:
-            inst_df = inst_df[inst_df["市場別"] == mkt_filter]
-        st.caption(f"最新完整交易日：{inst_df['資料日期'].iloc[0]}（單位：張｜涵蓋外資、投信、自營商及近5日/20日累計）")
-        want_cols = ["證券代號", "證券名稱", "市場別", "外資張數", "投信張數", "自營商張數", "法人合計張數", "近5日法人合計", "近20日法人合計"]
-        disp_cols = [c for c in want_cols if c in inst_df.columns]
-        ci1, ci2 = st.columns(2)
-        with ci1:
-            st.markdown("#### 🔴 三大法人買超前 20 名")
-            st.dataframe(inst_df.sort_values(by="法人合計張數", ascending=False).head(20)[disp_cols], use_container_width=True, hide_index=True)
-        with ci2:
-            st.markdown("#### 🟢 三大法人賣超前 20 名")
-            st.dataframe(inst_df.sort_values(by="法人合計張數", ascending=True).head(20)[disp_cols], use_container_width=True, hide_index=True)
-
-        if "三大同步買超" in inst_df.columns:
-            sync_buy = inst_df[inst_df["三大同步買超"]].sort_values(by="法人合計張數", ascending=False).head(15)
-            if not sync_buy.empty:
-                st.markdown("#### 🎯 三大法人（外資・投信・自營商）同日同步買超焦點")
-                st.dataframe(sync_buy[disp_cols], use_container_width=True, hide_index=True)
-    else:
-        st.warning("目前無法取得上市櫃三大法人數據，請點擊上方「刷新法人資料」重試。")
+# --- 主畫面路由 ---
+if page == "🇹🇼 台股 POPCO K線戰情室":
+    render_kline_workspace("TW")
+elif page == "🇺🇸 美股 POPCO K線戰情室":
+    render_kline_workspace("US")
+else:
+    render_sector_radar()
