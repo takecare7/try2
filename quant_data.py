@@ -17,7 +17,7 @@ REQ_TIMEOUT = 3.5
 
 US_CN_ALIAS = {"輝達": "NVDA", "蘋果": "AAPL", "特斯拉": "TSLA", "微軟": "MSFT", "谷歌": "GOOGL", "亞馬遜": "AMZN", "臉書": "META", "超微": "AMD", "博通": "AVGO", "台積電ADR": "TSM", "美光": "MU", "標普500": "SPY", "納斯達克": "QQQ", "費半": "SOXX", "禮來": "LLY"}
 SECTOR_MAP = {"01": "水泥工業", "02": "食品工業", "03": "塑膠工業", "04": "紡織纖維", "05": "電機機械", "06": "電器電纜", "08": "玻璃陶瓷", "09": "造紙工業", "10": "鋼鐵工業", "11": "橡膠工業", "12": "汽車工業", "13": "電子工業", "14": "建材營造", "15": "航運業", "16": "觀光餐旅", "17": "金融保險", "18": "貿易百貨", "20": "其他業", "21": "化學工業", "22": "生技醫療", "23": "油電燃氣", "24": "半導體業", "25": "電腦及週邊", "26": "光電業", "27": "通信網路", "28": "電子零組件", "29": "電子通路", "30": "資訊服務", "31": "其他電子", "32": "文化創意", "33": "農業科技", "34": "電子商務", "35": "綠能環保", "36": "數位雲端", "37": "運動休閒", "38": "居家生活"}
-TW_HOLIDAYS = {"01-01", "02-28", "04-04", "04-05", "05-01", "10-10", "2026-02-12", "2026-02-13", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-04-03", "2026-04-06", "2026-06-19", "2026-09-25", "2026-10-09", "2027-01-01"}
+TW_HOLIDAYS = {"01-01", "02-28", "04-04", "05-01", "10-10", "2026-02-12", "2026-02-13", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-04-03", "2026-04-06", "2026-06-19", "2026-09-25", "2026-10-09", "2027-01-01"}
 
 def is_tw_trading_day(dt_obj):
     return dt_obj.weekday() < 5 and dt_obj.strftime("%m-%d") not in TW_HOLIDAYS and dt_obj.strftime("%Y-%m-%d") not in TW_HOLIDAYS
@@ -212,6 +212,7 @@ def fetch_fundamental_davis_metrics(cid, is_tw=True, close_price=0.0, yf_ticker=
         if v:
             info.update({"pe": v["pe"], "dy": v["dy"], "pb": v["pb"]})
             if v["pe"] > 0 and close_price > 0: info["eps_ttm"] = round(close_price / v["pe"], 2)
+
     fwd_eps, target_mean = 0.0, 0.0
     tk_q = yf_ticker if yf_ticker else (f"{cid}.TW" if is_tw else cid)
     try:
@@ -219,10 +220,21 @@ def fetch_fundamental_davis_metrics(cid, is_tw=True, close_price=0.0, yf_ticker=
         if (not full_i or not full_i.get("regularMarketPrice")) and is_tw and tk_q.endswith(".TW"):
             full_i = yf.Ticker(f"{cid}.TWO").info
         if full_i:
+            fin_cur = str(full_i.get("financialCurrency") or full_i.get("currency") or ("TWD" if is_tw else "USD")).upper()
+            cur_ok = (not is_tw) or (fin_cur == "TWD")
+
             if info["pe"] <= 0: info["pe"] = float(full_i.get("trailingPE") or full_i.get("forwardPE") or 0.0)
-            if info["eps_ttm"] <= 0: info["eps_ttm"] = float(full_i.get("trailingEps") or 0.0)
-            fwd_eps = float(full_i.get("forwardEps") or 0.0)
-            target_mean = float(full_i.get("targetMeanPrice") or 0.0)
+            if info["eps_ttm"] <= 0 and cur_ok:
+                raw_eps = float(full_i.get("trailingEps") or 0.0)
+                if not is_tw or close_price <= 0 or (raw_eps * 80 >= close_price): info["eps_ttm"] = raw_eps
+
+            if cur_ok:
+                raw_fwd = float(full_i.get("forwardEps") or 0.0)
+                if raw_fwd > 0 and (not is_tw or info["eps_ttm"] <= 0 or raw_fwd >= info["eps_ttm"] * 0.7): fwd_eps = raw_fwd
+
+            raw_tm = float(full_i.get("targetMeanPrice") or 0.0)
+            if raw_tm > 0 and (not is_tw or close_price <= 0 or raw_tm >= close_price * 0.45): target_mean = raw_tm
+
             if info["pb"] <= 0: info["pb"] = float(full_i.get("priceToBook") or 0.0)
             if info["dy"] <= 0 and full_i.get("dividendYield"):
                 raw_dy = float(full_i["dividendYield"])
@@ -231,11 +243,16 @@ def fetch_fundamental_davis_metrics(cid, is_tw=True, close_price=0.0, yf_ticker=
             info["earn_growth"] = round(float(full_i.get("earningsGrowth") or 0.0) * 100.0, 1)
     except Exception: pass
 
+    if info["eps_ttm"] <= 0 and info["pe"] > 0 and close_price > 0:
+        info["eps_ttm"] = round(close_price / info["pe"], 2)
+
     growth_rate = max(info["rev_yoy"], info["earn_growth"], 0.0) / 100.0
-    est_eps = fwd_eps if fwd_eps > info["eps_ttm"] else (info["eps_ttm"] * (1.0 + min(growth_rate, 0.45)))
-    target_pe = (25.0 if is_tw else 28.0) if (growth_rate >= 0.25 or info["pe"] >= 21.0) else ((20.0 if is_tw else 22.0) if growth_rate >= 0.12 else (15.0 if is_tw else 18.0))
+    eff_growth = max(growth_rate, 0.22 if info["pe"] >= 20.0 else 0.0)
+    est_eps = fwd_eps if fwd_eps > info["eps_ttm"] else (info["eps_ttm"] * (1.0 + min(eff_growth, 0.45)))
+
+    target_pe = (25.0 if is_tw else 28.0) if (eff_growth >= 0.22 or info["pe"] >= 20.0) else ((20.0 if is_tw else 22.0) if eff_growth >= 0.12 else (15.0 if is_tw else 18.0))
     pe_fair = (est_eps * target_pe) if est_eps > 0 else ((close_price / info["pb"] * 1.5) if (info["pb"] > 0 and close_price > 0) else 0.0)
-    fair_p = (pe_fair * 0.60 + target_mean * 0.40) if (pe_fair > 0 and target_mean > 0) else (pe_fair if pe_fair > 0 else target_mean)
+    fair_p = (pe_fair * 0.65 + target_mean * 0.35) if (pe_fair > 0 and target_mean > 0) else (pe_fair if pe_fair > 0 else target_mean)
 
     if fair_p > 0 and close_price > 0:
         info["fair_price"] = round(fair_p, 2)
@@ -525,7 +542,7 @@ def get_dual_model_potential_sectors(breadth=None):
     up_map = {str(r["產業別"]): f"今日均漲 {r['平均漲跌(%)']:+.2f}%（{r['上漲家數']}家上漲）" for _, r in breadth["up_sectors"].iterrows()} if (breadth and isinstance(breadth.get("up_sectors"), pd.DataFrame) and not breadth["up_sectors"].empty) else {}
     return pd.DataFrame([
         {"潛力產業": "🧬 生技醫療 / CDMO", "即時盤面與趨勢狀態": up_map.get("生技醫療", "🛡️ 資金避風港｜底部出量站上核回歸線"), "核心選股白話重點": "低基期且不受關稅干擾，剛性需求帶動補漲。", "代表追蹤標的": "美時(1795)、藥華藥(6446)、保瑞(6472)、LLY"},
-        {"潛力產業": "⚡ AI 電源與重電零組件", "即時盤面與趨勢狀態": up_map.get("電子零組件", "🔥 動能轉強｜ST短中線翻多＋SQZ紅柱放大"), "核心選股白話重點": "AI電力架構升級，修正後PE回落至10x~14x安全區。", "代表追蹤標的": "台達電(2308)、欣興(3037)、華城(1519)、ETN"},
+{"潛力產業": "⚡ AI 電源與重電零組件", "即時盤面與趨勢狀態": up_map.get("電子零組件", "🔥 動能轉強｜ST短中線翻多＋SQZ紅柱放大"), "核心選股白話重點": "AI電力架構升級，修正後PE回落至10x~14x安全區。", "代表追蹤標的": "台達電(2308)、欣興(3037)、華城(1519)、ETN"},
 {"潛力產業": "🤖 機器人與邊緣 AI 設備", "即時盤面與趨勢狀態": up_map.get("電機機械", "🚀 突破起漲｜均量放大＋起漲訊號湧現"), "核心選股白話重點": "機器人商業化放量與轉單效應，毛利率逐季走升。", "代表追蹤標的": "上銀(2049)、所羅門(2359)、研華(2395)、ISRG"},
 {"潛力產業": "🏦 金融保險與高息傳產", "即時盤面與趨勢狀態": up_map.get("金融保險", "💎 低PE護體｜投信穩健買超＋沿均線墊高"), "核心選股白話重點": "PE僅約10.1x低估值區間，高現金殖利率抗震首選。", "代表追蹤標的": "富邦金(2881)、國泰金(2882)、長榮(2603)"}
 ])
