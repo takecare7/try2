@@ -323,8 +323,8 @@ def get_market_8_signals():
         return {}
 
 def _send_tg(token, chat_id, text):
-    tk = token or st.secrets.get("TELEGRAM_TOKEN", "")
-    cid = chat_id or st.secrets.get("TELEGRAM_CHAT_ID", "")
+    tk = (token or st.secrets.get("TELEGRAM_TOKEN", "")).strip()
+    cid = (chat_id or st.secrets.get("TELEGRAM_CHAT_ID", "")).strip()
     if not tk or not cid: return False, "請先填寫 Telegram Bot Token 與 Chat ID"
     try:
         r = requests.post(f"https://telegram.org{tk}/sendMessage", json={"chat_id": cid, "text": text}, timeout=8).json()
