@@ -213,11 +213,13 @@ def _render_tv_lightweight_html(df, interval_str, smc_full, opts):
         "markers": markers, "smc_lines": smc_lines
     })
 
+    tv_cdn = "".join(["https://cdn.jsdelivr", ".net/npm/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"])
+
     html_code = f"""<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8" />
-  <script src="https://unpkg.com"></script>
+  <script src="{tv_cdn}"></script>
   <style>
     body {{ margin: 0; padding: 0; background: #ffffff; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
     .chart-wrap {{ border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; }}
