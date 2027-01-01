@@ -1,13 +1,12 @@
 import pandas as pd
 import numpy as np
 
-
 class DayTradeReplaySimulator:
-    def __init__(self, initial_capital: float = 100000.0, fee_discount: float = 0.28, is_etf: bool = False):
-        self.initial_capital = initial_capital
-        self.cash = initial_capital
-        self.fee_discount = fee_discount
-        self.tax_rate = 0.001 if is_etf else 0.0015  # 現股當沖稅減半 0.15%，ETF 0.1%
+    def __init__(self, initial_capital: float = 200000.0, fee_discount: float = 0.28, is_etf: bool = False):
+        self.initial_capital = float(initial_capital)
+        self.cash = float(initial_capital)
+        self.fee_discount = float(fee_discount)
+        self.tax_rate = 0.001 if is_etf else 0.0015  # 台股現股當沖稅減半 0.15%，ETF 0.1%
         self.position_lots = 0  # 持有張數 (1張 = 1000股，嚴格禁止零股)
         self.avg_cost = 0.0
         self.trade_log = []
@@ -97,12 +96,11 @@ class DayTradeReplaySimulator:
     def run_internal_strategy_scan(self, df_book: pd.DataFrame, max_scans: int = 100) -> dict:
         """
         階段一：內部高速推演（最多 100 次參數組合），尋找當日最佳量價突破進場訊號
-        保留現有 POPCO V2 量能動能邏輯，不更動主系統模型
         """
         if df_book.empty:
             return {"best_vol_mult": 2.0, "best_tp": 0.015, "best_sl": 0.008, "est_win_rate": 0.0}
 
-        best_score = -999999
+        best_score = -999999.0
         best_params = {"best_vol_mult": 2.5, "best_tp": 0.012, "best_sl": 0.006, "est_win_rate": 0.0}
 
         vol_grid = np.linspace(1.5, 4.0, 10)
@@ -121,7 +119,7 @@ class DayTradeReplaySimulator:
                     break
                 scans += 1
                 sl = tp * 0.5
-                sim_pnl = 0
+                sim_pnl = 0.0
                 wins = 0
                 trades = 0
                 in_pos = False
