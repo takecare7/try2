@@ -1,41 +1,46 @@
 import streamlit as st
 import pandas as pd
-from datetime import datetime, timedelta
-from replay_data_loader import fetch_finmind_ticks, reconstruct_order_book
+from replay_data_loader import (
+    fetch_finmind_ticks,
+    reconstruct_order_book,
+    resolve_replay_stock,
+    get_default_replay_date,
+)
 from replay_simulator import DayTradeReplaySimulator
 
-
 def render_tick_replay_tab(popco_recommended_list=None):
-    st.subheader("⚡ 盤中五檔撮合與 Tick 級當沖回放模擬器")
+    st.subheader("🎯 盤中五檔撮合與 Tick 級當沖回放模擬器")
 
-    # 1. 標的選擇區：支援 POPCO V2 推薦標的 + 任意台股自由輸入
-    col1, col2, col3, col4 = st.columns([1.5, 1.5, 1.5, 1.2])
+    # 1. 標的選擇區：支援 POPCO V2 推薦/自選標的 + 任意台股代號或中文名稱自由輸入
+    col1, col2, col3, col4 = st.columns([1.4, 1.6, 1.3, 1.2])
 
     with col1:
-        mode = st.radio("標的來源", ["自由輸入台股代號", "POPCO V2 推薦標的"], horizontal=True)
+        mode = st.radio("標的來源", ["自由輸入代號/股名", "POPCO 推薦/自選"], horizontal=True)
 
     with col2:
-        if mode == "POPCO V2 推薦標的" and popco_recommended_list:
-            stock_id = st.selectbox("選擇推薦當沖標的", popco_recommended_list)
+        if mode == "POPCO 推薦/自選" and popco_recommended_list:
+            raw_input = st.selectbox("選擇推薦當沖標的", popco_recommended_list)
         else:
-            stock_id = st.text_input("輸入台股代號（如 3231、3037、2327）", value="3231")
+            raw_input = st.text_input("輸入台股代號或名稱（如 3231、緯創、3037）", value="3231")
+
+    stock_id, display_name = resolve_replay_stock(raw_input)
 
     with col3:
-        default_date = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
-        target_date = st.text_input("回放交易日 (YYYY-MM-DD)", value=default_date)
+        target_date = st.text_input("回放交易日 (YYYY-MM-DD)", value=get_default_replay_date())
 
     with col4:
         init_cap = st.number_input("單日重置本金 (元)", min_value=50000, max_value=5000000, value=200000, step=50000)
 
     # 載入資料按鈕
-    if st.button("📥 載入歷史逐筆與五檔快照", type="primary"):
-        with st.spinner(f"正在載入 {stock_id} 於 {target_date} 的逐筆數據..."):
+    if st.button(f"📥 載入【{display_name}】歷史逐筆與五檔快照", type="primary"):
+        with st.spinner(f"正在載入 {display_name} ({stock_id}) 於 {target_date} 的逐筆數據..."):
             raw_ticks = fetch_finmind_ticks(stock_id, target_date)
             if raw_ticks.empty:
-                st.warning("查無該日 FinMind 逐筆資料（可能為假日或尚未收盤），請確認交易日格式。")
+                st.warning(f"查無 {display_name} 於 {target_date} 的 FinMind 逐筆資料（可能為假日或非交易日），請調整日期後重試。")
             else:
                 book_df = reconstruct_order_book(raw_ticks)
                 st.session_state["replay_book"] = book_df
+                st.session_state["replay_stock_label"] = display_name
                 st.session_state["replay_idx"] = min(25, len(book_df) - 1)
                 is_etf = stock_id.strip().startswith("00")
                 sim = DayTradeReplaySimulator(initial_capital=init_cap, is_etf=is_etf)
@@ -47,6 +52,7 @@ def render_tick_replay_tab(popco_recommended_list=None):
     # 2. 若已載入數據，顯示兩階段推演指標與五檔盤口
     if "replay_book" in st.session_state and not st.session_state["replay_book"].empty:
         book_df = st.session_state["replay_book"]
+        stock_label = st.session_state.get("replay_stock_label", display_name)
         sim: DayTradeReplaySimulator = st.session_state["replay_sim"]
         best_cfg = st.session_state["replay_best_cfg"]
         idx = st.session_state["replay_idx"]
@@ -69,12 +75,12 @@ def render_tick_replay_tab(popco_recommended_list=None):
         left_col, right_col = st.columns([1.2, 1.8])
 
         with left_col:
-            st.markdown(f"**📊 五檔報價快照（時間：{curr['time']} | 成交：{curr['price']} {curr['tick_type']}）**")
+            st.markdown(f"**📊 {stock_label} 五檔報價（時間：{curr['time']} | 成交：{curr['price']} {curr['tick_type']}）**")
             ob_rows = []
             for i in range(4, -1, -1):
-                ob_rows.append({"委買張數": "", "價格": curr["asks"][i], "委賣張數": f"🔴 {curr['ask_vols'][i]}"})
+                ob_rows.append({"委買張數": "", "價格": curr["asks"][i], "委賣張數": f"🟢 {curr['ask_vols'][i]}"})
             for i in range(5):
-                ob_rows.append({"委買張數": f"🟢 {curr['bid_vols'][i]}", "價格": curr["bids"][i], "委賣張數": ""})
+                ob_rows.append({"委買張數": f"🔴 {curr['bid_vols'][i]}", "價格": curr["bids"][i], "委賣張數": ""})
             st.dataframe(pd.DataFrame(ob_rows), use_container_width=True, hide_index=True)
 
         with right_col:
@@ -85,22 +91,22 @@ def render_tick_replay_tab(popco_recommended_list=None):
                 st.rerun()
 
             b1, b2, b3, b4 = st.columns(4)
-            if b1.button("⏭️ 推進 50 筆"):
+            if b1.button("⏭️ 推進 50 筆", use_container_width=True):
                 st.session_state["replay_idx"] = min(len(book_df) - 1, idx + 50)
                 st.rerun()
 
             max_lots = sim.calc_max_affordable_lots(curr["asks"][0])
-            if b2.button(f"🟢 市價買進 1 張 (可買{max_lots}張)"):
+            if b2.button(f"🔴 市價買進 1 張 (可買{max_lots}張)", use_container_width=True):
                 ok, msg = sim.execute_market_buy(curr["time"], curr["asks"][0], lots=1)
                 st.toast(msg)
                 st.rerun()
 
-            if b3.button("🔴 市價全數平倉"):
+            if b3.button("🟢 市價全數平倉", use_container_width=True):
                 ok, msg = sim.execute_market_sell(curr["time"], curr["bids"][0])
                 st.toast(msg)
                 st.rerun()
 
-            if b4.button("🤖 執行 AI 最佳策略回放"):
+            if b4.button("🤖 AI 最佳策略回放", use_container_width=True):
                 avg_vol = book_df["volume"].rolling(20, min_periods=1).mean()
                 for step_i in range(idx, len(book_df) - 1):
                     row_i = book_df.iloc[step_i]
