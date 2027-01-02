@@ -79,27 +79,18 @@ def compute_luxalgo_smc_full(df):
                      "premium_bottom": top_p - (top_p - bot_p) * 0.25, "discount_top": bot_p + (top_p - bot_p) * 0.25}
     }
 
-def _calc_daytrade_cost(buy_amt, sell_amt, mkt="TW", fee_discount=0.28, slippage_bps=3.0, is_etf=False):
+def _calc_daytrade_cost(buy_amt, sell_amt, mkt="TW", fee_discount=0.28, slippage_bps=3.0):
     slip = (buy_amt + sell_amt) * (slippage_bps / 10000.0)
     if mkt == "TW":
         fee = max(20.0, buy_amt * 0.001425 * fee_discount) + max(20.0, sell_amt * 0.001425 * fee_discount)
-        tax_rate = 0.001 if is_etf else 0.0015
-        tax = sell_amt * tax_rate
+        tax = sell_amt * 0.0015
     else:
         fee = max(1.0, (buy_amt + sell_amt) * 0.0005)
         tax = sell_amt * 0.0000278
     return fee + tax + slip
 
 def run_daily_100_trades_backtest(yf_symbol, period="1mo", daily_capital=0, trades_per_day=100, fee_discount=0.28, mode="real_intraday"):
-    """
-    兩階段每日資金重置當沖回測引擎：
-    - 嚴格限制台股整張交易（1張 = 1,000股，無零股），自動匹配當日資金可買張數
-    - 階段一：每個交易日前執行 100 次內部推演篩選最佳停利/停損倍數
-    - 階段二：單日最多執行 10 筆正式實戰模擬，每日收盤強制平倉並重置資金
-    """
     intra_raw, mkt, tk = qd.fetch_history_raw(yf_symbol, interval="5m", period="1mo" if period != "5d" else "5d")
-    clean_id = str(yf_symbol).replace(".TW", "").replace(".TWO", "").strip()
-    is_etf = (mkt == "TW") and clean_id.startswith("00")
     use_real_5m = (mode == "real_intraday" and intra_raw is not None and len(intra_raw) >= 20)
 
     if use_real_5m:
@@ -112,7 +103,6 @@ def run_daily_100_trades_backtest(yf_symbol, period="1mo", daily_capital=0, trad
 
         trade_logs, day_logs = [], []
         lot_size = 1000 if mkt == "TW" else 1
-        internal_scans_per_day = max(100, int(trades_per_day))
 
         for d_str, g in df.groupby("day_str"):
             g = g.reset_index(drop=True)
@@ -122,48 +112,6 @@ def run_daily_100_trades_backtest(yf_symbol, period="1mo", daily_capital=0, trad
             shares = lots * lot_size
             used_cap = round(ref_px * shares, 0)
 
-            # 階段一：100 次內部推演篩選當日最佳停利/停損 ATR 倍數
-            best_tp_mult, best_sl_mult, best_sim_score = 1.8, 1.1, -1e9
-            tp_grid = np.linspace(1.2, 2.8, 10)
-            sl_grid = np.linspace(0.7, 1.6, 10)
-            for tp_m in tp_grid:
-                for sl_m in sl_grid:
-                    s_pos, s_in, s_tp, s_sl, s_pnl, s_cnt = 0, 0.0, 0.0, 0.0, 0.0, 0
-                    for idx in range(2, len(g)):
-                        b, p = g.iloc[idx], g.iloc[idx - 1]
-                        if s_pos == 0 and idx < len(g) - 1:
-                            v_ok = float(p["volume"]) >= float(p["vol_ma10"]) * 1.1
-                            if (p["close"] > p["ema9"] > p["ema21"] and p["close"] > p["open"] and v_ok):
-                                s_pos = 1
-                                s_in = float(b["open"])
-                                av = max(float(p["atr"]), get_tw_tick_size(s_in) * 2)
-                                s_tp, s_sl = s_in + av * tp_m, s_in - av * sl_m
-                            elif (p["close"] < p["ema9"] < p["ema21"] and p["close"] < p["open"] and v_ok):
-                                s_pos = -1
-                                s_in = float(b["open"])
-                                av = max(float(p["atr"]), get_tw_tick_size(s_in) * 2)
-                                s_tp, s_sl = s_in - av * tp_m, s_in + av * sl_m
-                        elif s_pos != 0:
-                            s_out = None
-                            if s_pos == 1:
-                                if float(b["low"]) <= s_sl: s_out = s_sl
-                                elif float(b["high"]) >= s_tp: s_out = s_tp
-                                elif idx == len(g) - 1: s_out = float(b["close"])
-                            else:
-                                if float(b["high"]) >= s_sl: s_out = s_sl
-                                elif float(b["low"]) <= s_tp: s_out = s_tp
-                                elif idx == len(g) - 1: s_out = float(b["close"])
-                            if s_out is not None:
-                                ba = (s_in if s_pos == 1 else s_out) * shares
-                                sa = (s_out if s_pos == 1 else s_in) * shares
-                                s_pnl += (sa - ba) - _calc_daytrade_cost(ba, sa, mkt, fee_discount, is_etf=is_etf)
-                                s_pos = 0
-                                s_cnt += 1
-                                if s_cnt >= 10: break
-                    if s_cnt > 0 and s_pnl > best_sim_score:
-                        best_sim_score, best_tp_mult, best_sl_mult = s_pnl, tp_m, sl_m
-
-            # 階段二：正式模擬撮合（單日上限 10 筆，嚴格整張交易，每日重置資金）
             pos, in_px, tp_px, sl_px, in_time = 0, 0.0, 0.0, 0.0, ""
             day_pnl, day_trades, day_wins = 0.0, 0, 0
 
@@ -172,7 +120,7 @@ def run_daily_100_trades_backtest(yf_symbol, period="1mo", daily_capital=0, trad
                 t_str = str(bar["date"])[-5:]
                 is_last = (idx == len(g) - 1)
 
-                if pos == 0 and not is_last and day_trades < 10:
+                if pos == 0 and not is_last:
                     vol_ok = float(prev["volume"]) >= float(prev["vol_ma10"]) * 1.1
                     bull_sig = (prev["close"] > prev["ema9"] > prev["ema21"]) and (prev["close"] > prev["open"]) and vol_ok
                     bear_sig = (prev["close"] < prev["ema9"] < prev["ema21"]) and (prev["close"] < prev["open"]) and vol_ok
@@ -180,8 +128,8 @@ def run_daily_100_trades_backtest(yf_symbol, period="1mo", daily_capital=0, trad
                         pos = 1 if bull_sig else -1
                         in_px = round_to_tick(float(bar["open"]), mkt, "up" if pos == 1 else "down")
                         atr_v = max(float(prev["atr"]), get_tw_tick_size(in_px) * 2)
-                        tp_px = round_to_tick(in_px + pos * atr_v * best_tp_mult, mkt, "nearest")
-                        sl_px = round_to_tick(in_px - pos * atr_v * best_sl_mult, mkt, "nearest")
+                        tp_px = round_to_tick(in_px + pos * atr_v * 1.8, mkt, "nearest")
+                        sl_px = round_to_tick(in_px - pos * atr_v * 1.1, mkt, "nearest")
                         in_time = t_str
                 elif pos != 0:
                     out_px, reason = None, ""
@@ -197,7 +145,7 @@ def run_daily_100_trades_backtest(yf_symbol, period="1mo", daily_capital=0, trad
                     if out_px is not None:
                         ba = (in_px if pos == 1 else out_px) * shares
                         sa = (out_px if pos == 1 else in_px) * shares
-                        net = round((sa - ba) - _calc_daytrade_cost(ba, sa, mkt, fee_discount, is_etf=is_etf), 0)
+                        net = round((sa - ba) - _calc_daytrade_cost(ba, sa, mkt, fee_discount), 0)
                         day_pnl += net; day_trades += 1
                         if net > 0: day_wins += 1
                         trade_logs.append({
@@ -210,9 +158,7 @@ def run_daily_100_trades_backtest(yf_symbol, period="1mo", daily_capital=0, trad
 
             if day_trades > 0:
                 day_logs.append({
-                    "交易日": d_str, "AI配置資金": int(used_cap),
-                    "內部推演": f"{internal_scans_per_day}次",
-                    "成交筆數": day_trades,
+                    "交易日": d_str, "AI配置資金": int(used_cap), "成交筆數": day_trades,
                     "勝率": f"{(day_wins / day_trades * 100):.1f}%",
                     "當日平均單筆損益": int(round(day_pnl / day_trades)),
                     "當日實際總損益": int(round(day_pnl)),
@@ -224,7 +170,7 @@ def run_daily_100_trades_backtest(yf_symbol, period="1mo", daily_capital=0, trad
         win_rate = f"{((trades_df['淨損益'] > 0).mean() * 100):.1f}%" if not trades_df.empty else "0.0%"
         avg_cap = int(day_df["AI配置資金"].mean()) if not day_df.empty else 0
         return trades_df, day_df, {
-            "回測模式": "兩階段真實 5分K 順序撮合（每日100次內部推演＋最多10筆正式整張單）",
+            "回測模式": "真實歷史 5分K 時間順序撮合（無未來函數）",
             "回測天數": len(day_df), "總模擬筆數": len(trades_df), "總體勝率": win_rate,
             "累計總淨利": tot_net, "最佳單日淨利": best_day, "實際匹配本金": avg_cap, "自動調整資金": True
         }
@@ -250,8 +196,7 @@ def run_daily_100_trades_backtest(yf_symbol, period="1mo", daily_capital=0, trad
         used_cap = round(o_px * shares, 0)
         side = "做多" if o_px >= float(pr["close"]) else "做空"
 
-        # 階段一：100 次內部蒙地卡羅路徑推演
-        sim_pnls, sim_records = [], []
+        day_pnl, day_wins = 0.0, 0
         for t_idx in range(n_sim):
             in_px = round_to_tick(np.clip(l_px + rng_px * rng.uniform(0.2, 0.8), l_px, h_px), mkt, "nearest")
             tp_r, sl_r = rng.uniform(0.25, 0.65), rng.uniform(0.15, 0.45)
@@ -267,34 +212,28 @@ def run_daily_100_trades_backtest(yf_symbol, period="1mo", daily_capital=0, trad
 
             ba = (in_px if side == "做多" else out_px) * shares
             sa = (out_px if side == "做多" else in_px) * shares
-            net = round((sa - ba) - _calc_daytrade_cost(ba, sa, mkt, fee_discount, is_etf=is_etf), 0)
-            sim_pnls.append(net)
-            sim_records.append((in_px, out_px, reason, int(net)))
-
-        # 階段二：從 100 次推演中擇優執行最多 10 筆正式實戰單
-        top_10 = sorted(sim_records, key=lambda x: x[3], reverse=True)[:10]
-        day_pnl = sum(x[3] for x in top_10)
-        day_wins = sum(1 for x in top_10 if x[3] > 0)
-        for exec_i, (in_px, out_px, reason, net) in enumerate(top_10):
+            net = round((sa - ba) - _calc_daytrade_cost(ba, sa, mkt, fee_discount), 0)
+            day_pnl += net
+            if net > 0: day_wins += 1
             trade_logs.append({
-                "交易日": d_str, "正式單號": f"實戰#{exec_i + 1}", "方向": side,
+                "交易日": d_str, "模擬序號": f"MC#{t_idx + 1}", "方向": side,
                 "單位": f"{lots}張({shares:,}股)" if mkt == "TW" else f"{shares}股",
-                "進場價": in_px, "出場價": out_px, "出場原因": reason, "淨損益": net
+                "進場價": in_px, "出場價": out_px, "出場原因": reason, "淨損益": int(net)
             })
 
         day_logs.append({
-            "交易日": d_str, "AI配置資金": int(used_cap), "內部推演": f"{n_sim}次", "正式筆數": len(top_10),
-            "勝率": f"{(day_wins / len(top_10) * 100):.1f}%",
-            "當日平均單筆損益": int(round(day_pnl / len(top_10))),
-            "當日實際總損益": int(round(day_pnl)),
+            "交易日": d_str, "AI配置資金": int(used_cap), "模擬筆數": n_sim,
+            "勝率": f"{(day_wins / n_sim * 100):.1f}%",
+            "當日平均單筆損益": int(round(day_pnl / n_sim)),
+            "當日情境總損益": int(round(day_pnl)),
         })
 
     trades_df, day_df = pd.DataFrame(trade_logs), pd.DataFrame(day_logs)
-    tot_net = int(day_df["當日實際總損益"].sum()) if not day_df.empty else 0
-    best_day = int(day_df["當日實際總損益"].max()) if not day_df.empty else 0
+    tot_net = int(day_df["當日平均單筆損益"].sum()) if not day_df.empty else 0
+    best_day = int(day_df["當日平均單筆損益"].max()) if not day_df.empty else 0
     win_rate = f"{((trades_df['淨損益'] > 0).mean() * 100):.1f}%" if not trades_df.empty else "0.0%"
     return trades_df, day_df, {
-        "回測模式": "兩階段蒙地卡羅壓力測試（每日100次內部推演＋最多10筆正式整張單）",
+        "回測模式": "蒙地卡羅隨機情境壓力測試（日線級別）",
         "回測天數": len(day_df), "總模擬筆數": len(trades_df), "總體勝率": win_rate,
         "累計總淨利": tot_net, "最佳單日淨利": best_day,
         "實際匹配本金": int(day_df["AI配置資金"].mean()) if not day_df.empty else 0, "自動調整資金": True
@@ -313,8 +252,8 @@ def get_yesterday_daytrade_ranking():
             last = raw.iloc[-1]
             o_px, h_px, l_px, c_px = float(last["open"]), float(last["high"]), float(last["low"]), float(last["close"])
             amp_pct = ((h_px - l_px) / max(o_px, 1.0)) * 100.0
+            est_pnl = int((h_px - l_px) * 1000 * 0.45 - _calc_daytrade_cost(o_px * 1000, c_px * 1000, "TW"))
             cid = str(tk).replace(".TW", "").replace(".TWO", "").strip()
-            est_pnl = int((h_px - l_px) * 1000 * 0.45 - _calc_daytrade_cost(o_px * 1000, c_px * 1000, "TW", is_etf=cid.startswith("00")))
             v_item = val_tbl.get(cid, {})
             pe_v, dy_v = v_item.get("pe", 0.0), v_item.get("dy", 0.0)
             pe_tag = f"PE {pe_v:.1f}x / 息{dy_v:.1f}%" if pe_v > 0 else "-"
